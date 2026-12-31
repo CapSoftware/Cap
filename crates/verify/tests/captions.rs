@@ -281,7 +281,11 @@ fn model_migrate(
                     .windows(2)
                     .position(|clip| {
                         let inside = |a: f64, b: f64| a.min(b) >= clip[0] && a.max(b) <= clip[1];
-                        inside(start, end) && words.iter().all(|&(_, a, b)| inside(a, b))
+                        let spills =
+                            |a: f64, b: f64| !inside(f64::from(a as f32), f64::from(b as f32));
+                        inside(start, end)
+                            && words.iter().all(|&(_, a, b)| inside(a, b))
+                            && (spills(start, end) || words.iter().any(|&(_, a, b)| spills(a, b)))
                     })
                     .map(|clip| clip as u32)
             } else {

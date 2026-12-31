@@ -29,53 +29,67 @@ pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> boo
     }
     let spoken: Vec<_> = members
         .iter()
-        .filter(|&&(segment, index)| is_spoken(&captions.segments[segment].words[index].text))
-        .map(|&(segment, index)| {
-            let segment = &captions.segments[segment];
-            let start = segment.words[index].start;
-            (start, segment.source_word_end(index).max(f64::from(start)))
-        })
+        .copied()
+        .filter(|&(segment, index)| is_spoken(&captions.segments[segment].words[index].text))
         .collect();
-    let Some(&(start, _)) = spoken.first() else {
+    let Some(&head) = spoken.first() else {
         return false;
     };
-    let end = spoken
+    let timing = |(segment, index): (usize, usize)| {
+        let segment = &captions.segments[segment];
+        let start = segment.words[index].start;
+        (start, segment.source_word_end(index).max(f64::from(start)))
+    };
+    let mut edits = std::collections::HashMap::new();
+    let clip = captions.segments[head.0].recording_clip;
+    if spoken
         .iter()
-        .fold(f64::from(start), |end, span| end.max(span.1));
-    let (replacements, replacement_ends) = retime(&tokens, &spoken, start, end);
+        .any(|&(segment, _)| captions.segments[segment].recording_clip != clip)
+    {
+        // A contraction may join words from different recordings. A tied
+        // caption can only render the replacements on its own recording.
+        let count = tokens
+            .iter()
+            .filter(|token| is_spoken(token))
+            .count()
+            .max(1);
+        let mut groups = vec![Vec::new(); spoken.len()];
+        let mut seen = 0usize;
+        for token in tokens {
+            seen += usize::from(is_spoken(token));
+            groups[seen.saturating_sub(1) * spoken.len() / count].push(token);
+        }
+        for (source, group) in spoken.into_iter().zip(groups) {
+            if !group.is_empty() {
+                edits.insert(source, retime(&group, &[timing(source)]));
+            }
+        }
+    } else {
+        let spans: Vec<_> = spoken.into_iter().map(timing).collect();
+        edits.insert(head, retime(&tokens, &spans));
+    }
 
     let mut removing = members.clone();
     removing.sort_unstable();
-    let (head_segment, head_index) = members[0];
-    let insert_at = head_index
-        - removing
-            .iter()
-            .filter(|&&(segment, index)| segment == head_segment && index < head_index)
-            .count();
-    let migrated = members
-        .iter()
-        .any(|&(segment, _)| captions.segments[segment].migrated_ends.is_some());
     for &(segment, index) in removing.iter().rev() {
+        let (replacements, replacement_ends) = edits.remove(&(segment, index)).unwrap_or_default();
         let segment = &mut captions.segments[segment];
-        segment.words.remove(index);
-        if let Some(ends) = &mut segment.migrated_ends
-            && index < ends.words.len()
+        if segment.migrated_ends.is_some()
+            || replacement_ends
+                .iter()
+                .any(|&end| f64::from(end as f32) != end)
         {
-            ends.words.remove(index);
+            let mut ends: Vec<_> = (0..segment.words.len())
+                .map(|i| segment.source_word_end(i))
+                .collect();
+            ends.splice(index..=index, replacement_ends);
+            segment.migrated_ends = Some(Box::new(cap_project::MigratedCaptionEnds {
+                end: segment.source_end(),
+                words: ends,
+            }));
         }
+        segment.words.splice(index..=index, replacements);
     }
-    let head = &mut captions.segments[head_segment];
-    if migrated {
-        let mut ends: Vec<_> = (0..head.words.len())
-            .map(|index| head.source_word_end(index))
-            .collect();
-        ends.splice(insert_at..insert_at, replacement_ends);
-        head.migrated_ends = Some(Box::new(cap_project::MigratedCaptionEnds {
-            end: head.source_end(),
-            words: ends,
-        }));
-    }
-    head.words.splice(insert_at..insert_at, replacements);
 
     let mut touched: Vec<usize> = removing.iter().map(|(segment, _)| *segment).collect();
     touched.dedup();
@@ -94,18 +108,14 @@ pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> boo
 /// Times each token. Punctuation and other unspoken tokens share the span of
 /// the spoken token they sit beside, so the transcript folds them back into
 /// it and its span is unchanged.
-fn retime(
-    tokens: &[&str],
-    spoken: &[(f32, f64)],
-    start: f32,
-    end: f64,
-) -> (Vec<CaptionWord>, Vec<f64>) {
+fn retime(tokens: &[&str], spoken: &[(f32, f64)]) -> (Vec<CaptionWord>, Vec<f64>) {
     let spoken_tokens = tokens.iter().filter(|token| is_spoken(token)).count();
     let spans: Vec<(f32, f64)> = if spoken_tokens == spoken.len() {
         spoken.to_vec()
     } else {
         let parts = spoken_tokens.max(1);
-        let from = f64::from(start);
+        let from = f64::from(spoken[0].0);
+        let end = spoken.iter().fold(from, |end, span| end.max(span.1));
         let step = (end - from) / parts as f64;
         (0..parts)
             .map(|part| {
@@ -167,6 +177,101 @@ pub fn locate(words: &[Word], hint: usize, text: &str, start: f64) -> Option<usi
 mod tests {
     use super::*;
     use cap_project::{CaptionSegment, MigratedCaptionEnds};
+
+    fn spoken_part(text: &str, start: f32, end: f64, clip: u32) -> CaptionSegment {
+        CaptionSegment {
+            id: format!("part-{clip}"),
+            recording_clip: Some(clip),
+            start,
+            end: end as f32,
+            text: text.into(),
+            words: vec![CaptionWord {
+                text: text.into(),
+                start,
+                end: end as f32,
+            }],
+            migrated_ends: Some(Box::new(MigratedCaptionEnds {
+                end,
+                words: vec![end],
+            })),
+        }
+    }
+
+    #[test]
+    fn replacing_a_contraction_keeps_each_recordings_spoken_words() {
+        let cut = 1025.00004;
+        let mut project = cap_project::ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments":[
+                        {"start":1024.,"end":cut,"timescale":1.},
+                        {"recordingSegment":1,"start":0.,"end":1.,"timescale":1.}
+                    ], "zoomSegments":[]
+                }))
+                .unwrap(),
+            ),
+            captions: Some(CaptionsData {
+                source_timed: true,
+                segments: vec![
+                    spoken_part("it", 1024.5, cut, 0),
+                    spoken_part("'s", 1025.1, 1025.5, 1),
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(replace_word(
+            project.captions.as_mut().unwrap(),
+            0,
+            "that is"
+        ));
+        cap_project::synchronize_captions(&mut project, &[cut, 1.]);
+        let track = project.timeline.unwrap().caption_segments;
+        assert_eq!(
+            track
+                .iter()
+                .map(|part| part.text.as_str())
+                .collect::<Vec<_>>(),
+            ["that", "is"]
+        );
+        assert_eq!(
+            project.captions.unwrap().segments[0].source_word_end(0),
+            cut
+        );
+    }
+
+    #[test]
+    fn folded_words_keep_precise_timing_when_only_the_suffix_was_migrated() {
+        let mut first = spoken_part("it", 1024., 1024.5, 0);
+        first.migrated_ends = None;
+        let cut = 1025.00005;
+        let mut captions = CaptionsData {
+            source_timed: true,
+            segments: vec![first, spoken_part("'s", 1024.5, cut, 0)],
+            ..Default::default()
+        };
+        assert!(replace_word(&mut captions, 0, "that is"));
+        assert_eq!(captions.segments[0].source_word_end(1), cut);
+    }
+
+    #[test]
+    fn precise_word_ends_affect_the_transcript_and_its_cache_key() {
+        use super::super::model::{TranscriptDoc, TranscriptEdl, captions_signature};
+        let mut captions = CaptionsData {
+            source_timed: true,
+            segments: vec![spoken_part("hello", 1024.5, 1025.00005, 0)],
+            ..Default::default()
+        };
+        let timeline = serde_json::from_value(serde_json::json!({
+            "segments":[{"start":1024.75001,"end":1026.,"timescale":1.}],
+            "zoomSegments":[]
+        }))
+        .unwrap();
+        let doc = TranscriptDoc::build(&captions);
+        assert!(TranscriptEdl::build(&doc, &timeline, &[1030.]).is_kept(0));
+        captions.segments[0].migrated_ends = None;
+        assert_ne!(doc.signature, captions_signature(Some(&captions)));
+    }
 
     #[test]
     fn editing_words_keeps_migrated_ends_aligned() {

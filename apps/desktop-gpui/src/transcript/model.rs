@@ -101,10 +101,10 @@ pub fn captions_signature(captions: Option<&CaptionsData>) -> u64 {
         captions.segments.len().hash(&mut hasher);
         for segment in &captions.segments {
             segment.words.len().hash(&mut hasher);
-            for word in &segment.words {
+            for (index, word) in segment.words.iter().enumerate() {
                 word.text.hash(&mut hasher);
                 word.start.to_bits().hash(&mut hasher);
-                word.end.to_bits().hash(&mut hasher);
+                segment.source_word_end(index).to_bits().hash(&mut hasher);
             }
         }
     }
@@ -137,11 +137,17 @@ fn flatten(
                 .words
                 .iter()
                 .enumerate()
-                .map(move |(word_index, word)| (word, (segment_index, word_index)))
+                .map(move |(word_index, word)| {
+                    (
+                        word,
+                        segment.source_word_end(word_index),
+                        (segment_index, word_index),
+                    )
+                })
         })
-        .filter_map(|(word, source)| {
+        .filter_map(|(word, end, source)| {
             let text = word.text.trim();
-            let (start, end) = (f64::from(word.start), f64::from(word.end));
+            let start = f64::from(word.start);
             (!text.is_empty() && start.is_finite() && end.is_finite()).then_some((
                 text,
                 start,

@@ -317,7 +317,10 @@ fn shift_captions(
             }
         }
     }
-    let move_end = |time: f64, clip: Option<usize>, precise: &mut bool| {
+    let move_end = |start: f32, time: f64, clip: Option<usize>, precise: &mut bool| {
+        if time == f64::from(start) {
+            return move_in(time, clip).map(|shifted| f64::from(shifted as f32));
+        }
         if let Some(&shifted) = shifted_cuts.get(&(clip?, time.to_bits())) {
             *precise |= shifted != f64::from(shifted as f32);
             Some(shifted)
@@ -391,7 +394,7 @@ fn shift_captions(
             end_clip = clip;
             if let (Some(start), Some(shifted)) = (
                 move_in(f64::from(word.start), clip),
-                move_end(end, clip, &mut precise),
+                move_end(word.start, end, clip, &mut precise),
             ) {
                 end = shifted;
                 word.start = start as f32;
@@ -401,12 +404,13 @@ fn shift_captions(
             ends.push(end);
             last = last.max(end);
         }
-        if let Some(start) = move_in(f64::from(segment.start), start_clip) {
+        let original_start = segment.start;
+        if let Some(start) = move_in(f64::from(original_start), start_clip) {
             segment.start = start as f32;
             segment_moved = true;
         }
         let mut end = segment.source_end();
-        if let Some(shifted) = move_end(end, end_clip, &mut precise) {
+        if let Some(shifted) = move_end(original_start, end, end_clip, &mut precise) {
             end = shifted;
             segment_moved = true;
         }
@@ -425,7 +429,7 @@ fn shift_captions(
             // Past its clip's media end the shared clock is the next clip's,
             // so a caption in an edited clip's held tail is tied to its clip.
             if let Some(clip) = start_clip.filter(|&clip| edited_late(Some(clip)))
-                && end > media_end(clip)
+                && segment.source_end() > media_end(clip)
             {
                 segment.recording_clip = Some(clip as u32);
             }
@@ -481,7 +485,7 @@ fn split_words_at_clips(
     let mut words = Vec::with_capacity(segment.words.len() + 1);
     let mut ends = Vec::with_capacity(segment.words.len() + 1);
     let mut push = |word: crate::CaptionWord, end: f64| {
-        if word.end > word.start {
+        if end > f64::from(word.start) {
             words.push(word);
             ends.push(end);
         }
@@ -589,7 +593,9 @@ fn split_at_clips(
                 };
                 (Some(clip), part(start, end, 0, Vec::new()))
             })
-            .filter(|(clip, part)| *clip == Some(first) || part.end > part.start)
+            .filter(|(clip, part)| {
+                *clip == Some(first) || part.source_end() > f64::from(part.start)
+            })
             .collect();
     }
     let mut runs: Vec<(Option<usize>, Vec<crate::CaptionWord>)> = Vec::new();
@@ -1423,6 +1429,78 @@ mod tests {
                 .collect(),
             recording_clip: None,
         }
+    }
+
+    #[test]
+    fn shifted_captions_do_not_round_into_the_next_recording() {
+        let mut project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments":[
+                        {"start":1020.,"end":1024.,"timescale":1.},
+                        {"recordingSegment":1,"start":0.,"end":1.,"timescale":1.}
+                    ], "zoomSegments":[]
+                }))
+                .unwrap(),
+            ),
+            captions: Some(CaptionsData {
+                source_timed: true,
+                segments: vec![words_caption("a", &[("one", 1022., 1023.)])],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let durations = [1025.00007, 1.];
+        shift_captions(&mut project, &[(0, 2.000069)], &[true], &durations);
+        project.timeline.as_mut().unwrap().segments[0].end += 2.000069;
+        crate::synchronize_captions(&mut project, &durations);
+        assert_eq!(project.timeline.unwrap().caption_segments.len(), 1);
+    }
+
+    #[test]
+    fn shifted_points_stay_empty_even_at_an_exact_cut() {
+        for with_words in [true, false] {
+            let mut caption = words_caption("a", &[("one", 1025., 1025.)]);
+            if !with_words {
+                caption.words.clear();
+            }
+            let mut project = ProjectConfiguration {
+                timeline: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "segments":[{"start":1024.,"end":1025.,"timescale":1.}],
+                        "zoomSegments":[]
+                    }))
+                    .unwrap(),
+                ),
+                captions: Some(CaptionsData {
+                    source_timed: true,
+                    segments: vec![caption],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            shift_captions(&mut project, &[(0, 4.00001)], &[true], &[1040.]);
+            let shifted = &project.captions.unwrap().segments[0];
+            assert_eq!(f64::from(shifted.start), shifted.source_end());
+            if with_words {
+                assert_eq!(
+                    f64::from(shifted.words[0].start),
+                    shifted.source_word_end(0)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_keeps_a_short_word_with_equal_rounded_endpoints() {
+        let mut caption = words_caption("a", &[("one", 1023.5, 1024.5), ("two", 1025., 1025.)]);
+        caption.migrated_ends = Some(Box::new(crate::MigratedCaptionEnds {
+            end: 1025.00005,
+            words: vec![1024.5, 1025.00005],
+        }));
+        let split = split_words_at_clips(caption, &[0., 1024.], |_| true);
+        assert_eq!(split.words.len(), 3);
+        assert_eq!(split.source_word_end(2), 1025.00005);
     }
 
     #[test]

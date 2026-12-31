@@ -692,7 +692,12 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                     words.push((word, word_start, word_end));
                 }
                 let recording_clip = cut
-                    .filter(|cut| first >= cut.start && last <= cut.end)
+                    .filter(|cut| {
+                        first >= cut.start
+                            && last <= cut.end
+                            && (f64::from(first as f32) < cut.start
+                                || f64::from(last as f32) > cut.end)
+                    })
                     .map(|cut| cut.clip);
                 let precise_end = |start: f64, end: f64| {
                     if start < end && cuts.contains_key(&end.to_bits()) {

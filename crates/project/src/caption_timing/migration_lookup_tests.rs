@@ -767,3 +767,22 @@ fn extending_a_later_trim_does_not_repeat_a_migrated_word() {
         ["one", "two"]
     );
 }
+
+#[test]
+fn internal_cuts_keep_precise_ends_without_restricting_caption_drags() {
+    for end in [1025.00005, 1025.00007] {
+        let mut project = boundary_project(
+            serde_json::json!([
+                {"start":1024.0,"end":end,"timescale":1.0},
+                {"start":end,"end":1030.0,"timescale":1.0}
+            ]),
+            0.5,
+            (end - 1024.) as f32,
+        );
+        synchronize_captions(&mut project, &[1030.]);
+        let caption = &project.captions.unwrap().segments[0];
+        assert_eq!(caption.source_end(), end);
+        assert_eq!(caption.recording_clip, None);
+        assert_eq!(project.timeline.unwrap().caption_segments.len(), 1);
+    }
+}
