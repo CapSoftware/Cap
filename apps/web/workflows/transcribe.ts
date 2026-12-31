@@ -57,9 +57,15 @@ import {
 	probeVideoViaMediaServer,
 } from "@/lib/media-client";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
+import { publishTranscription } from "@/lib/publish-transcription";
 import { planSegmentsAudioExtraction } from "@/lib/segments-audio";
 import { downloadConcatenatedSegments } from "@/lib/segments-audio-download";
 import { fetchStorageUrl } from "@/lib/storage-fetch";
+import {
+	canUseSegments,
+	matchesAdminReplacement,
+	matchesTranscriptionSource,
+} from "@/lib/transcription-source";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -78,6 +84,7 @@ interface TranscribeWorkflowPayload {
 	 * opened at once, so each one waits behind its workspace's earlier ones.
 	 */
 	queuedAt?: string;
+	adminReplacementId?: string;
 }
 
 interface VideoData {
@@ -105,7 +112,7 @@ export async function transcribeVideoWorkflow(
 ) {
 	"use workflow";
 
-	const { videoId, queuedAt } = payload;
+	const { videoId, queuedAt, adminReplacementId } = payload;
 	let { userId, aiGenerationEnabled } = payload;
 
 	let videoData: VideoData | undefined;
@@ -116,6 +123,7 @@ export async function transcribeVideoWorkflow(
 		videoData = await validateVideo(videoId);
 		if (
 			videoData.video.transcriptionStatus !== "PROCESSING" ||
+			videoData.video.metadata?.adminReplacementId !== adminReplacementId ||
 			(!queuedAt && videoData.video.ownerId !== userId)
 		)
 			return { success: true, message: "Transcription superseded" };
@@ -134,7 +142,7 @@ export async function transcribeVideoWorkflow(
 		}
 	} catch (error) {
 		if (videoData) await finishTranscription(videoData.video, "ERROR");
-		else await markError(videoId);
+		else await markError(videoId, adminReplacementId);
 		throw error;
 	}
 
@@ -176,7 +184,12 @@ export async function transcribeVideoWorkflow(
 					videoData.tempAudioFilename,
 				);
 				if (await finishTranscription(videoData.video, null)) {
-					await requeueAfterEarlyDefer(videoId, userId, aiGenerationEnabled);
+					await requeueAfterEarlyDefer(
+						videoId,
+						userId,
+						aiGenerationEnabled,
+						adminReplacementId,
+					);
 				}
 				return {
 					success: true,
@@ -527,67 +540,6 @@ async function validateEditTranscriptBackfill(
 	return video;
 }
 
-/**
- * Every terminal transcription outcome must clear the live-transcription
- * metadata flag, or share pages keep polling for a live transcript that can
- * never resolve. Guarded so videos without the flag see a 0-row update.
- */
-async function clearLiveTranscriptFlag(videoId: string): Promise<void> {
-	try {
-		await db()
-			.update(videos)
-			.set({
-				metadata: sql`JSON_REMOVE(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.liveTranscript')`,
-				updatedAt: sql`${videos.updatedAt}`,
-			})
-			.where(
-				and(
-					eq(videos.id, videoId as Video.VideoId),
-					sql`JSON_EXTRACT(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.liveTranscript') IS NOT NULL`,
-				),
-			);
-	} catch (error) {
-		console.warn(
-			`[transcribe] Failed to clear live transcript flag for ${videoId}`,
-			error,
-		);
-	}
-}
-
-function canUseSegments(video: typeof videos.$inferSelect) {
-	if (video.source.type === "desktopSegments") return true;
-	if (video.source.type !== "desktopMP4") return false;
-	// The legacy mux also writes a receipt. An admin replacement uses the
-	// same canonical path, but removes the receipt.
-	const receipt = video.metadata?.desktopRecordingUpload;
-	return (
-		receipt?.artifact.kind === "segments" &&
-		receipt.outputKey === video.source.outputKey
-	);
-}
-
-function matchesTranscriptionSource(
-	current: typeof videos.$inferSelect,
-	video: typeof videos.$inferSelect,
-) {
-	if (
-		current.ownerId !== video.ownerId ||
-		current.bucket !== video.bucket ||
-		current.storageIntegrationId !== video.storageIntegrationId ||
-		current.metadata?.adminReplacementId !==
-			video.metadata?.adminReplacementId ||
-		current.metadata?.editProcessing?.resultCommitted
-	)
-		return false;
-	if (video.source.type === "desktopSegments") return canUseSegments(current);
-	const key =
-		"outputKey" in current.source ? current.source.outputKey : undefined;
-	return (
-		current.source.type === video.source.type &&
-		key === ("outputKey" in video.source ? video.source.outputKey : undefined)
-	);
-}
-
 async function finishTranscription(
 	video: typeof videos.$inferSelect,
 	status: "NO_AUDIO" | "ERROR" | "SKIPPED" | null,
@@ -618,19 +570,25 @@ async function finishTranscription(
 	});
 }
 
-async function markError(videoId: string): Promise<void> {
+async function markError(
+	videoId: string,
+	adminReplacementId?: string,
+): Promise<void> {
 	"use step";
 
 	await db()
 		.update(videos)
-		.set({ transcriptionStatus: "ERROR" })
+		.set({
+			transcriptionStatus: "ERROR",
+			metadata: sql`JSON_REMOVE(${videos.metadata}, '$.liveTranscript')`,
+		})
 		.where(
 			and(
 				eq(videos.id, videoId as Video.VideoId),
 				eq(videos.transcriptionStatus, "PROCESSING"),
+				matchesAdminReplacement(adminReplacementId),
 			),
 		);
-	await clearLiveTranscriptFlag(videoId);
 }
 
 /**
@@ -644,6 +602,7 @@ async function requeueAfterEarlyDefer(
 	videoId: string,
 	userId: string,
 	aiGenerationEnabled: boolean,
+	adminReplacementId?: string,
 ): Promise<void> {
 	"use step";
 
@@ -668,6 +627,7 @@ async function requeueAfterEarlyDefer(
 			and(
 				eq(videos.id, videoId as Video.VideoId),
 				isNull(videos.transcriptionStatus),
+				matchesAdminReplacement(adminReplacementId),
 			),
 		);
 	const affectedRows = Array.isArray(claim)
@@ -677,13 +637,19 @@ async function requeueAfterEarlyDefer(
 
 	try {
 		await start(transcribeVideoWorkflow, [
-			{ videoId, userId, aiGenerationEnabled },
+			{ videoId, userId, aiGenerationEnabled, adminReplacementId },
 		]);
 	} catch (error) {
 		await db()
 			.update(videos)
 			.set({ transcriptionStatus: null })
-			.where(eq(videos.id, videoId as Video.VideoId));
+			.where(
+				and(
+					eq(videos.id, videoId as Video.VideoId),
+					eq(videos.transcriptionStatus, "PROCESSING"),
+					matchesAdminReplacement(adminReplacementId),
+				),
+			);
 		throw error;
 	}
 }
@@ -1070,69 +1036,15 @@ async function saveTranscription(
 		decodeStorageVideo(video),
 	).pipe(runWorkflowPromise);
 
-	const saved = await db().transaction(async (tx) => {
-		const [current] = await tx
-			.select()
-			.from(videos)
-			.where(eq(videos.id, video.id))
-			.for("update");
-		if (
-			!current ||
-			current.ownerId !== userId ||
-			current.transcriptionStatus !== "PROCESSING" ||
-			!matchesTranscriptionSource(current, video)
-		)
-			return false;
-		await bucket
-			.putObject(`${userId}/${videoId}/transcription.vtt`, transcription.vtt, {
-				contentType: "text/vtt",
-			})
-			.pipe(runWorkflowPromise);
-
-		// The word transcript must always describe the ORIGINAL media. This pass ran
-		// against whatever media is current, so it may only be persisted while the
-		// video is un-edited; edited videos keep (or backfill) their own transcript.
-		const [edit] = await tx
-			.select({ videoId: videoEdits.videoId })
-			.from(videoEdits)
-			.where(eq(videoEdits.videoId, videoId as Video.VideoId));
-
-		if (edit) {
-			console.log(
-				`[transcribe] Skipping edit transcript write for edited video ${videoId}`,
-			);
-		} else {
-			await bucket
-				.putObject(
-					getEditTranscriptObjectKey(userId, videoId),
-					encryptEditTranscriptObject(
-						transcription.editTranscript,
-						userId,
-						videoId,
-					),
-					{ contentType: "application/octet-stream" },
-				)
-				.pipe(runWorkflowPromise);
-		}
-
-		await tx
-			.update(videos)
-			.set({
-				transcriptionStatus: "COMPLETE",
-				...(!edit && current.metadata?.editTranscriptInvalidated
-					? {
-							metadata: sql`JSON_REMOVE(${videos.metadata}, '$.editTranscriptInvalidated')`,
-						}
-					: {}),
-			})
-			.where(eq(videos.id, videoId as Video.VideoId));
-		return true;
-	});
+	const saved = await publishTranscription(
+		video,
+		bucket,
+		transcription,
+		"workflow",
+	);
 	if (!saved) return false;
 
-	// The canonical transcript supersedes the provisional live transcript, so
-	// drop the artifact and its metadata flag. Never fatal: a leftover live
-	// artifact is unused once transcriptionStatus is COMPLETE.
+	// The live flag was cleared at publication, so a leftover artifact is harmless.
 	if (
 		video.source.type === "desktopSegments" ||
 		video.source.type === "desktopMP4"
@@ -1147,7 +1059,6 @@ async function saveTranscription(
 				error,
 			);
 		}
-		await clearLiveTranscriptFlag(videoId);
 	}
 	return true;
 }

@@ -17,6 +17,7 @@ import { Effect } from "effect";
 
 import { retireDesktopRecordingJobForOutputReplacement } from "@/lib/desktop-recording-jobs";
 import { MESSENGER_ADMIN_EMAIL } from "@/lib/messenger/constants";
+import { queueVideoTranscription } from "@/lib/queue-video-transcription";
 import { runPromise } from "@/lib/server";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
@@ -59,6 +60,14 @@ export async function getVideoReplaceUploadUrl(videoId: string) {
 	return { presignedPostData };
 }
 
+function transcriptionInProgress(video: typeof videos.$inferSelect) {
+	return (
+		video.transcriptionStatus === "PROCESSING" ||
+		(video.transcriptionStatus === null &&
+			video.metadata?.liveTranscript?.status === "active")
+	);
+}
+
 export async function invalidateVideoCache(videoId: string) {
 	await requireAdmin();
 	const video = await getVideoOrThrow(videoId);
@@ -70,7 +79,7 @@ export async function invalidateVideoCache(videoId: string) {
 	if (!head.ETag || !head.ContentLength || head.ContentLength <= 0) {
 		throw new Error("Replacement recording has not finished uploading");
 	}
-	await db().transaction(async (tx) => {
+	const resumeTranscription = await db().transaction(async (tx) => {
 		await retireDesktopRecordingJobForOutputReplacement(tx, {
 			videoId: video.id,
 			userId: video.ownerId,
@@ -88,16 +97,20 @@ export async function invalidateVideoCache(videoId: string) {
 		) {
 			throw new Error("Recording storage changed during replacement");
 		}
+		// An old writer can finish while we wait for the lock. Its result
+		// still belongs to the recording we are replacing.
+		const interrupted =
+			transcriptionInProgress(video) || transcriptionInProgress(lockedVideo);
 		const metadata = { ...(lockedVideo.metadata ?? {}) };
 		delete metadata.desktopRecordingUpload;
+		delete metadata.liveTranscript;
+		delete metadata.transcriptionQueuedAt;
 		metadata.adminReplacementId = randomUUID();
 		await tx
 			.update(videos)
 			.set({
 				metadata,
-				...(lockedVideo.transcriptionStatus === "PROCESSING"
-					? { transcriptionStatus: null }
-					: {}),
+				...(interrupted ? { transcriptionStatus: null } : {}),
 				source:
 					lockedVideo.source.type === "webMP4"
 						? { type: "webMP4" }
@@ -105,7 +118,26 @@ export async function invalidateVideoCache(videoId: string) {
 			})
 			.where(eq(videos.id, video.id));
 		await tx.delete(videoUploads).where(eq(videoUploads.videoId, video.id));
+		return interrupted;
 	});
+
+	if (resumeTranscription) {
+		try {
+			const result = await queueVideoTranscription(video.id);
+			if (!result.success)
+				console.warn(
+					"Replacement transcription not queued",
+					video.id,
+					result.message,
+				);
+		} catch (error) {
+			console.error(
+				"Failed to queue replacement transcription",
+				video.id,
+				error,
+			);
+		}
+	}
 
 	if (video.bucket) {
 		return;

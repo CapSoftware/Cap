@@ -5,6 +5,7 @@ import type { User, Video } from "@cap/web-domain";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
+import { matchesAdminReplacement } from "@/lib/transcription-source";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
 
 type TranscribeResult = {
@@ -93,6 +94,11 @@ export async function transcribeVideo(
 		return { success: false, message: "Video information is missing" };
 	}
 
+	const adminReplacementId = video.metadata?.adminReplacementId;
+	const sameRecording = and(
+		eq(videos.id, videoId),
+		matchesAdminReplacement(adminReplacementId),
+	);
 	if (
 		video.settings?.disableTranscript ??
 		result.orgSettings?.disableTranscript
@@ -104,7 +110,7 @@ export async function transcribeVideo(
 			await db()
 				.update(videos)
 				.set({ transcriptionStatus: "SKIPPED" })
-				.where(eq(videos.id, videoId));
+				.where(sameRecording);
 		} catch (err) {
 			console.error(`[transcribeVideo] Failed to mark as skipped:`, err);
 			return {
@@ -186,7 +192,7 @@ export async function transcribeVideo(
 						}
 					: {}),
 			})
-			.where(and(eq(videos.id, videoId), isNull(videos.transcriptionStatus)));
+			.where(and(sameRecording, isNull(videos.transcriptionStatus)));
 
 		if (getAffectedRows(transitionResult) === 0) {
 			return {
@@ -204,6 +210,7 @@ export async function transcribeVideo(
 				videoId,
 				userId,
 				aiGenerationEnabled,
+				...(adminReplacementId ? { adminReplacementId } : {}),
 				...(options.earlyFromSegments ? { earlyFromSegments: true } : {}),
 				...(queuedAt ? { queuedAt } : {}),
 			},
@@ -219,7 +226,7 @@ export async function transcribeVideo(
 		await db()
 			.update(videos)
 			.set({ transcriptionStatus: null })
-			.where(eq(videos.id, videoId));
+			.where(and(sameRecording, eq(videos.transcriptionStatus, "PROCESSING")));
 
 		return {
 			success: false,

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	db: vi.fn(),
+	queue: vi.fn(),
 	access: vi.fn(),
 	head: vi.fn(),
 	post: vi.fn(),
@@ -74,6 +75,9 @@ vi.mock("@/lib/edit-transcript-storage", () => ({
 	decryptEditTranscriptObject: (value: string) => value,
 }));
 vi.mock("@/lib/generate-ai", () => ({ startAiGeneration: vi.fn() }));
+vi.mock("@/lib/queue-video-transcription", () => ({
+	queueVideoTranscription: mocks.queue,
+}));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
 
 import {
@@ -230,6 +234,7 @@ beforeEach(() => {
 	events = [];
 	updates = [];
 	mocks.db.mockReturnValue(createClient());
+	mocks.queue.mockResolvedValue({ success: true });
 	mocks.head.mockImplementation(() => {
 		events.push("head-canonical");
 		return Effect.succeed({ ETag: '"new-output"', ContentLength: 1000 });
@@ -865,14 +870,60 @@ describe("edited recording publication", () => {
 });
 
 describe("intentional administrator replacements", () => {
-	it("releases an early transcription claim when replacing its segments", async () => {
+	it("requeues interrupted transcription once the replacement is published", async () => {
+		video.metadata.transcribeOnView = true;
+		video.metadata.transcriptionQueuedAt = "2026-01-01T00:00:00.000Z";
+		const client = createClient();
+		mocks.db.mockReturnValue({
+			...client,
+			transaction: async (run: Parameters<typeof client.transaction>[0]) => {
+				const result = await client.transaction(run);
+				events.push("committed");
+				return result;
+			},
+		});
+		mocks.queue.mockImplementationOnce(async () => {
+			events.push("queued");
+			return { success: true };
+		});
 		video.source = { type: "desktopSegments" };
 		video.transcriptionStatus = "PROCESSING";
 		await invalidateVideoCache("video");
 		expect(video.transcriptionStatus).toBeNull();
+		expect(events.slice(-2)).toEqual(["committed", "queued"]);
+		expect(mocks.queue).toHaveBeenCalledWith("video");
+		expect(video.metadata.transcribeOnView).toBe(true);
+		expect(video.metadata).not.toHaveProperty("transcriptionQueuedAt");
 		expect(video.metadata.adminReplacementId).toEqual(expect.any(String));
 		expect(video.metadata).not.toHaveProperty("desktopRecordingUpload");
 	});
+	it("retires a live session and starts a full pass even in custom storage", async () => {
+		video.bucket = "custom-bucket";
+		video.source = { type: "desktopSegments" };
+		video.transcriptionStatus = null;
+		video.metadata.liveTranscript = { status: "active", session: "old" };
+		await invalidateVideoCache("video");
+		expect(video.metadata).not.toHaveProperty("liveTranscript");
+		expect(mocks.queue).toHaveBeenCalledExactlyOnceWith("video");
+	});
+
+	it("requeues work that finished on the old recording while waiting for the lock", async () => {
+		video.transcriptionStatus = "PROCESSING";
+		mocks.retire.mockImplementationOnce(async () => {
+			video = { ...video, transcriptionStatus: "COMPLETE" };
+		});
+		await invalidateVideoCache("video");
+		expect(video.transcriptionStatus).toBeNull();
+		expect(mocks.queue).toHaveBeenCalledExactlyOnceWith("video");
+	});
+
+	it("does not start transcription for an unviewed import", async () => {
+		video.transcriptionStatus = null;
+		video.metadata.transcribeOnView = true;
+		await invalidateVideoCache("video");
+		expect(mocks.queue).not.toHaveBeenCalled();
+	});
+
 	it("publishes the replacement even when CloudFront is not configured", async () => {
 		await invalidateVideoCache("video");
 		expect(video.source).toEqual({ type: "desktopMP4" });

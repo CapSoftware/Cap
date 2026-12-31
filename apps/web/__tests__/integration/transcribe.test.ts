@@ -76,6 +76,7 @@ vi.mock("@cap/database/schema", () => ({
 vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...conditions) => ({ conditions })),
 	eq: vi.fn((field, value) => ({ field, value })),
+	sql: vi.fn((strings, ...values) => ({ strings, values })),
 	isNull: vi.fn((field) => ({ field, operator: "isNull" })),
 }));
 
@@ -434,6 +435,22 @@ describe("transcribeVideo", () => {
 			expect(result.success).toBe(true);
 			expect(result.message).toContain("in progress");
 			expect(mockStart).not.toHaveBeenCalled();
+		});
+
+		it("binds the queued job to the replacement that it claimed", async () => {
+			mockQueryResult = [
+				{
+					video: {
+						id: "video-123",
+						transcriptionStatus: null,
+						metadata: { adminReplacementId: "new" },
+					},
+				},
+			];
+			await transcribeVideo("video-123" as Video.VideoId, "user-456");
+			expect(mockStart).toHaveBeenCalledWith(transcribeVideoWorkflow, [
+				expect.objectContaining({ adminReplacementId: "new" }),
+			]);
 		});
 
 		it("passes correct payload to workflow", async () => {

@@ -1,18 +1,16 @@
 import { db } from "@cap/database";
-import { users, videoEdits, videos } from "@cap/database/schema";
+import { users, videos } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import { Storage } from "@cap/web-backend/src/Storage/index";
 import { type User, Video } from "@cap/web-domain";
-import { and, eq, isNull, type SQL, sql } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import { type Effect, Either, Option, Schema } from "effect";
 import { isAiGenerationEnabledForUser } from "@/lib/ai-generation-entitlement";
 import { ASSEMBLYAI_SPEECH_MODELS } from "@/lib/assemblyai";
 import {
-	getEditTranscriptObjectKey,
 	parseEditTranscript,
 	serializeEditTranscript,
 } from "@/lib/edit-transcript";
-import { encryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
 import { startAiGeneration } from "@/lib/generate-ai";
 import {
 	applyChunkToLiveTranscript,
@@ -26,7 +24,9 @@ import {
 	offsetChunkWords,
 	parseLiveTranscript,
 } from "@/lib/live-transcribe-core";
+import { publishTranscription } from "@/lib/publish-transcription";
 import { transcribeVideo } from "@/lib/transcribe";
+import { canUseSegments } from "@/lib/transcription-source";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -280,13 +280,6 @@ export async function touchLiveClaim(
 
 type PromotionResult = { promoted: boolean; reason?: string };
 
-/**
- * Promote the completed live transcript to the canonical transcript: write
- * transcription.vtt + the encrypted edit transcript from the accumulated
- * words, claim transcriptionStatus, queue AI generation, and clean up the
- * provisional artifact. Never throws. Any failure releases the claim (if
- * held) and queues the normal full-pass so the video still transcribes.
- */
 export async function promoteLiveTranscript(
 	videoId: string,
 	userId: string,
@@ -299,6 +292,12 @@ export async function promoteLiveTranscript(
 
 		if (!video || video.ownerId !== userId) {
 			return { promoted: false, reason: "video not found" };
+		}
+		if (
+			!canUseSegments(video) ||
+			video.metadata?.liveTranscript?.status !== "active"
+		) {
+			return { promoted: false, reason: "live transcription superseded" };
 		}
 		if (video.transcriptionStatus !== null) {
 			return {
@@ -357,67 +356,16 @@ export async function promoteLiveTranscript(
 			};
 		}
 
-		const claim = await db()
-			.update(videos)
-			.set({ transcriptionStatus: "PROCESSING" })
-			.where(
-				and(
-					eq(videos.id, videoId as Video.VideoId),
-					isNull(videos.transcriptionStatus),
-				),
-			);
-		const affectedRows = Array.isArray(claim)
-			? ((claim[0] as { affectedRows?: number } | undefined)?.affectedRows ?? 0)
-			: ((claim as { affectedRows?: number } | undefined)?.affectedRows ?? 0);
-		if (affectedRows === 0) {
-			return { promoted: false, reason: "canonical claim held elsewhere" };
-		}
-
 		try {
-			await bucket
-				.putObject(
-					`${video.ownerId}/${videoId}/transcription.vtt`,
-					artifact.vtt,
-					{ contentType: "text/vtt" },
-				)
-				.pipe(runWorkflowPromise);
-
-			// Same rule as the full-pass save: the word transcript must describe
-			// the original media, so edited videos keep their own.
-			const [edit] = await db()
-				.select({ videoId: videoEdits.videoId })
-				.from(videoEdits)
-				.where(eq(videoEdits.videoId, videoId as Video.VideoId));
-			if (!edit) {
-				await bucket
-					.putObject(
-						getEditTranscriptObjectKey(video.ownerId, videoId),
-						encryptEditTranscriptObject(editTranscript, video.ownerId, videoId),
-						{ contentType: "application/octet-stream" },
-					)
-					.pipe(runWorkflowPromise);
-			}
-
-			await db()
-				.update(videos)
-				.set({ transcriptionStatus: "COMPLETE" })
-				.where(
-					and(
-						eq(videos.id, videoId as Video.VideoId),
-						eq(videos.transcriptionStatus, "PROCESSING"),
-					),
-				);
+			const saved = await publishTranscription(
+				video,
+				bucket,
+				{ vtt: artifact.vtt, editTranscript },
+				"live",
+			);
+			if (!saved)
+				return { promoted: false, reason: "canonical claim held elsewhere" };
 		} catch (error) {
-			// Release the claim so the fallback can transcribe from scratch.
-			await db()
-				.update(videos)
-				.set({ transcriptionStatus: null })
-				.where(
-					and(
-						eq(videos.id, videoId as Video.VideoId),
-						eq(videos.transcriptionStatus, "PROCESSING"),
-					),
-				);
 			await queueFullPassFallback(videoId, userId);
 			return {
 				promoted: false,
@@ -431,20 +379,6 @@ export async function promoteLiveTranscript(
 		} catch (error) {
 			console.warn(
 				`[liveTranscribe] Failed to delete promoted artifact for ${videoId}`,
-				error,
-			);
-		}
-		try {
-			await db()
-				.update(videos)
-				.set({
-					metadata: sql`JSON_REMOVE(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.liveTranscript')`,
-					updatedAt: sql`${videos.updatedAt}`,
-				})
-				.where(eq(videos.id, videoId as Video.VideoId));
-		} catch (error) {
-			console.warn(
-				`[liveTranscribe] Failed to clear live flag for ${videoId}`,
 				error,
 			);
 		}
@@ -521,7 +455,12 @@ export async function finishLiveTranscription(
 				metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.liveTranscript.status', ${state}, '$.liveTranscript.updatedAt', ${new Date().toISOString()})`,
 				updatedAt: sql`${videos.updatedAt}`,
 			})
-			.where(eq(videos.id, videoId as Video.VideoId));
+			.where(
+				and(
+					eq(videos.id, videoId as Video.VideoId),
+					sql`JSON_EXTRACT(${videos.metadata}, '$.liveTranscript') IS NOT NULL`,
+				),
+			);
 	} catch (error) {
 		console.warn(
 			`[liveTranscribe] Failed to update metadata for ${videoId}`,
@@ -534,7 +473,8 @@ export async function finishLiveTranscription(
 			.select()
 			.from(videos)
 			.where(eq(videos.id, videoId as Video.VideoId));
-		if (!video || video.ownerId !== userId) return;
+		if (!video || video.ownerId !== userId || !video.metadata?.liveTranscript)
+			return;
 
 		const [bucket] = await Storage.getAccessForVideo(
 			decodeStorageVideo(video),

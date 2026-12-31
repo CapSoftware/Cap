@@ -24,6 +24,12 @@ const schemaMocks = vi.hoisted(() => ({
 		transcriptionStatus: "videos.transcriptionStatus",
 		updatedAt: "videos.updatedAt",
 	},
+	users: {
+		id: "users.id",
+		email: "users.email",
+		stripeSubscriptionStatus: "users.stripeSubscriptionStatus",
+		thirdPartyStripeSubscriptionId: "users.thirdPartyStripeSubscriptionId",
+	},
 	organizations: { id: "organizations.id" },
 	videoUploads: {
 		videoId: "videoUploads.videoId",
@@ -42,7 +48,7 @@ const videoRow = vi.hoisted(() => ({
 	settings: null,
 	source: { type: "desktopSegments" },
 	isScreenshot: false,
-	transcriptionStatus: "PROCESSING",
+	transcriptionStatus: "PROCESSING" as string | null,
 	updatedAt: new Date("2026-08-01T00:00:00.000Z"),
 	metadata: {},
 }));
@@ -54,6 +60,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("@cap/env", () => ({
+	buildEnv: { NEXT_PUBLIC_IS_CAP: true },
 	serverEnv: () => ({
 		ASSEMBLY_API_KEY: "test-assembly-api-key",
 		NEXTAUTH_SECRET: "test-secret-with-enough-entropy",
@@ -203,6 +210,8 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		mocks.updates.length = 0;
 		state.editRows = [];
 		videoRow.duration = null;
+		videoRow.metadata = {};
+		videoRow.transcriptionStatus = "PROCESSING";
 		videoRow.source = { type: "desktopSegments" };
 		mocks.transcribe.mockReset();
 		mocks.startWorkflow.mockReset();
@@ -295,7 +304,89 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		},
 	);
 
-	it("uses the new MP4 if an early job starts after admin replacement", async () => {
+	it.each([undefined, "older"])(
+		"ignores a job queued before replacement (%s) even if the new job is processing",
+		async (adminReplacementId) => {
+			videoRow.source = { type: "desktopMP4" };
+			videoRow.metadata = { adminReplacementId: "new" };
+			const { transcribeVideoWorkflow } = await import(
+				"@/workflows/transcribe"
+			);
+			const result = await transcribeVideoWorkflow({
+				videoId: videoRow.id,
+				userId: videoRow.ownerId,
+				aiGenerationEnabled: false,
+				adminReplacementId,
+				earlyFromSegments: true,
+			});
+			expect(result.message).toBe("Transcription superseded");
+			expect(mocks.getInternalSignedObjectUrl).not.toHaveBeenCalled();
+			expect(mocks.transcribe).not.toHaveBeenCalled();
+			expect(mocks.updates).toEqual([]);
+		},
+	);
+
+	it("rejects late live completion before reading the old artifacts", async () => {
+		const { promoteLiveTranscript } = await import(
+			"@/lib/live-transcribe-runner"
+		);
+		videoRow.transcriptionStatus = null;
+		videoRow.source = { type: "desktopMP4" };
+		videoRow.metadata = { adminReplacementId: "new" };
+		const result = await promoteLiveTranscript(videoRow.id, videoRow.ownerId);
+		expect(result.promoted).toBe(false);
+		expect(mocks.getObject).not.toHaveBeenCalled();
+		expect(mocks.putObject).not.toHaveBeenCalled();
+		expect(mocks.updates).toEqual([]);
+	});
+
+	it.each([true, false])(
+		"checks live promotion under the publication lock (replaced %s)",
+		async (replaced) => {
+			const { createEmptyLiveTranscript } = await import(
+				"@/lib/live-transcribe-core"
+			);
+			const { promoteLiveTranscript } = await import(
+				"@/lib/live-transcribe-runner"
+			);
+			videoRow.transcriptionStatus = null;
+			videoRow.metadata = { liveTranscript: { status: "active" } };
+			const artifact = {
+				...createEmptyLiveTranscript(videoRow.updatedAt.toISOString()),
+				lastAudioSegmentIndex: 2,
+				transcribedDurationMs: 4500,
+				words: [
+					{
+						id: "w1",
+						text: "Hello",
+						startMs: 0,
+						endMs: 1000,
+						confidence: null,
+						speaker: null,
+						channel: null,
+					},
+				],
+			};
+			mocks.getObject
+				.mockReturnValueOnce(pipeValue(Option.some(JSON.stringify(manifest))))
+				.mockReturnValueOnce(pipeValue(Option.some(JSON.stringify(artifact))));
+			if (replaced)
+				state.current = {
+					...videoRow,
+					source: { type: "desktopMP4" },
+					metadata: { adminReplacementId: "new" },
+				};
+			const result = await promoteLiveTranscript(videoRow.id, videoRow.ownerId);
+			expect(result.promoted).toBe(!replaced);
+			expect(mocks.putObject).toHaveBeenCalledTimes(replaced ? 0 : 2);
+			expect(mocks.updates).toEqual(
+				replaced ? [] : [{ transcriptionStatus: "COMPLETE", metadata: {} }],
+			);
+		},
+	);
+
+	it("uses the new MP4 for a job claimed after admin replacement", async () => {
+		videoRow.metadata = { adminReplacementId: "new" };
 		videoRow.source = { type: "desktopMP4" };
 		vi.stubGlobal(
 			"fetch",
@@ -306,6 +397,7 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 			videoId: videoRow.id,
 			userId: videoRow.ownerId,
 			aiGenerationEnabled: false,
+			adminReplacementId: "new",
 			earlyFromSegments: true,
 		});
 		expect(mocks.getInternalSignedObjectUrl.mock.calls[0]?.[0]).toBe(
