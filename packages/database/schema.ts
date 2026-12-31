@@ -685,7 +685,7 @@ export const videos = mysqlTable(
 						thumbnailKey?: string;
 						previewKey?: string;
 				  }
-				| { type: "desktopSegments" }
+				| { type: "desktopSegments"; mobileManifestSha256?: string }
 				| {
 						type: "webMP4";
 						outputKey?: string;

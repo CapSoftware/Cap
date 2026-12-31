@@ -102,6 +102,7 @@ import { importLoomVideoForOwner } from "@/lib/loom-csv-import";
 import { toStoredUploadContentType } from "@/lib/media-processing-policy";
 import { mobileUserAgent, prepareMobileEvents } from "@/lib/mobile-events";
 import { pushSessionHash } from "@/lib/mobile-push";
+import { claimMobileManifest } from "@/lib/mobile-recording-manifest";
 import {
 	resolveMobileRequestOrigin,
 	resolveMobileWebResourceUrl,
@@ -3797,10 +3798,26 @@ const completeRecording = Effect.fn("Mobile.completeRecording")(function* (
 		is_complete: true,
 	});
 
-	yield* bucket.putObject(source.getManifestKey(), manifest, {
-		contentType: "application/json",
-		contentLength: Buffer.byteLength(manifest),
-	});
+	const key = source.getManifestKey();
+	const existing = yield* bucket.getObject(key);
+	const claim = yield* database.use((db) =>
+		claimMobileManifest(
+			db,
+			video.id,
+			user.id,
+			manifest,
+			Option.getOrUndefined(existing),
+		),
+	);
+	if (claim === "published") return { success: true as const };
+	if (claim === "conflict")
+		return yield* Effect.fail(new HttpApiError.BadRequest());
+	if (claim === "write") {
+		yield* bucket.putObject(key, manifest, {
+			contentType: "application/json",
+			contentLength: Buffer.byteLength(manifest),
+		});
+	}
 	yield* database.use(async (db) => {
 		await db
 			.update(Db.videos)
