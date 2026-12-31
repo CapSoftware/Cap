@@ -460,7 +460,7 @@ struct CameraPreviewWorkerConfig {
     mirrored: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     blur: Arc<AtomicU8>,
-    target: Arc<AtomicU64>,
+    target: CameraPreviewTargets,
 }
 
 /// Integer divisors keep the frame's aspect exact: the bubble's size follows
@@ -491,16 +491,66 @@ fn bubble_preview_dims(
         .map(|divisor| (width / divisor, height / divisor))
 }
 
-/// Inline in the picker, every screen's overlay draws the bubble and reports
-/// its device size. The largest since the last frame wins, so screens of
-/// different scales do not flip the preview between resolutions.
+/// Inline in the picker, every screen's overlay draws the same preview view at
+/// its own scale. Each window keeps its own slot for as long as it draws the
+/// bubble, so the largest one holds instead of following whichever painted last.
 #[cfg(any(not(target_os = "macos"), test))]
-fn take_preview_target(reported: &AtomicU64, last: &mut u64) -> (u32, u32) {
-    let fresh = reported.swap(0, Ordering::Relaxed);
-    if fresh != 0 {
-        *last = fresh;
+#[derive(Clone, Default)]
+pub(crate) struct CameraPreviewTargets(Arc<std::sync::Mutex<Vec<std::sync::Weak<AtomicU64>>>>);
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) struct CameraPreviewTargetSlot(Arc<AtomicU64>);
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl CameraPreviewTargetSlot {
+    pub(crate) fn report(&self, width: u32, height: u32) {
+        self.0.store(
+            (u64::from(width) << 32) | u64::from(height),
+            Ordering::Relaxed,
+        );
     }
-    ((*last >> 32) as u32, *last as u32)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl CameraPreviewTargets {
+    fn slots(&self) -> std::sync::MutexGuard<'_, Vec<std::sync::Weak<AtomicU64>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn slot(&self) -> CameraPreviewTargetSlot {
+        let slot = Arc::new(AtomicU64::new(0));
+        self.slots().push(Arc::downgrade(&slot));
+        CameraPreviewTargetSlot(slot)
+    }
+
+    pub(crate) fn largest(&self) -> (u32, u32) {
+        let mut largest = (0, 0);
+        self.slots().retain(|slot| {
+            let Some(slot) = slot.upgrade() else {
+                return false;
+            };
+            let size = slot.load(Ordering::Relaxed);
+            largest = (
+                largest.0.max((size >> 32) as u32),
+                largest.1.max(size as u32),
+            );
+            true
+        });
+        largest
+    }
+}
+
+/// With no window drawing the bubble the last size stays, rather than going
+/// back to converting full frames.
+#[cfg(any(not(target_os = "macos"), test))]
+fn take_preview_target(targets: &CameraPreviewTargets, last: &mut (u32, u32)) -> (u32, u32) {
+    let largest = targets.largest();
+    if largest != (0, 0) {
+        *last = largest;
+    }
+    *last
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -518,7 +568,7 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
     let mut processor = None;
     let mut previous_blur = 0;
     let mut blur_failed = false;
-    let mut bubble = 0;
+    let mut bubble = (0, 0);
     #[cfg(target_os = "linux")]
     let mut recording: Option<RecordingCameraWorker> = None;
     loop {
@@ -835,7 +885,7 @@ pub struct Feeds {
     #[cfg(not(target_os = "macos"))]
     camera_preview_blur: Arc<AtomicU8>,
     #[cfg(not(target_os = "macos"))]
-    camera_preview_target: Arc<AtomicU64>,
+    camera_preview_target: CameraPreviewTargets,
     #[cfg(not(target_os = "macos"))]
     camera_preview_reset: Option<flume::Sender<CameraWorkerCommand>>,
     camera_input_epoch: Arc<AtomicU64>,
@@ -930,7 +980,7 @@ impl Feeds {
             #[cfg(not(target_os = "macos"))]
             camera_preview_blur: Arc::new(AtomicU8::new(0)),
             #[cfg(not(target_os = "macos"))]
-            camera_preview_target: Arc::new(AtomicU64::new(0)),
+            camera_preview_target: CameraPreviewTargets::default(),
             #[cfg(not(target_os = "macos"))]
             camera_preview_reset: None,
             camera_input_epoch: Arc::new(AtomicU64::new(0)),
@@ -1031,11 +1081,8 @@ impl Feeds {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(crate) fn set_camera_preview_target(&self, width: u32, height: u32) {
-        self.camera_preview_target.fetch_max(
-            (u64::from(width) << 32) | u64::from(height),
-            Ordering::Relaxed,
-        );
+    pub(crate) fn camera_preview_targets(&self) -> CameraPreviewTargets {
+        self.camera_preview_target.clone()
     }
 
     /// Select (or deselect) the camera. Opens/closes the preview window and
@@ -2630,20 +2677,25 @@ mod tests {
     }
 
     #[test]
-    fn preview_target_takes_the_largest_report_and_keeps_it_until_the_next() {
-        let pack = |width: u64, height: u64| (width << 32) | height;
-        let reported = AtomicU64::new(0);
-        let mut last = 0;
-        assert_eq!(take_preview_target(&reported, &mut last), (0, 0));
+    fn preview_target_holds_the_largest_live_window() {
+        let targets = CameraPreviewTargets::default();
+        let mut last = (0, 0);
+        assert_eq!(take_preview_target(&targets, &mut last), (0, 0));
 
-        reported.fetch_max(pack(230, 230), Ordering::Relaxed);
-        reported.fetch_max(pack(460, 460), Ordering::Relaxed);
-        reported.fetch_max(pack(345, 345), Ordering::Relaxed);
-        assert_eq!(take_preview_target(&reported, &mut last), (460, 460));
-        assert_eq!(take_preview_target(&reported, &mut last), (460, 460));
+        let small = targets.slot();
+        let large = targets.slot();
+        large.report(460, 460);
+        small.report(230, 230);
+        assert_eq!(take_preview_target(&targets, &mut last), (460, 460));
+        small.report(230, 230);
+        assert_eq!(take_preview_target(&targets, &mut last), (460, 460));
 
-        reported.fetch_max(pack(200, 200), Ordering::Relaxed);
-        assert_eq!(take_preview_target(&reported, &mut last), (200, 200));
+        large.report(200, 200);
+        assert_eq!(take_preview_target(&targets, &mut last), (230, 230));
+
+        drop(large);
+        drop(small);
+        assert_eq!(take_preview_target(&targets, &mut last), (230, 230));
     }
 
     #[test]

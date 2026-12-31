@@ -55,6 +55,9 @@ use gpui::{
 };
 use serde_json::Value;
 
+#[cfg(any(not(target_os = "macos"), test))]
+use crate::feeds::{CameraPreviewTargetSlot, CameraPreviewTargets};
+
 use crate::i18n::tr;
 use crate::theme::LocaleFont as _;
 use crate::ui::{Hint, HintSide};
@@ -1552,19 +1555,8 @@ impl Render for CameraPreviewView {
         // worker how many pixels the bubble shows.
         #[cfg(not(target_os = "macos"))]
         {
-            container = container.child(
-                gpui::canvas(
-                    |bounds, window, cx| {
-                        let (width, height) = preview_target(bounds.size, window.scale_factor());
-                        Feeds::global(cx)
-                            .read(cx)
-                            .set_camera_preview_target(width, height);
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            );
+            let targets = Feeds::global(cx).read(cx).camera_preview_targets();
+            container = container.child(preview_target_probe(targets));
         }
 
         #[cfg(not(target_os = "macos"))]
@@ -1684,6 +1676,25 @@ impl Render for CameraPreviewView {
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
+fn preview_target_probe(targets: CameraPreviewTargets) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, _| {
+            let (width, height) = preview_target(bounds.size, window.scale_factor());
+            window.with_global_id("camera-preview-target".into(), |id, window| {
+                window.with_element_state(id, |slot: Option<CameraPreviewTargetSlot>, _| {
+                    let slot = slot.unwrap_or_else(|| targets.slot());
+                    slot.report(width, height);
+                    ((), slot)
+                })
+            });
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
 fn preview_target(size: gpui::Size<gpui::Pixels>, scale: f32) -> (u32, u32) {
     let device = |logical: gpui::Pixels| (f32::from(logical) * scale).ceil() as u32;
     (device(size.width), device(size.height))
@@ -1705,6 +1716,68 @@ mod preview_target_tests {
     fn an_empty_preview_asks_for_nothing() {
         let size = gpui::size(px(0.), px(0.));
         assert_eq!(preview_target(size, 2.), (0, 0));
+    }
+
+    struct SharedPreview {
+        targets: CameraPreviewTargets,
+        hidden: Option<gpui::WindowId>,
+    }
+
+    impl Render for SharedPreview {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let visible = self.hidden != Some(window.window_handle().window_id());
+            div().size_full().when(visible, |this| {
+                this.child(preview_target_probe(self.targets.clone()))
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn a_shared_preview_keeps_the_largest_window_until_it_stops_drawing_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let targets = CameraPreviewTargets::default();
+        let view = cx.new(|_| SharedPreview {
+            targets: targets.clone(),
+            hidden: None,
+        });
+        let mut open = |side: f32| {
+            cx.update(|cx| {
+                let bounds =
+                    gpui::Bounds::new(gpui::Point::default(), gpui::size(px(side), px(side)));
+                let view = view.clone();
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    },
+                    move |_, _| view,
+                )
+                .unwrap()
+            })
+        };
+        let large = open(400.);
+        let small = open(200.);
+        cx.run_until_parked();
+        let scale = large
+            .update(cx, |_, window, _| window.scale_factor())
+            .unwrap();
+        let device = |side: f32| {
+            let side = (side * scale).ceil() as u32;
+            (side, side)
+        };
+        assert_eq!(targets.largest(), device(400.));
+
+        small.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(targets.largest(), device(400.));
+
+        view.update(cx, |view, cx| {
+            view.hidden = Some(large.window_id());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(targets.largest(), device(200.));
     }
 }
 
