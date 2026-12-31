@@ -280,6 +280,17 @@ const ENGLISH_MARKERS: [&str; 24] = [
     "on", "but", "with", "was", "just", "be", "are", "have", "what",
 ];
 
+const GREETING_ENDINGS: &[&str] = &[
+    "there",
+    "everyone",
+    "everybody",
+    "all",
+    "folks",
+    "friends",
+    "team",
+    "world",
+];
+
 /// Whether a transcript reads as English: plain letters only, and enough of
 /// its words are common English ones. The filler list is English ("er" and
 /// "um" are ordinary German words), so only English captions hide fillers.
@@ -287,13 +298,21 @@ pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) ->
     let mut total = 0usize;
     let mut markers = 0usize;
     let mut greeting = true;
+    let mut greeting_words = 0;
     for word in words {
         let lower = crate::disfluency::normalize_word(&word.text);
         if lower.is_empty() {
             continue;
         }
         total += 1;
-        greeting &= matches!((total, lower.as_str()), (1, "um" | "uh") | (2, "hello"));
+        if greeting && !matches!(lower.as_str(), "um" | "umm" | "uh" | "uhh" | "uhm") {
+            greeting_words += 1;
+            greeting = match greeting_words {
+                1 => lower == "hello",
+                2 => GREETING_ENDINGS.contains(&lower.as_str()),
+                _ => false,
+            };
+        }
         if ENGLISH_MARKERS.contains(&lower.as_str()) {
             markers += 1;
         }
@@ -304,7 +323,8 @@ pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) ->
             return false;
         }
     }
-    (total == 2 && greeting) || (total > 0 && markers * 8 >= total)
+    let filler_greeting = greeting && greeting_words > 0 && total > greeting_words;
+    filler_greeting || (total > 0 && markers * 8 >= total)
 }
 
 #[cfg(test)]
@@ -587,6 +607,29 @@ mod tests {
         let shown = caption_display_segment(&wordless, true).unwrap();
         assert_eq!(shown.text, "okay then");
         assert_eq!((shown.start, shown.end), (4.0, 6.0));
+    }
+
+    #[test]
+    fn short_english_greetings_allow_hesitations_without_matching_quoted_hello() {
+        for greeting in [
+            &["Um,", "hello"][..],
+            &["Hello,", "um,", "everyone!"],
+            &["Uh,", "hello", "there."],
+            &["Hello", "everybody,", "uh..."],
+            &["Umm", "hello,", "uh", "folks."],
+        ] {
+            assert!(reads_as_english(&words(greeting)), "{greeting:?}");
+        }
+        for mixed in [
+            &["Er", "sagt", "hello."][..],
+            &["Hello,", "er", "kommt."],
+            &["Um", "acht", "hello."],
+            &["Hello", "um", "acht."],
+            &["Um", "uh"],
+            &["Er", "hello."],
+        ] {
+            assert!(!reads_as_english(&words(mixed)), "{mixed:?}");
+        }
     }
 
     #[test]
