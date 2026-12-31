@@ -1700,8 +1700,7 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         // `MicrophoneFeed::list()` reads every input device's configuration,
         // which held the hotkey start for over 100 ms. No selection means no
         // microphone, which needs no enumeration to know.
-        let unselected = mic_name.is_none();
-        let available = match mic_name {
+        let available = match mic_name.clone() {
             Some(name) => {
                 cx.background_executor()
                     .spawn(async move { microphone_available(&name) })
@@ -1739,10 +1738,22 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         // `receiver.await.unwrap_or(false)`: a dismissed sheet records
         // nothing.
         if receiver.await == Ok(0) {
-            if unselected {
-                crate::main_window::remember_microphone_off(true);
-            }
-            cx.update(|cx| start_now(main, mode, target, true, cx));
+            cx.update(|cx| {
+                let selected = main
+                    .read(cx)
+                    .ok()
+                    .and_then(|view| view.microphone_selection().map(|mic| mic.name.clone()));
+                if selected.is_none() {
+                    crate::main_window::remember_microphone_off(true);
+                }
+                start_now(
+                    main,
+                    mode,
+                    target,
+                    selected.is_none() || selected == mic_name,
+                    cx,
+                );
+            });
         }
     })
     .detach();

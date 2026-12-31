@@ -3889,6 +3889,20 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         use crate::settings_window::instant_resolution_label;
+        if config.target.is_audio_only() && config.microphone.is_none() && !config.system_audio {
+            self.finish_recording_start(&permit);
+            self.session.update(cx, |session, cx| {
+                session.error = Some(tr::main::error::audio_only_needs_audio().into());
+                cx.notify();
+            });
+            if self.session.read(cx).editor_recording_target().is_some() {
+                cx.defer(app_windows::abort_editor_recording_flow);
+            } else {
+                cx.defer(app_windows::restore_arranged_windows_if_idle);
+            }
+            cx.notify();
+            return;
+        }
         let suggestion = config.instant_resolution_check().and_then(|check| {
             Some((
                 instant_resolution_label(check.prompt.resolution)?,
