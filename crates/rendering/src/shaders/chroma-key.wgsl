@@ -46,14 +46,21 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let key_direction = key / key_length;
     let pixel = chroma(color.rgb);
 
-    // Normalizing by a nearly grey key's weak tint amplifies camera noise.
-    let chromatic = smoothstep(0.002, 0.025, key_strength);
-    let saturated = smoothstep(0.05, 0.1, key_strength);
-    let chroma_distance = length(pixel - key) / key_length;
+    // A stronger tint can still be the backdrop. Limit the gain on weak
+    // chroma, but preserve the fraction of the key lost toward grey or
+    // the opposite hue so foreground detail survives.
+    let delta = key - pixel;
+    let tint_loss = dot(delta, key_direction) / max(key_strength, 0.02);
+    let chroma_distance = length(delta) / max(key_strength, 0.04);
+    let hue_weight = smoothstep(0.0, 0.01, key_strength);
+    let tint_distance = max(tint_loss, chroma_distance * hue_weight);
+
     let rgb_distance = length(color.rgb - uniforms.key_color.rgb);
     let relative_distance = rgb_distance / max(length(uniforms.key_color.rgb), 0.25);
-    let tinted_distance = max(chroma_distance, relative_distance * (1.0 - saturated));
-    let distance = mix(rgb_distance / 0.25, tinted_distance, chromatic);
+    let chromatic = smoothstep(0.01, 0.03, key_strength);
+    let saturated = smoothstep(0.05, 0.1, key_strength);
+    let brightness_distance = mix(rgb_distance / 0.25, relative_distance, chromatic);
+    let distance = max(tint_distance, brightness_distance * (1.0 - saturated));
     let ramp = clamp((distance - tolerance) / softness, 0.0, 1.0);
     let alpha = ramp * ramp * (3.0 - 2.0 * ramp);
 

@@ -484,6 +484,13 @@ mod tests {
                 BEHIND,
                 "grey backdrop noise",
             ),
+            (
+                [128, 132, 128],
+                0.5,
+                [128; 3],
+                BEHIND,
+                "grey noise on a faintly tinted backdrop",
+            ),
             ([128; 3], 0.5, [120, 142, 120], BEHIND, "grey backdrop tint"),
             (
                 [218, 223, 218],
@@ -491,6 +498,27 @@ mod tests {
                 [233, 213, 222],
                 [233, 213, 222],
                 "pink detail on a nearly neutral backdrop",
+            ),
+            (
+                [220, 222, 220],
+                0.5,
+                [233, 213, 222],
+                [233, 213, 222],
+                "pink detail on a weaker tint",
+            ),
+            (
+                [150, 158, 150],
+                0.5,
+                [150, 165, 150],
+                BEHIND,
+                "stronger backdrop tint",
+            ),
+            (
+                [150, 158, 150],
+                0.5,
+                [185, 192, 184],
+                [185, 192, 184],
+                "lighter shirt with a similar tint",
             ),
             ([200, 220, 200], 0.5, [120, 132, 120], BEHIND, "deep shadow"),
             ([200, 220, 200], 0.5, [140, 154, 140], BEHIND, "shadow"),
@@ -521,6 +549,32 @@ mod tests {
             .await;
             assert_near(pixel(&frame, 80, 90), BEHIND, 1, "keyed backdrop");
             assert_near(pixel(&frame, 240, 90), expected, 2, label);
+        }
+    }
+
+    #[tokio::test]
+    async fn tolerance_can_remove_a_more_saturated_patch_of_a_muted_backdrop() {
+        let size = XY::new(WIDTH, HEIGHT);
+        let constants = constants(size).await;
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+        for (tolerance, expected) in [
+            (ChromaKey::DEFAULT_TOLERANCE, [150, 174, 150]),
+            (1.0, BEHIND),
+        ] {
+            let settings = ChromaKey {
+                tolerance,
+                ..key([150, 160, 150], 0.0)
+            };
+            let frame = render(
+                &constants,
+                &mut layers,
+                &full_frame(Some(settings)),
+                image(size, |_, _| [150, 174, 150]),
+                BEHIND,
+                false,
+            )
+            .await;
+            assert_near(pixel(&frame, 160, 90), expected, 2, "muted backdrop patch");
         }
     }
 
