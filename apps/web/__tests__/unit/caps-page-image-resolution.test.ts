@@ -74,7 +74,7 @@ function signedUrl(key: string) {
 }
 
 function rowsFor(query: string) {
-	if (query.startsWith("select count(")) return [[PAGE_SIZE]];
+	if (query.startsWith("select count(")) return [[PAGE_SIZE, 0]];
 	if (query.includes(" group by ")) {
 		return Array.from({ length: PAGE_SIZE }, (_, index) => [
 			`video-${index}`,
@@ -88,15 +88,18 @@ function rowsFor(query: string) {
 			true,
 			COMMENTS_PER_CAP,
 			0,
-			Array.from({ length: COMMENTS_PER_CAP }, () => ({
-				id: "org-1",
-				name: "Team",
-				iconUrl: iconsEnabled ? orgIcon : null,
-			})),
+			[
+				{
+					id: "org-1",
+					name: "Team",
+					iconUrl: iconsEnabled ? orgIcon : null,
+				},
+			],
 			"Owner",
 			"2026-10-20 12:00:00",
 			false,
 			false,
+			null,
 			null,
 		]);
 	}
@@ -147,6 +150,7 @@ describe("Caps page icon resolution", () => {
 		const resolvedOrgIcon = signedUrl(orgIcon);
 		const resolvedSpaceIcon = signedUrl(spaceIcon);
 		expect(props.data).toHaveLength(PAGE_SIZE);
+		expect(props.archivedCount).toBe(0);
 		for (const cap of props.data) {
 			expect(cap).toMatchObject({
 				totalComments: COMMENTS_PER_CAP,
@@ -156,7 +160,8 @@ describe("Caps page icon resolution", () => {
 				},
 				hasInheritedPassword: true,
 			});
-			expect(cap.sharedOrganizations).toHaveLength(COMMENTS_PER_CAP);
+			expect(cap.sharedOrganizations).toHaveLength(1);
+			expect(cap.archivedAt).toBeNull();
 			expect(
 				cap.sharedOrganizations.every((org) => org.iconUrl === resolvedOrgIcon),
 			).toBe(true);
