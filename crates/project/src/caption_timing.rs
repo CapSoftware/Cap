@@ -282,8 +282,14 @@ fn effective_to_output_end(holds: &[(f64, f64)], effective: f64) -> f64 {
 }
 
 #[derive(Clone)]
+struct ProjectedSourceWord {
+    index: usize,
+    span: [f64; 2],
+}
+
+#[derive(Clone)]
 struct MappedCaption {
-    source_words: Vec<usize>,
+    source_words: Vec<ProjectedSourceWord>,
     clip_index: usize,
     id: String,
     start: f64,
@@ -313,7 +319,15 @@ fn map_caption_pieces(
             .map(clamp_caption_segment_words)
             .map(|segment| MappedCaption {
                 clip_index: 0,
-                source_words: (0..segment.words.len()).collect(),
+                source_words: segment
+                    .words
+                    .iter()
+                    .enumerate()
+                    .map(|(index, word)| ProjectedSourceWord {
+                        index,
+                        span: [f64::from(word.start), f64::from(word.end)],
+                    })
+                    .collect(),
                 id: segment.id,
                 start: f64::from(segment.start),
                 end: f64::from(segment.end),
@@ -448,7 +462,10 @@ fn map_caption_pieces(
                     };
                     let (start, end) = hold_adjusted(start, end);
                     if edited {
-                        source_words.push(index);
+                        source_words.push(ProjectedSourceWord {
+                            index,
+                            span: [start, end],
+                        });
                     }
                     mapped_words.push(CaptionWord {
                         text: word.text.clone(),
@@ -530,6 +547,20 @@ fn source_bounds(words: &[CaptionWord], indices: impl Iterator<Item = usize>) ->
 }
 
 impl CaptionPieceEdit {
+    fn output_span(
+        &self,
+        mapping: Option<&SourceToEditedMapping>,
+        holds: &[(f64, f64)],
+    ) -> Option<[f64; 2]> {
+        let [start, end] = self.source_span?;
+        let mapping = mapping?;
+        let time = |t| mapping.edited_start + (t - mapping.source_start) / mapping.timescale;
+        Some([
+            effective_to_output(holds, time(start)),
+            effective_to_output_end(holds, time(end)),
+        ])
+    }
+
     fn remapped(&self, positions: &[Range<usize>], partitioned: bool) -> Option<Self> {
         let indices = |i: &usize| positions.get(*i).cloned().unwrap_or_default();
         let source_words: Vec<_> = self.source_words.iter().flat_map(indices).collect();
@@ -625,6 +656,25 @@ impl CaptionTrackSegment {
         text
     }
 
+    pub fn shift_projected_words(&mut self, boundary: f64, shift: f64) {
+        for edit in &mut self.piece_edits {
+            if let Some([start, end]) = &mut edit.projected_span {
+                if *start >= boundary {
+                    *start += shift;
+                    *end += shift;
+                } else if *end > boundary {
+                    *end = (*end + shift).max(*start);
+                }
+            }
+        }
+        for word in &mut self.words {
+            if word.start >= boundary as f32 {
+                word.start += shift as f32;
+                word.end += shift as f32;
+            }
+        }
+    }
+
     pub fn split_display_words(&mut self, start: f64, end: f64) {
         if !self.piece_edits.is_empty() {
             self.piece_edits.retain(|edit| {
@@ -648,11 +698,25 @@ impl CaptionTrackSegment {
 }
 
 impl MappedCaption {
+    fn word_position(&self, index: usize) -> Option<usize> {
+        self.source_words
+            .binary_search_by_key(&index, |word| word.index)
+            .ok()
+    }
+
+    fn projected_span(&self, positions: impl Iterator<Item = usize>) -> Option<[f64; 2]> {
+        positions
+            .map(|i| self.source_words[i].span)
+            .reduce(|[a, b], [c, d]| [a.min(c), b.max(d)])
+    }
+
     fn correction(&self, text: &str) -> CaptionPieceEdit {
         CaptionPieceEdit {
-            projected_span: Some([self.start, self.end]),
+            projected_span: self
+                .projected_span(0..self.source_words.len())
+                .or(Some([self.start, self.end])),
             source_span: None,
-            source_words: self.source_words.clone(),
+            source_words: self.source_words.iter().map(|word| word.index).collect(),
             text: text.into(),
         }
     }
@@ -664,7 +728,11 @@ impl MappedCaption {
         holds: &[(f64, f64)],
     ) {
         if let [edit] = edits
-            && edit.source_words == self.source_words
+            && self
+                .source_words
+                .iter()
+                .map(|word| word.index)
+                .eq(edit.source_words.iter().copied())
             && edit.source_span.is_none()
         {
             self.correct_text(&edit.text);
@@ -681,7 +749,7 @@ impl MappedCaption {
             let positions: Vec<_> = edit
                 .source_words
                 .iter()
-                .filter_map(|source| self.source_words.binary_search(source).ok())
+                .filter_map(|source| self.word_position(*source))
                 .collect();
             let Some(&first) = positions.first() else {
                 continue;
@@ -692,7 +760,7 @@ impl MappedCaption {
                 for (source, (typed, token)) in
                     edit.source_words.iter().zip(typed_tokens(&edit.text))
                 {
-                    if let Ok(position) = self.source_words.binary_search(source) {
+                    if let Some(position) = self.word_position(*source) {
                         let mut word = self.words[position].clone();
                         word.text = token.into();
                         let text = if position == first {
@@ -704,35 +772,25 @@ impl MappedCaption {
                     }
                 }
             } else {
-                let mut start = f64::INFINITY;
-                let mut end = f64::NEG_INFINITY;
+                let Some([start, end]) = self.projected_span(positions.iter().copied()) else {
+                    continue;
+                };
                 for &position in &positions {
-                    let word = &self.words[position];
-                    start = start.min(f64::from(word.start));
-                    end = end.max(f64::from(word.end));
                     parts[position] = Default::default();
                 }
-                let (from, to) = if let (Some([a, b]), Some(mapping)) = (edit.source_span, mapping)
-                {
-                    let time =
-                        |t| mapping.edited_start + (t - mapping.source_start) / mapping.timescale;
-                    (
-                        effective_to_output(holds, time(a)),
-                        effective_to_output_end(holds, time(b)),
-                    )
-                } else {
-                    (start, end)
-                };
-                let tokens = sync_caption_words_with_text(&edit.text, &[], from, to);
+                let span = edit.output_span(mapping, holds).unwrap_or([start, end]);
                 let mut first_visible = true;
-                for (index, (mut word, (typed, token))) in
-                    tokens.into_iter().zip(typed_tokens(&edit.text)).enumerate()
+                for (index, (typed, token, [from, to])) in
+                    timed_tokens(&edit.text, span).enumerate()
                 {
-                    if f64::from(word.end) <= start || f64::from(word.start) >= end {
+                    if to <= start || from >= end {
                         continue;
                     }
-                    word.start = word.start.max(start as f32);
-                    word.end = word.end.min(end as f32);
+                    let word = CaptionWord {
+                        text: token.into(),
+                        start: from.max(start) as f32,
+                        end: to.min(end) as f32,
+                    };
                     let position = positions[index.min(positions.len() - 1)];
                     let (text, words) = &mut parts[position];
                     text.push_str(if first_visible { token } else { typed });
@@ -976,22 +1034,21 @@ fn project_caption_tracks(
                             if let Some(trim_start) = trim_start
                                 && let Some((clip, at)) = split_output
                                 && clip == segment.clip_index
-                                && edit.source_span.is_some()
+                                && let Some(span) = edit.output_span(mappings.get(clip), &holds)
                                 && track.piece_edits.len() == 1
                                 && track.text == edit.text
                             {
-                                kept.text = track.filtered_text(|word| {
-                                    if trim_start {
-                                        word.end > at as f32
-                                    } else {
-                                        word.start < at as f32
+                                let mut text = String::new();
+                                for (typed, token, [start, end]) in timed_tokens(&edit.text, span) {
+                                    let overlaps = if trim_start { end > at } else { start < at };
+                                    if overlaps {
+                                        text.push_str(if text.is_empty() { token } else { typed });
                                     }
-                                });
-                                kept.source_span = if kept.text == edit.text {
-                                    edit.source_span
-                                } else {
-                                    None
-                                };
+                                }
+                                if text != edit.text {
+                                    kept.source_span = None;
+                                }
+                                kept.text = text;
                             }
                             Some(kept)
                         })
@@ -1003,14 +1060,11 @@ fn project_caption_tracks(
                     return None;
                 }
                 for edit in &mut piece_edits {
-                    let positions = edit
-                        .source_words
-                        .iter()
-                        .filter_map(|index| segment.source_words.binary_search(index).ok());
-                    edit.projected_span = positions
-                        .filter_map(|i| segment.words.get(i))
-                        .map(|word| [f64::from(word.start), f64::from(word.end)])
-                        .reduce(|[a, b], [c, d]| [a.min(c), b.max(d)]);
+                    edit.projected_span = segment.projected_span(
+                        edit.source_words
+                            .iter()
+                            .filter_map(|&index| segment.word_position(index)),
+                    );
                 }
                 if piece_edits.iter().any(|edit| edit.projected_span.is_some()) {
                     segment.apply_edits(&piece_edits, mappings.get(segment.clip_index), &holds);
@@ -1060,6 +1114,25 @@ fn project_caption_tracks(
     tracks
 }
 
+fn timed_tokens(text: &str, span: [f64; 2]) -> impl Iterator<Item = (&str, &str, [f64; 2])> {
+    let count = text.split_whitespace().count();
+    typed_tokens(text)
+        .enumerate()
+        .map(move |(i, (typed, token))| (typed, token, token_span(span, i, count)))
+}
+
+fn token_span([start, end]: [f64; 2], index: usize, count: usize) -> [f64; 2] {
+    let step = (end - start).max(0.) / count as f64;
+    [
+        start + step * index as f64,
+        if index + 1 == count {
+            end
+        } else {
+            start + step * (index + 1) as f64
+        },
+    ]
+}
+
 /// `syncCaptionWordsWithText` (`captions.ts:593-632`): keep word timings when
 /// only spellings changed, otherwise spread the tokens evenly.
 pub fn sync_caption_words_with_text(
@@ -1083,18 +1156,11 @@ pub fn sync_caption_words_with_text(
             })
             .collect();
     }
-    let duration = (end - start).max(0.);
-    let step = duration / tokens.len() as f64;
     tokens
         .iter()
         .enumerate()
         .map(|(index, token)| {
-            let word_start = start + step * index as f64;
-            let word_end = if index == tokens.len() - 1 {
-                end
-            } else {
-                start + step * (index + 1) as f64
-            };
+            let [word_start, word_end] = token_span([start, end], index, tokens.len());
             CaptionWord {
                 text: (*token).to_string(),
                 start: word_start as f32,
@@ -1319,6 +1385,97 @@ mod tests {
             timeline.caption_tracks_after_trim(original, &tail, &[10.], Some((0, 3.)), true);
         assert_eq!(tracks[0].text, "c d");
         assert_eq!(tracks[1].text, "three");
+    }
+
+    #[test]
+    fn a_gap_after_a_fractional_clip_edge_does_not_extend_a_correction() {
+        let mut p = project(true, 2.5, 7.);
+        let original = &mut p.captions.as_mut().unwrap().segments[0];
+        original.words[0].end = 4.8;
+        original.words.push(CaptionWord {
+            start: 6.,
+            end: 7.,
+            text: "right".into(),
+        });
+        original.text = "hello right".into();
+        let timeline = p.timeline.as_mut().unwrap();
+        timeline.segments[0].end = 3.2;
+        timeline.segments[1].start = 5.;
+        timeline.caption_segments =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.]);
+        timeline.caption_segments[0].text = "Corrected".into();
+        timeline.save_caption_piece_text(0, original, &[10.]);
+        for mut track in [
+            timeline.caption_segments[0].clone(),
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.])
+                .remove(0),
+        ] {
+            assert_eq!(track.piece_edits[0].projected_span, Some([2.5, 3.2]));
+            track.shift_projected_words(3.2, 1.8);
+            track.split_display_words(4.5, f64::INFINITY);
+            assert!(track.piece_edits.is_empty());
+        }
+    }
+
+    #[test]
+    fn trim_end_distinguishes_a_token_boundary_from_a_subframe_overlap() {
+        let mut p = project(true, 1., 3.5);
+        let original = &p.captions.as_ref().unwrap().segments[0];
+        let timeline = p.timeline.as_mut().unwrap();
+        timeline.segments[0].recording_clip = 1;
+        timeline.segments[0].end = 10.;
+        timeline.segments[1].start = 0.;
+        let durations = [10., 10.];
+        timeline.caption_segments =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &durations);
+        timeline.caption_segments[0].text = "a b c d".into();
+        timeline.save_caption_piece_text(0, original, &durations);
+        for (cut, expected) in [(12.875, "a b c"), (12.87500025, "a b c d")] {
+            let mut head = original.clone();
+            head.end = (cut - 10.) as f32;
+            head.words[0].end = head.end;
+            let tracks = timeline.caption_tracks_after_trim(
+                original,
+                &head,
+                &durations,
+                Some((1, cut)),
+                false,
+            );
+            assert_eq!(tracks[0].text, expected);
+            let mut trimmed = timeline.clone();
+            trimmed.caption_segments = tracks;
+            let reloaded = derive_caption_track_segments(&[head], &trimmed, &durations);
+            assert_eq!(reloaded[0].text, expected);
+        }
+    }
+
+    #[test]
+    fn trim_start_keeps_the_full_replacement_when_only_original_words_disappear() {
+        let mut p = project(true, 1., 11.);
+        let original = &mut p.captions.as_mut().unwrap().segments[0];
+        original.words[0].end = 1.2;
+        original.words.push(CaptionWord {
+            start: 10.,
+            end: 11.,
+            text: "world".into(),
+        });
+        original.text = "hello world".into();
+        let timeline = p.timeline.as_mut().unwrap();
+        timeline.segments.truncate(1);
+        timeline.segments[0].end = 12.;
+        timeline.caption_segments =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[12.]);
+        timeline.caption_segments[0].text = "a b c d".into();
+        timeline.save_caption_piece_text(0, original, &[12.]);
+        let mut tail = original.clone();
+        tail.words.remove(0);
+        tail.start = 1.5;
+        tail.text = "world".into();
+        timeline.caption_segments =
+            timeline.caption_tracks_after_trim(original, &tail, &[12.], Some((0, 1.5)), true);
+        assert_eq!(timeline.caption_segments[0].text, "a b c d");
+        let tracks = derive_caption_track_segments(&[tail], timeline, &[12.]);
+        assert_eq!(tracks[0].text, "a b c d");
     }
 
     #[test]

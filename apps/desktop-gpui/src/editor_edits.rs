@@ -1877,22 +1877,7 @@ fn shift_projected_words(tracks: &mut [CaptionTrackSegment], boundary: f64, shif
     }
     for track in tracks {
         if track.projected_clip.is_some() || track.piece_clip.is_some() {
-            for edit in &mut track.piece_edits {
-                if let Some([start, end]) = &mut edit.projected_span {
-                    if *start >= boundary {
-                        *start += shift;
-                        *end += shift;
-                    } else if *end > boundary {
-                        *end = (*end + shift).max(*start);
-                    }
-                }
-            }
-            for word in &mut track.words {
-                if word.start >= boundary as f32 {
-                    word.start += shift as f32;
-                    word.end += shift as f32;
-                }
-            }
+            track.shift_projected_words(boundary, shift);
         }
     }
 }
