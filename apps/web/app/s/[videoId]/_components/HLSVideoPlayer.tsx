@@ -8,20 +8,29 @@ import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import Hls, { type Fragment } from "hls.js";
 import { AlertTriangleIcon } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
-import { toast } from "sonner";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
+import { normalizePlaybackSpeed, startAtSpeed } from "@/lib/playback-speed";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
-import { CallToActionOverlay } from "./call-to-action/CallToActionOverlay";
+import { untilLoaded } from "@/lib/until-loaded";
 import { bindCaptionTrackCueText } from "./caption-tracks";
 import { scheduleReadyRefresh } from "./deferred-ready-refresh";
 import { EarlyUploadOverlay } from "./EarlyUploadOverlay";
 import { useEarlyPlayback } from "./early-playback";
+import { EnteringDiv, entering, PLAY_BUTTON_ENTRANCE } from "./MotionFeatures";
 import {
 	capturePlayback,
 	createSourceRefreshBudget,
@@ -70,6 +79,12 @@ import {
 const UploadProgressTracker = dynamic(() => import("./UploadProgressTracker"), {
 	ssr: false,
 });
+// Only for videos that have a call to action; the player works without it.
+const loadCallToAction = () => import("./call-to-action/CallToActionOverlay");
+const CallToActionOverlay = dynamic(
+	() => untilLoaded(loadCallToAction).then((m) => m.CallToActionOverlay),
+	{ ssr: false },
+);
 
 const { circumference } = getProgressCircleConfig();
 
@@ -700,6 +715,14 @@ export function HLSVideoPlayer({
 		hlsInstance.current?.stopLoad();
 	}, [sourceIsIncomplete, videoRef]);
 
+	const startSpeed = isBackgroundPreview
+		? null
+		: normalizePlaybackSpeed(defaultPlaybackSpeed);
+	useLayoutEffect(() => {
+		const video = videoRef.current;
+		if (video && startSpeed) startAtSpeed(video, videoId, startSpeed);
+	}, [startSpeed, videoId, videoRef]);
+
 	const retryProcessing = async () => {
 		if (!canRetryUploadProcessing || isRetryingProcessing) {
 			return;
@@ -842,14 +865,14 @@ export function HLSVideoPlayer({
 				{!videoLoaded && hasActiveProgress && (
 					<>
 						<motion.div
-							initial={{ opacity: 0 }}
+							initial={entering({ opacity: 0 })}
 							animate={{ opacity: 1 }}
 							exit={{ opacity: 0 }}
 							transition={{ duration: 0.2 }}
 							className="absolute inset-0 z-10 transition-all duration-300 bg-black/60 rounded-xl"
 						/>
 						<motion.div
-							initial={{ opacity: 0, y: 10 }}
+							initial={entering({ opacity: 0, y: 10 })}
 							animate={{ opacity: 1, y: 0 }}
 							exit={{ opacity: 0, y: 10 }}
 							transition={{ duration: 0.2 }}
@@ -901,10 +924,10 @@ export function HLSVideoPlayer({
 					!hasPlayedOnce &&
 					!hasActiveProgress &&
 					!isBackgroundPreview && (
-						<motion.div
+						<EnteringDiv
 							whileHover={{ scale: 1.1 }}
 							whileTap={{ scale: 0.9 }}
-							initial={{ opacity: 0, y: 10 }}
+							{...PLAY_BUTTON_ENTRANCE}
 							animate={{ opacity: 1, y: 0 }}
 							exit={{ opacity: 0, y: 10 }}
 							transition={{ duration: 0.2 }}
@@ -915,7 +938,7 @@ export function HLSVideoPlayer({
 								icon={faPlay}
 								className="text-white size-4 xs:size-8 md:size-12"
 							/>
-						</motion.div>
+						</EnteringDiv>
 					)}
 			</AnimatePresence>
 			{posterUrl && !isLiveSegments && !isBackgroundPreview ? (
@@ -926,6 +949,7 @@ export function HLSVideoPlayer({
 			) : (
 				<VideoPreviewGif
 					videoId={videoId}
+					videoRef={videoRef}
 					preload={
 						!hasActiveUpload &&
 						!hasPlayedOnce &&
@@ -994,7 +1018,6 @@ export function HLSVideoPlayer({
 				!hlsInitFailed &&
 				!isBackgroundPreview && (
 					<MediaPlayerPlaybackSpeedDial
-						defaultSpeed={defaultPlaybackSpeed}
 						fallbackDuration={playerDuration}
 						show={showPlayButton && !hasPlayedOnce}
 					/>

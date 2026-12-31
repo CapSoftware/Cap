@@ -16,7 +16,10 @@ import { toast } from "sonner";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { useStripeContext } from "@/app/Layout/StripeContext";
 import { PRICING } from "@/data/pricing";
-import { CHECKOUT_RATE_LIMITED_MESSAGE } from "@/lib/checkout/messages";
+import {
+	CHECKOUT_FAILED_MESSAGE,
+	CHECKOUT_RATE_LIMITED_MESSAGE,
+} from "@/lib/checkout/messages";
 import { useEffectQuery } from "@/lib/EffectRuntime";
 import { Fit, Layout, useRive } from "@/lib/rive";
 import { useDashboardContext } from "../../Contexts";
@@ -85,8 +88,8 @@ export function AnalyticsDashboard() {
 					quantity: proQuantity,
 					isOnBoarding: false,
 				}),
-			});
-			const data = await response.json();
+			}).catch(() => null);
+			const data = (await response?.json().catch(() => null)) ?? {};
 
 			if (data.auth === false) {
 				localStorage.setItem("pendingPriceId", planId);
@@ -100,14 +103,16 @@ export function AnalyticsDashboard() {
 				return;
 			}
 
-			if (response.status === 429) {
-				toast.error(CHECKOUT_RATE_LIMITED_MESSAGE);
+			if (!data.url) {
+				toast.error(
+					response?.status === 429
+						? CHECKOUT_RATE_LIMITED_MESSAGE
+						: CHECKOUT_FAILED_MESSAGE,
+				);
 				return;
 			}
 
-			if (data.url) {
-				window.location.href = data.url;
-			}
+			window.location.href = data.url;
 		},
 	});
 

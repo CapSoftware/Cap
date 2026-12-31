@@ -3254,6 +3254,14 @@ impl TaskPool {
             ),
         ));
     }
+
+    #[cfg(all(windows, test))]
+    pub(super) async fn join(self) -> anyhow::Result<()> {
+        for (_, task) in self.0 {
+            task.await??;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(windows, target_os = "macos", test))]

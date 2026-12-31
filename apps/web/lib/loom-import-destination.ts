@@ -40,13 +40,22 @@ export function loomImportDestinationFromSearchParams(
 
 export function loomImportPageHref(
 	destination: LoomImportDestination,
-	source?: "loom",
+	source?: "loom" | "file",
 ) {
 	const params = new URLSearchParams();
 	if (destination.folderId) params.set("folderId", destination.folderId);
 	if (destination.spaceId) params.set("spaceId", destination.spaceId);
 	const query = params.toString();
 	return `/dashboard/import${source ? `/${source}` : ""}${query ? `?${query}` : ""}`;
+}
+
+/** Uploads only go into a personal folder, so a space destination is left out. */
+export function personalImportDestination(
+	destination: LoomImportDestination,
+): LoomImportDestination {
+	return destination.spaceId || !destination.folderId
+		? {}
+		: { folderId: destination.folderId };
 }
 
 export function loomImportDestinationHref(destination: LoomImportDestination) {

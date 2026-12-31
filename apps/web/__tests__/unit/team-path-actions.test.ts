@@ -48,6 +48,7 @@ const inviteResult = (overrides: Record<string, string[]> = {}) => ({
 	skippedEmails: [],
 	pendingEmails: [],
 	addedEmails: [],
+	sentEmails: [],
 	...overrides,
 });
 

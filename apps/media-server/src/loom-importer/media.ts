@@ -10,7 +10,17 @@ import {
 
 const STDERR_LIMIT_BYTES = 64 * 1024;
 
+// Loom video can start well after the audio, past ffmpeg's default 5 s probe
+// window. Probing stops once every stream is found, so most imports read less.
+const PLAYLIST_PROBE_ARGS = [
+	"-analyzeduration",
+	"60000000",
+	"-probesize",
+	"64000000",
+];
+
 export const PLAYLIST_INPUT_ARGS = (capabilities: FfmpegHlsCapabilities) => [
+	...PLAYLIST_PROBE_ARGS,
 	"-protocol_whitelist",
 	"file,crypto,data",
 	"-allowed_extensions",
@@ -64,6 +74,8 @@ interface ProbeStream {
 	r_frame_rate?: string;
 	nb_read_packets?: string;
 	duration?: string;
+	start_time?: string;
+	tags?: { DURATION?: string };
 	channels?: number;
 	sample_rate?: string;
 	level?: number;
@@ -248,6 +260,54 @@ export async function probeOutput(
 	};
 }
 
+const parseClock = (value: string | undefined) => {
+	const [hours, minutes, seconds] = (value ?? "").split(":").map(Number);
+	return (hours ?? Number.NaN) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
+};
+
+export async function probeEnds(
+	path: string,
+	signal: AbortSignal,
+): Promise<{ picture: number | null; sound: number | null; last: number }> {
+	const output = JSON.parse(
+		await runCommand(
+			[
+				"ffprobe",
+				"-v",
+				"error",
+				"-show_entries",
+				"format=duration:stream=codec_type,start_time,duration:stream_tags=DURATION",
+				"-of",
+				"json",
+				path,
+			],
+			120_000,
+			signal,
+		),
+	) as ProbeOutput;
+	const endOf = (type: string) => {
+		const stream = output.streams?.find((entry) => entry.codec_type === type);
+		if (!stream) return null;
+		// WebM only says where a track ends, in a tag.
+		const end =
+			stream.duration === undefined
+				? parseClock(stream.tags?.DURATION)
+				: (Number(stream.start_time) || 0) + Number(stream.duration);
+		return Number.isFinite(end) ? end : null;
+	};
+	const picture = endOf("video");
+	const sound = endOf("audio");
+	return {
+		picture,
+		sound,
+		last: Math.max(
+			Number(output.format?.duration) || 0,
+			picture ?? 0,
+			sound ?? 0,
+		),
+	};
+}
+
 export type ImportContainer = "mp4" | "webm";
 
 export function chooseContainer(
@@ -271,8 +331,21 @@ export function chooseContainer(
 }
 
 export type AudioHandling = "copy" | "encode";
+export type VideoHandling = "copy" | "encode";
 
 const AAC_ENCODE_ARGS = ["-c:a", "aac", "-b:a", "128k"];
+const H264_ENCODE_ARGS = [
+	"-c:v",
+	"libx264",
+	"-preset",
+	"fast",
+	"-crf",
+	"20",
+	"-pix_fmt",
+	"yuv420p",
+	"-vf",
+	"scale=trunc(iw/2)*2:trunc(ih/2)*2",
+];
 
 export function isAudioCopyFailure(error: unknown): boolean {
 	return (
@@ -291,7 +364,9 @@ export function buildRemuxArgs(
 	hasAudio: boolean,
 	audio: AudioHandling = "copy",
 	h264Level: string | null = null,
+	video: VideoHandling = "copy",
 ): string[] {
+	const encodeVideo = video === "encode";
 	return [
 		"ffmpeg",
 		"-hide_banner",
@@ -306,10 +381,12 @@ export function buildRemuxArgs(
 		...(hasAudio ? ["-map", "0:a:0"] : []),
 		"-dn",
 		"-sn",
-		...(hasAudio && audio === "encode"
-			? ["-c:v", "copy", ...AAC_ENCODE_ARGS]
-			: ["-c", "copy"]),
-		...(container === "mp4" && h264Level
+		...(encodeVideo
+			? [...H264_ENCODE_ARGS, ...(hasAudio ? AAC_ENCODE_ARGS : [])]
+			: hasAudio && audio === "encode"
+				? ["-c:v", "copy", ...AAC_ENCODE_ARGS]
+				: ["-c", "copy"]),
+		...(container === "mp4" && h264Level && !encodeVideo
 			? ["-bsf:v", `h264_metadata=level=${h264Level}`]
 			: []),
 		...(container === "mp4"

@@ -5,6 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
+	DESKTOP_RECORDING_RETRY_EXHAUSTED,
 	DesktopRecordingSourceBlockedError,
 	SourceCommitPendingError,
 } from "@/lib/desktop-recording-jobs";
@@ -71,6 +72,23 @@ export const app = new Hono().post(
 			return c.json({ success: true, status });
 		} catch (error) {
 			if (error instanceof DesktopRecordingSourceBlockedError) {
+				// Released desktop clients discard the upload proof on "reupload-required".
+				// A new Drive upload then starts a fresh processing job with a full retry budget.
+				if (
+					error.code === DESKTOP_RECORDING_RETRY_EXHAUSTED ||
+					error.code === "processing-budget-exhausted"
+				) {
+					return c.json(
+						{
+							success: false,
+							status: "processing-paused",
+							code: error.code,
+							error:
+								"Processing paused. Please retain the local recording and contact support.",
+						},
+						409,
+					);
+				}
 				return c.json(
 					{
 						success: false,

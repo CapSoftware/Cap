@@ -7801,8 +7801,7 @@ impl MainWindow {
                 crate::platform::alert_dialog(tr::dialog::delete_recording::failed_title(), &error);
                 return;
             }
-            cx.update(|_, cx| cx.defer(app_windows::refresh_library_after_delete))
-                .ok();
+            app_windows::finish_library_recording_delete(cx);
         })
         .detach();
     }
