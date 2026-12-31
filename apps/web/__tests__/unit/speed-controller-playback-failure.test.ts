@@ -1161,9 +1161,11 @@ it("cancels a pending chunk flush before the timer can stop it again", async () 
 
 async function playFrames(duration: number) {
 	const frames: FrameRequestCallback[] = [];
-	vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
-		frames.push(frame),
-	);
+	const drawing = Promise.withResolvers<void>();
+	vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+		drawing.resolve();
+		return frames.push(frame);
+	});
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	const flush = vi.spyOn(Recorder.prototype, "requestData");
 	await selectAndProcess();
@@ -1174,8 +1176,7 @@ async function playFrames(duration: number) {
 		readyState: { value: 4 },
 	});
 	video.dispatchEvent(new Event("canplay"));
-	await started.promise;
-	await vi.waitFor(() => expect(frames).toHaveLength(1));
+	await drawing.promise;
 	return (step: number, count: number) => {
 		for (let index = 0; index < count && !flush.mock.calls.length; index++) {
 			video.currentTime = Math.min(duration, video.currentTime + step);
