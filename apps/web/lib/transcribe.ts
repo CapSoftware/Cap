@@ -5,7 +5,10 @@ import type { User, Video } from "@cap/web-domain";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
-import { matchesAdminReplacement } from "@/lib/transcription-claim";
+import {
+	matchesAdminReplacement,
+	pendingReplacementTranscription,
+} from "@/lib/transcription-claim";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
 
 type TranscribeResult = {
@@ -124,9 +127,13 @@ export async function transcribeVideo(
 		};
 	}
 
+	const pendingReplacement =
+		!!adminReplacementId &&
+		video.transcriptionStatus === "PROCESSING" &&
+		video.metadata?.replacementTranscriptionPending === true;
 	if (
 		video.transcriptionStatus === "COMPLETE" ||
-		video.transcriptionStatus === "PROCESSING" ||
+		(video.transcriptionStatus === "PROCESSING" && !pendingReplacement) ||
 		video.transcriptionStatus === "SKIPPED" ||
 		video.transcriptionStatus === "NO_AUDIO" ||
 		video.transcriptionStatus === "ERROR"
@@ -181,6 +188,16 @@ export async function transcribeVideo(
 		? new Date().toISOString()
 		: null;
 
+	const metadata = pendingReplacement
+		? sql`JSON_REMOVE(${videos.metadata}, '$.replacementTranscriptionPending')`
+		: sql`COALESCE(${videos.metadata}, JSON_OBJECT())`;
+	const claimable = pendingReplacement
+		? and(
+				eq(videos.transcriptionStatus, "PROCESSING"),
+				pendingReplacementTranscription(),
+			)
+		: isNull(videos.transcriptionStatus);
+	let claimed = false;
 	try {
 		const transitionResult = await db()
 			.update(videos)
@@ -188,11 +205,13 @@ export async function transcribeVideo(
 				transcriptionStatus: "PROCESSING",
 				...(queuedAt
 					? {
-							metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.transcriptionQueuedAt', ${queuedAt})`,
+							metadata: sql`JSON_SET(${metadata}, '$.transcriptionQueuedAt', ${queuedAt})`,
 						}
-					: {}),
+					: pendingReplacement
+						? { metadata }
+						: {}),
 			})
-			.where(and(sameRecording, isNull(videos.transcriptionStatus)));
+			.where(and(sameRecording, claimable));
 
 		if (getAffectedRows(transitionResult) === 0) {
 			return {
@@ -201,6 +220,7 @@ export async function transcribeVideo(
 			};
 		}
 
+		claimed = true;
 		console.log(
 			`[transcribeVideo] Triggering transcription workflow for video ${videoId}`,
 		);
@@ -223,10 +243,19 @@ export async function transcribeVideo(
 	} catch (error) {
 		console.error("[transcribeVideo] Failed to trigger workflow:", error);
 
-		await db()
-			.update(videos)
-			.set({ transcriptionStatus: null })
-			.where(and(sameRecording, eq(videos.transcriptionStatus, "PROCESSING")));
+		if (claimed)
+			await db()
+				.update(videos)
+				.set(
+					pendingReplacement
+						? {
+								metadata: sql`JSON_SET(JSON_REMOVE(${videos.metadata}, '$.transcriptionQueuedAt'), '$.replacementTranscriptionPending', CAST('true' AS JSON))`,
+							}
+						: { transcriptionStatus: null },
+				)
+				.where(
+					and(sameRecording, eq(videos.transcriptionStatus, "PROCESSING")),
+				);
 
 		return {
 			success: false,

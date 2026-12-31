@@ -417,6 +417,35 @@ describe("recoverStalledVideoPipeline", () => {
 		expect(result.ai.statuses).toEqual({ started: 1 });
 	});
 
+	it("hands pending replacements directly to the atomic claim, even for old imports", async () => {
+		const chains = [
+			makeSelectChain([]),
+			makeSelectChain([
+				{
+					videoId: "replacement",
+					userId: "owner",
+					transcriptionStatus: "PROCESSING",
+					replacementPending: true,
+					updatedAt: staleAt,
+				},
+			]),
+			makeSelectChain([]),
+		];
+		let dbCall = 0;
+		mockDb.mockImplementation(() => chains[dbCall++]);
+		const { recoverStalledVideoPipeline } = await import(
+			"@/lib/video-pipeline-recovery"
+		);
+		const result = await recoverStalledVideoPipeline({ now, concurrency: 1 });
+		expect(result.transcription.statuses).toEqual({ started: 1 });
+		expect(mockTranscribeVideo).toHaveBeenCalledWith(
+			"replacement",
+			"owner",
+			expect.any(Boolean),
+		);
+		expect(dbCall).toBe(3);
+	});
+
 	it("leaves an import alone while it can still be waiting its turn", async () => {
 		const chains = [
 			makeSelectChain([]),
@@ -436,6 +465,12 @@ describe("recoverStalledVideoPipeline", () => {
 			or: [
 				{
 					and: [
+						{ left: "videos.transcriptionStatus", right: "PROCESSING" },
+						"sql:JSON_EXTRACT(?, '$.replacementTranscriptionPending') = true",
+					],
+				},
+				{
+					and: [
 						{ left: "videos.createdAt", right: {} },
 						"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NULL",
 						{
@@ -448,6 +483,7 @@ describe("recoverStalledVideoPipeline", () => {
 				},
 				{
 					and: [
+						{ left: "videos.createdAt", right: {} },
 						"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NOT NULL",
 						{ left: "videos.transcriptionStatus", right: "PROCESSING" },
 						{ left: "videos.updatedAt", right: {} },

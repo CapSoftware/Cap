@@ -76,6 +76,10 @@ export async function prepareDesktopReupload(
 	await tx.delete(videoEdits).where(eq(videoEdits.videoId, video.id));
 	const metadata = { ...(locked.metadata ?? {}) };
 	delete metadata.desktopRecordingUpload;
+	delete metadata.liveTranscript;
+	delete metadata.transcriptionQueuedAt;
+	delete metadata.replacementTranscriptionPending;
+	metadata.adminReplacementId = crypto.randomUUID();
 	delete metadata.summary;
 	delete metadata.chapters;
 	delete metadata.aiGenerationStatus;

@@ -313,6 +313,14 @@ describe("desktop reupload publication", () => {
 	it("replaces processed playback and stale AI while preserving the link's other metadata", async () => {
 		video.source.audioLevelOutputKey =
 			"user/video/.recording/outputs/old-audio.mp4";
+		video.metadata.liveTranscript = {
+			status: "active",
+			session: "old",
+			updatedAt: new Date().toISOString(),
+		};
+		video.metadata.adminReplacementId = "old";
+		video.metadata.transcriptionQueuedAt = "old";
+		video.metadata.replacementTranscriptionPending = true;
 		video.metadata.editProcessing = { token: "old-edit" };
 		video.metadata.completedVideoEdit = { token: "completed-edit" };
 		video.metadata.chapters = [{ title: "old chapter" }];
@@ -326,10 +334,12 @@ describe("desktop reupload publication", () => {
 			source: { type: "desktopMP4", outputKey: token.outputKey },
 			metadata: {
 				customCreatedAt: "2020-01-01T00:00:00Z",
+				adminReplacementId: expect.any(String),
 				editTranscriptInvalidated: true,
 			},
 			transcriptionStatus: null,
 		});
+		expect(replacement?.metadata.adminReplacementId).not.toBe("old");
 		expect(video).toEqual(before);
 		expect(events).toEqual([
 			"lock-job",
@@ -889,7 +899,8 @@ describe("intentional administrator replacements", () => {
 		video.source = { type: "desktopSegments" };
 		video.transcriptionStatus = "PROCESSING";
 		await invalidateVideoCache("video");
-		expect(video.transcriptionStatus).toBeNull();
+		expect(video.transcriptionStatus).toBe("PROCESSING");
+		expect(video.metadata.replacementTranscriptionPending).toBe(true);
 		expect(events.slice(-2)).toEqual(["committed", "queued"]);
 		expect(mocks.queue).toHaveBeenCalledWith("video");
 		expect(video.metadata.transcribeOnView).toBe(true);
@@ -913,8 +924,23 @@ describe("intentional administrator replacements", () => {
 			video = { ...video, transcriptionStatus: "COMPLETE" };
 		});
 		await invalidateVideoCache("video");
-		expect(video.transcriptionStatus).toBeNull();
+		expect(video.transcriptionStatus).toBe("PROCESSING");
+		expect(video.metadata.replacementTranscriptionPending).toBe(true);
 		expect(mocks.queue).toHaveBeenCalledExactlyOnceWith("video");
+	});
+
+	it("keeps the restart request when an import cannot be queued", async () => {
+		video.transcriptionStatus = "PROCESSING";
+		video.metadata.transcribeOnView = true;
+		mocks.queue.mockResolvedValueOnce({
+			success: false,
+			message: "workflow unavailable",
+		});
+		await invalidateVideoCache("video");
+		expect(video.transcriptionStatus).toBe("PROCESSING");
+		expect(video.metadata.replacementTranscriptionPending).toBe(true);
+		await invalidateVideoCache("video");
+		expect(mocks.queue).toHaveBeenCalledTimes(2);
 	});
 
 	it("does not start transcription for an unviewed import", async () => {

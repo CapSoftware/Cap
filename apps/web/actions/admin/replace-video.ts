@@ -106,11 +106,13 @@ export async function invalidateVideoCache(videoId: string) {
 		delete metadata.liveTranscript;
 		delete metadata.transcriptionQueuedAt;
 		metadata.adminReplacementId = randomUUID();
+		if (interrupted) metadata.replacementTranscriptionPending = true;
+		else delete metadata.replacementTranscriptionPending;
 		await tx
 			.update(videos)
 			.set({
 				metadata,
-				...(interrupted ? { transcriptionStatus: null } : {}),
+				...(interrupted ? { transcriptionStatus: "PROCESSING" as const } : {}),
 				source:
 					lockedVideo.source.type === "webMP4"
 						? { type: "webMP4" }

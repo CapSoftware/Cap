@@ -34,6 +34,7 @@ import {
 	startLoomImportWorkflow,
 } from "@/lib/loom-import-start";
 import { transcribeVideo } from "@/lib/transcribe";
+import { pendingReplacementTranscription } from "@/lib/transcription-claim";
 import { processVideoWorkflow } from "@/workflows/process-video";
 
 export const STALLED_PIPELINE_MIN_AGE_MS = 60 * 60 * 1000;
@@ -247,6 +248,7 @@ async function recoverMediaCandidate(
 }
 
 type TranscriptionCandidate = {
+	replacementPending: boolean;
 	videoId: Video.VideoId;
 	userId: string;
 	transcriptionStatus: "PROCESSING" | null;
@@ -258,7 +260,10 @@ type TranscriptionCandidate = {
 async function recoverTranscriptionCandidate(
 	candidate: TranscriptionCandidate,
 ): Promise<PipelineRecoveryStatus> {
-	if (candidate.transcriptionStatus === "PROCESSING") {
+	if (
+		candidate.transcriptionStatus === "PROCESSING" &&
+		!candidate.replacementPending
+	) {
 		const claimResult = await db()
 			.update(videos)
 			.set({ transcriptionStatus: null })
@@ -386,11 +391,13 @@ export async function recoverStalledVideoPipeline({
 		.orderBy(asc(videoUploads.updatedAt))
 		.limit(mediaLimit);
 
+	const replacementPending = pendingReplacementTranscription();
 	const transcriptionCandidates = await db()
 		.select({
 			videoId: videos.id,
 			userId: videos.ownerId,
 			transcriptionStatus: videos.transcriptionStatus,
+			replacementPending,
 			updatedAt: videos.updatedAt,
 			stripeSubscriptionStatus: users.stripeSubscriptionStatus,
 			thirdPartyStripeSubscriptionId: users.thirdPartyStripeSubscriptionId,
@@ -402,9 +409,9 @@ export async function recoverStalledVideoPipeline({
 			and(
 				isNull(videoUploads.videoId),
 				eq(videos.isScreenshot, false),
-				gte(videos.createdAt, importRecentBefore),
 				lte(videos.updatedAt, staleBefore),
 				or(
+					and(eq(videos.transcriptionStatus, "PROCESSING"), replacementPending),
 					and(
 						gte(videos.createdAt, recentBefore),
 						sql`JSON_EXTRACT(${videos.metadata}, '$.transcribeOnView') IS NULL`,
@@ -415,6 +422,7 @@ export async function recoverStalledVideoPipeline({
 					),
 					// An import can wait its turn in PROCESSING before it stalls.
 					and(
+						gte(videos.createdAt, importRecentBefore),
 						sql`JSON_EXTRACT(${videos.metadata}, '$.transcribeOnView') IS NOT NULL`,
 						eq(videos.transcriptionStatus, "PROCESSING"),
 						lte(videos.updatedAt, importWaitedBefore),

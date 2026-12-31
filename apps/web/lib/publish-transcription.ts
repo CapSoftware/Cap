@@ -1,8 +1,9 @@
 import { db } from "@cap/database";
 import { videoEdits, videos } from "@cap/database/schema";
 import type { Storage } from "@cap/web-backend/src/Storage/index";
+import { StorageTransaction } from "@cap/web-backend/src/Storage/transaction";
 import { eq } from "drizzle-orm";
-import type { Effect } from "effect";
+import { Effect } from "effect";
 import { getEditTranscriptObjectKey } from "@/lib/edit-transcript";
 import { encryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
 import {
@@ -37,11 +38,19 @@ export async function publishTranscription(
 			!matchesTranscriptionSource(current, video)
 		)
 			return false;
+		// Drive also queries storage_objects. Waiting for another pooled connection
+		// here can deadlock when every publisher already holds a video lock.
+		const publish = <A, E>(write: Effect.Effect<A, E>) =>
+			runWorkflowPromise(
+				bucket.provider === "googleDrive"
+					? Effect.provideService(write, StorageTransaction, tx)
+					: write,
+			);
 		await bucket
 			.putObject(`${userId}/${videoId}/transcription.vtt`, transcription.vtt, {
 				contentType: "text/vtt",
 			})
-			.pipe(runWorkflowPromise);
+			.pipe(publish);
 
 		// The word transcript must always describe the ORIGINAL media. This pass ran
 		// against whatever media is current, so it may only be persisted while the
@@ -66,7 +75,7 @@ export async function publishTranscription(
 					),
 					{ contentType: "application/octet-stream" },
 				)
-				.pipe(runWorkflowPromise);
+				.pipe(publish);
 		}
 
 		const clearInvalidation =

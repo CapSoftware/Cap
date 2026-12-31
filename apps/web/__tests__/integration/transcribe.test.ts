@@ -35,6 +35,7 @@ vi.mock("@/workflows/transcribe", () => ({
 
 let mockQueryResult: unknown[] = [];
 let mockUploadQueryResult: unknown[] = [];
+const mockSet = vi.fn();
 let mockUpdateResult: unknown = [{ affectedRows: 1 }];
 
 vi.mock("@cap/database", () => ({
@@ -59,9 +60,10 @@ vi.mock("@cap/database", () => ({
 			},
 		}),
 		update: () => ({
-			set: () => ({
-				where: vi.fn().mockResolvedValue(mockUpdateResult),
-			}),
+			set: (values: unknown) => {
+				mockSet(values);
+				return { where: vi.fn().mockResolvedValue(mockUpdateResult) };
+			},
 		}),
 	}),
 }));
@@ -451,6 +453,45 @@ describe("transcribeVideo", () => {
 			expect(mockStart).toHaveBeenCalledWith(transcribeVideoWorkflow, [
 				expect.objectContaining({ adminReplacementId: "new" }),
 			]);
+		});
+
+		it("restores a pending replacement on failed start without releasing it to stale jobs", async () => {
+			mockQueryResult = [
+				{
+					video: {
+						id: "video-123",
+						transcriptionStatus: "PROCESSING",
+						metadata: {
+							adminReplacementId: "new",
+							transcribeOnView: true,
+							replacementTranscriptionPending: true,
+						},
+					},
+				},
+			];
+			mockStart.mockRejectedValueOnce(new Error("offline"));
+			const result = await transcribeVideo(
+				"video-123" as Video.VideoId,
+				"user-456",
+			);
+			expect(result.success).toBe(false);
+			expect(mockSet.mock.calls[1]?.[0].metadata.strings.join("?")).toContain(
+				"'$.replacementTranscriptionPending'",
+			);
+			expect(mockSet.mock.calls[1]?.[0]).not.toHaveProperty(
+				"transcriptionStatus",
+			);
+			await transcribeVideo("video-123" as Video.VideoId, "user-456");
+			expect(mockStart).toHaveBeenCalledTimes(2);
+			expect(mockStart).toHaveBeenLastCalledWith(transcribeVideoWorkflow, [
+				expect.objectContaining({
+					adminReplacementId: "new",
+					queuedAt: expect.any(String),
+				}),
+			]);
+			mockUpdateResult = [{ affectedRows: 0 }];
+			await transcribeVideo("video-123" as Video.VideoId, "user-456");
+			expect(mockStart).toHaveBeenCalledTimes(2);
 		});
 
 		it("passes correct payload to workflow", async () => {

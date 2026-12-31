@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Option } from "effect";
+import { Effect, Option } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { assemblyAIEditResponse } from "../fixtures/assemblyai-edit-response";
 
@@ -54,6 +54,8 @@ const videoRow = vi.hoisted(() => ({
 }));
 
 const state = vi.hoisted(() => ({
+	drive: false,
+	transaction: undefined as unknown,
 	current: undefined as Record<string, unknown> | undefined,
 	editRows: [] as unknown[],
 	fakeAudioPath: "",
@@ -72,6 +74,7 @@ vi.mock("@cap/database/schema", () => schemaMocks);
 vi.mock("@cap/database", () => ({
 	db: () => ({
 		transaction<T>(run: (tx: unknown) => Promise<T>) {
+			state.transaction = this;
 			return run(this);
 		},
 		select: () => ({
@@ -136,6 +139,7 @@ vi.mock("@cap/web-backend/src/Storage/index", () => ({
 			pipe: (runner: (value: unknown) => unknown) =>
 				runner([
 					{
+						provider: state.drive ? "googleDrive" : "s3",
 						putObject: mocks.putObject,
 						deleteObject: mocks.deleteObject,
 						getObject: mocks.getObject,
@@ -147,7 +151,17 @@ vi.mock("@cap/web-backend/src/Storage/index", () => ({
 }));
 
 vi.mock("@/lib/workflow-runtime", () => ({
-	runWorkflowPromise: (value: unknown) => Promise.resolve(value),
+	runWorkflowPromise: (
+		value:
+			| Effect.Effect<unknown, unknown>
+			| string
+			| readonly unknown[]
+			| undefined
+			| Option.Option<string>,
+	) =>
+		state.drive && Effect.isEffect(value) && !Option.isOption(value)
+			? Effect.runPromise(value)
+			: Promise.resolve(value),
 }));
 
 vi.mock("@/lib/video-storage", () => ({
@@ -207,6 +221,8 @@ const manifest = {
 describe("transcribeVideoWorkflow earlyFromSegments", () => {
 	beforeEach(async () => {
 		state.current = undefined;
+		state.drive = false;
+		state.transaction = undefined;
 		mocks.updates.length = 0;
 		state.editRows = [];
 		videoRow.duration = null;
@@ -405,6 +421,34 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		);
 		expect(mocks.getObject).not.toHaveBeenCalled();
 		expect(mocks.updates).toContainEqual({ transcriptionStatus: "COMPLETE" });
+	});
+
+	it("publishes both Drive transcripts on the video lock connection", async () => {
+		const { StorageTransaction } = await import(
+			"@cap/web-backend/src/Storage/transaction"
+		);
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		state.drive = true;
+		const writes: string[] = [];
+		mocks.putObject.mockImplementation((key: string) =>
+			Effect.map(StorageTransaction, (tx) => {
+				if (!key.includes("/transcription.")) return;
+				expect(tx).toBeDefined();
+				expect(tx).toBe(state.transaction);
+				writes.push(key);
+			}),
+		);
+		const result = await transcribeVideoWorkflow({
+			videoId: videoRow.id,
+			userId: videoRow.ownerId,
+			aiGenerationEnabled: false,
+			earlyFromSegments: true,
+		});
+		expect(result.success).toBe(true);
+		expect(writes).toEqual([
+			"user-456/video-123/transcription.vtt",
+			"user-456/video-123/transcription.edit.v3.json",
+		]);
 	});
 
 	it("transcribes straight from segment audio before any mux exists", async () => {
