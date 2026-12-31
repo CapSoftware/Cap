@@ -141,19 +141,11 @@ fn clip_starts(durations: &[f64]) -> Vec<f64> {
 }
 
 fn rounded_legacy_cut(time: &TimeModel, starts: &[f64], end: f64) -> bool {
-    let spill = end..f64::from(end as f32);
-    if spill.is_empty() {
-        return false;
-    }
-    let mut trims = time.segments.iter().filter(|s| s.start < s.end);
-    trims
-        .clone()
-        .any(|s| starts[s.clip as usize] + s.end == end)
-        && (starts
-            .windows(2)
-            .skip(1)
-            .any(|clip| spill.contains(&clip[0]))
-            || trims.any(|s| spill.contains(&(starts[s.clip as usize] + s.start))))
+    f64::from(end as f32) != end
+        && time
+            .segments
+            .iter()
+            .any(|s| s.start < s.end && starts[s.clip as usize] + s.end == end)
 }
 
 /// Projects source-timed captions through `config`'s edit list.
@@ -282,8 +274,8 @@ fn model_migrate(
                     ))
                 })
                 .collect();
-            let spills = |a: f64, b: f64| a < b && rounded_legacy_cut(&time, &starts, b);
-            let rounded = spills(start, end) || words.iter().any(|&(_, a, b)| spills(a, b));
+            let at_cut = |a: f64, b: f64| a < b && rounded_legacy_cut(&time, &starts, b);
+            let rounded = at_cut(start, end) || words.iter().any(|&(_, a, b)| at_cut(a, b));
             let recording_clip = if rounded {
                 starts
                     .windows(2)
@@ -295,7 +287,7 @@ fn model_migrate(
             } else {
                 None
             };
-            let stored = |a: f64, b: f64| if spills(a, b) { b } else { f64::from(b as f32) };
+            let stored = |a: f64, b: f64| if at_cut(a, b) { b } else { f64::from(b as f32) };
             Some(CaptionSegment {
                 migrated_ends: rounded.then(|| {
                     Box::new(cap_project::MigratedCaptionEnds {

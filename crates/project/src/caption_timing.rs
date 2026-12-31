@@ -139,37 +139,20 @@ fn rounded_cuts(
     for duration in durations {
         offsets.push(offsets.last().unwrap() + duration);
     }
-    let mut starts: Vec<_> = mappings
-        .iter()
-        .filter(|m| m.source_start < m.source_end && m.source_start.is_finite())
-        .map(|m| m.source_start)
-        .collect();
-    starts.extend(
-        offsets
-            .iter()
-            .skip(1)
-            .take(durations.len().saturating_sub(1))
-            .copied()
-            .filter(|t| t.is_finite()),
-    );
-    starts.sort_unstable_by(f64::total_cmp);
     let mut cuts = HashMap::new();
     for (mapping, segment) in mappings.iter().zip(&timeline.segments) {
         let exact = mapping.source_end;
         let rounded = f64::from(exact as f32);
         let clip = segment.recording_clip as usize;
-        if rounded > exact && mapping.source_start < exact && clip < durations.len() {
-            let next = starts.partition_point(|&start| start < exact);
-            if starts.get(next).is_some_and(|&start| start < rounded) {
-                cuts.insert(
-                    exact.to_bits(),
-                    RoundedCut {
-                        clip: segment.recording_clip,
-                        start: offsets[clip],
-                        end: offsets[clip + 1],
-                    },
-                );
-            }
+        if rounded != exact && mapping.source_start < exact && clip < durations.len() {
+            cuts.insert(
+                exact.to_bits(),
+                RoundedCut {
+                    clip: segment.recording_clip,
+                    start: offsets[clip],
+                    end: offsets[clip + 1],
+                },
+            );
         }
     }
     cuts

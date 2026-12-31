@@ -728,3 +728,42 @@ fn a_word_in_a_cross_recording_caption_keeps_the_full_hold() {
     assert_eq!(track.len(), 2);
     assert!((track[1].end - 6.00007).abs() < 1e-5);
 }
+
+#[test]
+fn extending_a_later_trim_does_not_repeat_a_migrated_word() {
+    let mut project = boundary_project(
+        serde_json::json!([
+            {"start":1024.0,"end":1025.00007,"timescale":1.0},
+            {"start":1025.00007,"end":1026.00007,"timescale":1.0},
+            {"start":1027.0,"end":1030.0,"timescale":1.0}
+        ]),
+        0.5,
+        2.00007,
+    );
+    project.captions.as_mut().unwrap().segments[0].words = vec![
+        CaptionWord {
+            text: "one".into(),
+            start: 0.5,
+            end: 1.00007,
+        },
+        CaptionWord {
+            text: "two".into(),
+            start: 1.5,
+            end: 2.00007,
+        },
+    ];
+    synchronize_captions(&mut project, &[1030.]);
+    let mut reopened: ProjectConfiguration =
+        serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+    reopened.timeline.as_mut().unwrap().segments[2].start = 1026.00007;
+    synchronize_captions(&mut reopened, &[1030.]);
+    let timeline = reopened.timeline.unwrap();
+    assert_eq!(
+        timeline
+            .caption_segments
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+}

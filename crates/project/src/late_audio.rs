@@ -291,17 +291,39 @@ fn shift_captions(
     // end, so a time moved past it is held there. An edited clip's trims move
     // by the same shift and may run past its media end (its held tail), so
     // its times move unclamped to stay on the same edited moment.
-    let move_in = |time: f32, clip: Option<usize>| -> Option<f32> {
+    let move_in = |time: f64, clip: Option<usize>| -> Option<f64> {
         let clip = clip?;
         let (shift, edited) = late(clip)?;
-        let time = f64::from(time) + shift;
-        Some(
-            (if edited {
-                time
-            } else {
-                time.min(media_end(clip))
-            }) as f32,
-        )
+        let time = time + shift;
+        Some(if edited {
+            time
+        } else {
+            time.min(media_end(clip))
+        })
+    };
+    // Match the order of additions used by the shifted timeline. Adding the shift
+    // after the recording offset can put an end one f64 step into the next trim.
+    let mut shifted_cuts = std::collections::HashMap::new();
+    if let Some(timeline) = &project.timeline {
+        for trim in &timeline.segments {
+            let clip = trim.recording_clip as usize;
+            if let Some((shift, true)) = late(clip)
+                && let Some(&offset) = clip_start.get(clip)
+            {
+                shifted_cuts.insert(
+                    (clip, (offset + trim.end).to_bits()),
+                    offset + (trim.end + shift),
+                );
+            }
+        }
+    }
+    let move_end = |time: f64, clip: Option<usize>, precise: &mut bool| {
+        if let Some(&shifted) = shifted_cuts.get(&(clip?, time.to_bits())) {
+            *precise |= shifted != f64::from(shifted as f32);
+            Some(shifted)
+        } else {
+            move_in(time, clip)
+        }
     };
     let edited_late = |clip: Option<usize>| clip.and_then(late).is_some_and(|(_, edited)| edited);
 
@@ -354,38 +376,56 @@ fn shift_captions(
 
     let mut moved = !split_ids.is_empty();
     captions.segments = Vec::with_capacity(segments.len());
+    let mut ends = Vec::new();
     for (clip, mut segment) in segments {
         let start_clip = clip.or_else(|| clip_of(segment.start));
         let mut end_clip = start_clip;
         let mut segment_moved = false;
-        for word in &mut segment.words {
+        let mut last = f64::NEG_INFINITY;
+        ends.clear();
+        let mut precise = segment.migrated_ends.is_some();
+        for index in 0..segment.words.len() {
+            let mut end = segment.source_word_end(index);
+            let word = &mut segment.words[index];
             let clip = clip_of(word.start);
             end_clip = clip;
-            if let (Some(start), Some(end)) = (move_in(word.start, clip), move_in(word.end, clip)) {
-                word.start = start;
-                word.end = end;
+            if let (Some(start), Some(shifted)) = (
+                move_in(f64::from(word.start), clip),
+                move_end(end, clip, &mut precise),
+            ) {
+                end = shifted;
+                word.start = start as f32;
+                word.end = end as f32;
                 segment_moved = true;
             }
+            ends.push(end);
+            last = last.max(end);
         }
-        if let Some(start) = move_in(segment.start, start_clip) {
-            segment.start = start;
+        if let Some(start) = move_in(f64::from(segment.start), start_clip) {
+            segment.start = start as f32;
             segment_moved = true;
         }
-        if let Some(end) = move_in(segment.end, end_clip) {
-            segment.end = end;
+        let mut end = segment.source_end();
+        if let Some(shifted) = move_end(end, end_clip, &mut precise) {
+            end = shifted;
             segment_moved = true;
         }
         if segment_moved {
             if let Some(first) = segment.words.iter().map(|w| w.start).reduce(f32::min) {
                 segment.start = segment.start.min(first);
             }
-            if let Some(last) = segment.words.iter().map(|w| w.end).reduce(f32::max) {
-                segment.end = segment.end.max(last);
+            end = end.max(last);
+            segment.end = end as f32;
+            if precise {
+                segment.migrated_ends = Some(Box::new(crate::MigratedCaptionEnds {
+                    end,
+                    words: ends.clone(),
+                }));
             }
             // Past its clip's media end the shared clock is the next clip's,
             // so a caption in an edited clip's held tail is tied to its clip.
             if let Some(clip) = start_clip.filter(|&clip| edited_late(Some(clip)))
-                && f64::from(segment.end) > media_end(clip)
+                && end > media_end(clip)
             {
                 segment.recording_clip = Some(clip as u32);
             }
@@ -423,13 +463,9 @@ fn split_words_at_clips(
     clip_start: &[f64],
     cut: impl Fn(usize) -> bool,
 ) -> crate::CaptionSegment {
-    let drawn_end = |word: &crate::CaptionWord| {
-        word.end
-            .min(word.start + crate::caption_words::MAX_CAPTION_WORD_DURATION)
-    };
-    let cuts = |word: &crate::CaptionWord| {
-        let start = f64::from(word.start);
-        let end = f64::from(drawn_end(word));
+    let cuts = |index: usize| {
+        let start = f64::from(segment.words[index].start);
+        let end = segment.displayed_word_end(index);
         clip_start
             .iter()
             .enumerate()
@@ -438,33 +474,50 @@ fn split_words_at_clips(
             .filter(|&(clip, _)| cut(clip - 1) || cut(clip))
             .map(|(_, &time)| time)
     };
-    if segment.words.iter().all(|word| cuts(word).next().is_none()) {
+    if (0..segment.words.len()).all(|index| cuts(index).next().is_none()) {
         return segment;
     }
     let first_start = segment.words.first().map(|word| word.start);
     let mut words = Vec::with_capacity(segment.words.len() + 1);
-    for word in std::mem::take(&mut segment.words) {
-        let mut cuts = cuts(&word).peekable();
-        if cuts.peek().is_none() {
+    let mut ends = Vec::with_capacity(segment.words.len() + 1);
+    let mut push = |word: crate::CaptionWord, end: f64| {
+        if word.end > word.start {
             words.push(word);
+            ends.push(end);
+        }
+    };
+    for (index, word) in segment.words.iter().enumerate() {
+        let mut cuts = cuts(index).peekable();
+        if cuts.peek().is_none() {
+            push(word.clone(), segment.source_word_end(index));
             continue;
         }
         let mut start = word.start;
         for cut in cuts {
-            words.push(crate::CaptionWord {
-                text: word.text.clone(),
-                start,
-                end: f32_at_or_before(cut),
-            });
+            let end = f32_at_or_before(cut);
+            push(
+                crate::CaptionWord {
+                    text: word.text.clone(),
+                    start,
+                    end,
+                },
+                f64::from(end),
+            );
             start = f32_at_or_after(cut);
         }
-        words.push(crate::CaptionWord {
-            end: drawn_end(&word),
-            start,
-            text: word.text,
-        });
+        let end = segment.displayed_word_end(index);
+        push(
+            crate::CaptionWord {
+                end: end as f32,
+                start,
+                text: word.text.clone(),
+            },
+            end,
+        );
     }
-    words.retain(|word| word.end > word.start);
+    if let Some(saved) = &mut segment.migrated_ends {
+        saved.words = ends;
+    }
     // A caption starting with a word at a clip start that f32 rounds just
     // short of it starts in that clip too, with its word.
     if let (Some(old), Some(new)) = (first_start, words.first())
@@ -486,22 +539,34 @@ fn split_at_clips(
     clip_of: &impl Fn(f32) -> Option<usize>,
     clip_start: &[f64],
 ) -> Vec<(Option<usize>, crate::CaptionSegment)> {
-    let part = |start: f32, end: f32, words: Vec<crate::CaptionWord>| crate::CaptionSegment {
-        migrated_ends: None,
-        id: segment.id.clone(),
-        start,
-        end,
-        text: if words.is_empty() {
-            segment.text.clone()
-        } else {
-            crate::caption_words::caption_text_from_words(&words)
-        },
-        words,
-        recording_clip: segment.recording_clip,
+    let part = |start: f32, end: f64, first_word: usize, words: Vec<crate::CaptionWord>| {
+        crate::CaptionSegment {
+            migrated_ends: segment.migrated_ends.as_ref().map(|_| {
+                Box::new(crate::MigratedCaptionEnds {
+                    end,
+                    words: (first_word..first_word + words.len())
+                        .map(|i| segment.source_word_end(i))
+                        .collect(),
+                })
+            }),
+            id: segment.id.clone(),
+            start,
+            end: end as f32,
+            text: if words.is_empty() {
+                segment.text.clone()
+            } else {
+                crate::caption_words::caption_text_from_words(&words)
+            },
+            words,
+            recording_clip: segment.recording_clip,
+        }
     };
     if segment.words.is_empty() {
         let first = clip_of(segment.start);
-        let last = clip_of(segment.end).or(first);
+        let last = clip_start
+            .partition_point(|&start| start < segment.source_end())
+            .checked_sub(1)
+            .or(first);
         let (Some(first), Some(last)) = (first, last) else {
             return vec![(first, segment.clone())];
         };
@@ -519,10 +584,10 @@ fn split_at_clips(
                     f32_at_or_before(clip_start[clip])
                 };
                 let end = match clip_start.get(clip + 1) {
-                    Some(&next) if clip < last => f32_at_or_after(next),
-                    _ => segment.end,
+                    Some(&next) if clip < last => f64::from(f32_at_or_after(next)),
+                    _ => segment.source_end(),
                 };
-                (Some(clip), part(start, end, Vec::new()))
+                (Some(clip), part(start, end, 0, Vec::new()))
             })
             .filter(|(clip, part)| *clip == Some(first) || part.end > part.start)
             .collect();
@@ -541,25 +606,27 @@ fn split_at_clips(
         return vec![(runs.first().and_then(|run| run.0), segment.clone())];
     }
     let count = runs.len();
+    let mut offset = 0;
     runs.into_iter()
         .enumerate()
         .map(|(index, (clip, words))| {
             let first = words.iter().map(|w| w.start).fold(f32::INFINITY, f32::min);
-            let last = words
-                .iter()
-                .map(|w| w.end)
-                .fold(f32::NEG_INFINITY, f32::max);
+            let first_word = offset;
+            offset += words.len();
+            let last = (first_word..offset)
+                .map(|i| segment.source_word_end(i))
+                .fold(f64::NEG_INFINITY, f64::max);
             let start = if index == 0 {
                 segment.start.min(first)
             } else {
                 first
             };
             let end = if index + 1 == count {
-                segment.end.max(last)
+                segment.source_end().max(last)
             } else {
                 last
             };
-            (clip, part(start, end, words))
+            (clip, part(start, end, first_word, words))
         })
         .collect()
 }
@@ -1356,6 +1423,66 @@ mod tests {
                 .collect(),
             recording_clip: None,
         }
+    }
+
+    #[test]
+    fn shifted_legacy_ends_stay_on_the_outgoing_trim() {
+        for (offset, start, cut, shift, with_words) in [
+            (0., 1024., 1025.00007, 4., true),
+            (0., 1024., 1025.00007, 4., false),
+            (0., 1024., 1025., 4.00007, true),
+            (0.1, 0., 1.00007, 4.1, true),
+        ] {
+            let mut caption = words_caption("a", &[("one", 0.5, (cut - start) as f32)]);
+            let recording = usize::from(offset > 0.);
+            let durations = if recording == 0 {
+                vec![1040.]
+            } else {
+                vec![offset, 1040.]
+            };
+            if !with_words {
+                caption.words.clear();
+            }
+            let mut project = ProjectConfiguration {
+                timeline: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "segments":[
+                            {"recordingSegment":recording,"start":start,"end":cut,"timescale":1.0},
+                            {"recordingSegment":recording,"start":cut,"end":1030.0,"timescale":1.0}
+                        ], "zoomSegments":[]
+                    }))
+                    .unwrap(),
+                ),
+                captions: Some(CaptionsData {
+                    segments: vec![caption],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            shift_captions(&mut project, &[(recording, shift)], &[true], &durations);
+            for clip in &mut project.timeline.as_mut().unwrap().segments {
+                clip.start += shift;
+                clip.end += shift;
+            }
+            crate::synchronize_captions(&mut project, &durations);
+            assert_eq!(project.timeline.unwrap().caption_segments.len(), 1);
+        }
+    }
+
+    #[test]
+    fn splitting_a_word_keeps_the_exact_end_on_its_last_piece() {
+        let end = 1025.00007;
+        let mut segment = words_caption("a", &[("one", 1023.5, end as f32)]);
+        segment.migrated_ends = Some(Box::new(crate::MigratedCaptionEnds {
+            end,
+            words: vec![end],
+        }));
+        let starts = [0., 1024.];
+        let split = split_words_at_clips(segment, &starts, |_| true);
+        let parts = split_at_clips(&split, &|t| Some(usize::from(t >= 1024.)), &starts);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1].1.source_word_end(0), end);
+        assert_eq!(parts[1].1.source_end(), end);
     }
 
     #[test]
