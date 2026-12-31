@@ -1,0 +1,86 @@
+name: Bug report
+description: Report a crash, error, or other unusual behaviour by Cap
+title: ""
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Severity**
+
+        - `sev:1-critical`: Cap will not start, crashes, or a recording is lost.
+        - `sev:2-high`: a main feature does not work and there is no workaround.
+        - `sev:3-medium`: a feature works but is broken in a way that costs time.
+        - `sev:4-low`: a visual or wording problem that does not block work.
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      description: Pick the closest one. This is what maintainers sort by, so it is required.
+      options:
+        - "sev:1-critical"
+        - "sev:2-high"
+        - "sev:3-medium"
+        - "sev:4-low"
+    validations:
+      required: true
+
+  - type: input
+    id: who-is-hurt
+    attributes:
+      label: Who is hurt
+      description: Who runs into this, and how often?
+      placeholder: Everyone recording for more than an hour, every time
+    validations:
+      required: true
+
+  - type: textarea
+    id: why-this-severity
+    attributes:
+      label: Why this severity
+      description: A line or two on what puts it at this severity rather than the one above or below it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What went wrong, and what you were expecting to happen? Please provide as much information as possible.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: If you can remember, list the steps to trigger the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: What would have to be true for this to count as fixed?
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional Context
+      description: |
+        Add or attach any screenshots, logs, etc that might help.
+        Cap's debug logs can be found in the following locations:
+
+        macOS: /Users/{your username}/Library/Logs/so.cap.desktop
+        Linux: /home/{your username}/.local/share/so.cap.desktop/logs
+        Windows: C:\Users\{your username}\AppData\Local\so.cap.desktop\logs
+      value: |
+        - Cap version:
+        - Operating system, version:
+        - Device (optional):
+    validations:
+      required: false
