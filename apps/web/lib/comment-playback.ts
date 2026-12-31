@@ -17,7 +17,14 @@ export function samePlayback(
 	videoId: string,
 	originalSource: unknown,
 	currentSource: unknown,
+	originalGeneration: string | null = null,
+	currentGeneration: string | null = null,
 ) {
+	if (
+		sourceType(originalSource) === "desktopSegments" &&
+		originalGeneration !== currentGeneration
+	)
+		return false;
 	const before = playbackKey(originalSource);
 	const after = playbackKey(currentSource);
 	if (
@@ -34,6 +41,7 @@ export function samePlayback(
 			dir === ".recording" &&
 			outputs === "outputs" &&
 			!!generation &&
+			generation === originalGeneration &&
 			/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
 				generation,
 			) &&

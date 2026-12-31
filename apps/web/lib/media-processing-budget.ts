@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { db } from "@cap/database";
 import { mediaProcessingBudgets } from "@cap/database/schema";
-import { asc, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, inArray, lt, notLike, sql } from "drizzle-orm";
 
 const MiB = 1024 ** 2;
 export class MediaProcessingBudgetError extends Error {
@@ -112,7 +112,12 @@ export async function reserveMediaProcessingBudget(input: {
 export async function cleanupExpiredMediaProcessingBudgets(now = new Date()) {
 	const result = await db()
 		.delete(mediaProcessingBudgets)
-		.where(lt(mediaProcessingBudgets.expiresAt, now))
+		.where(
+			and(
+				lt(mediaProcessingBudgets.expiresAt, now),
+				notLike(mediaProcessingBudgets.id, "discarded-comment:%"),
+			),
+		)
 		.limit(1_000);
 	return result[0].affectedRows;
 }

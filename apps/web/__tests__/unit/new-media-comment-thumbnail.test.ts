@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	mediaHead: vi.fn(),
 	discard: vi.fn(),
 	current: vi.fn(),
+	initialJob: vi.fn(),
 	commit: vi.fn(),
 	begin: vi.fn(),
 	retire: vi.fn(),
@@ -26,6 +27,9 @@ const thumbnailKey = "owner-1/video-1/comments/comment-1/thumbnail.jpg";
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		select: () => ({
+			from: () => ({ where: () => ({ limit: mocks.initialJob }) }),
+		}),
 		async transaction<T>(run: (tx: unknown) => Promise<T>): Promise<T> {
 			mocks.begin();
 			const result = await run({
@@ -47,6 +51,7 @@ vi.mock("@cap/database", () => ({
 const budgets = vi.hoisted(() => ({ id: "budgetId" }));
 vi.mock("@cap/database/schema", () => ({
 	mediaProcessingBudgets: budgets,
+	videoProcessingJobs: { generation: "generation", videoId: "videoId" },
 	comments: {},
 	videos: { id: "videoId" },
 }));
@@ -125,6 +130,9 @@ function savedThumbnailKey() {
 describe("newMediaComment thumbnail check", () => {
 	beforeEach(() => {
 		mocks.head.mockReset();
+		mocks.initialJob.mockResolvedValue([]);
+		mocks.commit.mockReset();
+		mocks.retire.mockReset();
 		mocks.expiresAt.mockReturnValue(Date.now() + 60_000);
 		mocks.retired.mockResolvedValue([]);
 		mocks.retire.mockResolvedValue(undefined);
@@ -264,6 +272,84 @@ describe("newMediaComment thumbnail check", () => {
 		await expect(postComment()).rejects.toThrow("Invalid upload token");
 		expect(mocks.insert).not.toHaveBeenCalled();
 	});
+
+	it("does not recreate a deleted media comment on a retry that already passed HEAD", async () => {
+		mocks.head.mockReturnValue(Effect.void);
+		mocks.retire.mockImplementation(({ id }: { id: string }) =>
+			mocks.retired.mockResolvedValue([{ id }]),
+		);
+		await postComment();
+		expect(mocks.retire).toHaveBeenCalledBefore(mocks.commit);
+		mocks.current.mockResolvedValueOnce([video]).mockResolvedValueOnce([]);
+		await expect(postComment()).rejects.toThrow("Upload not found");
+		expect(mocks.insert).toHaveBeenCalledOnce();
+		expect(mocks.discard).not.toHaveBeenCalled();
+	});
+
+	it("retries disposal after losing the retirement commit response", async () => {
+		mocks.head.mockReturnValue(Effect.void);
+		mocks.current
+			.mockResolvedValueOnce([{ ...video, source: { outputKey: "new.mp4" } }])
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([video])
+			.mockResolvedValueOnce([]);
+		mocks.retire.mockImplementation(({ id }: { id: string }) =>
+			mocks.retired.mockResolvedValue([{ id }]),
+		);
+		mocks.commit.mockImplementationOnce(() => {
+			throw new Error("lost commit");
+		});
+		await expect(postComment(1)).rejects.toThrow("lost commit");
+		expect(mocks.discard).not.toHaveBeenCalled();
+		await expect(postComment()).rejects.toThrow("Upload not found");
+		expect(mocks.discard).toHaveBeenCalledWith([
+			{ Key: mediaKey },
+			{ Key: thumbnailKey },
+		]);
+		expect(mocks.insert).not.toHaveBeenCalled();
+	});
+
+	it.each([true, false])(
+		"checks the original processing generation when publishing (same generation: %s)",
+		async (same) => {
+			const generation = "94a7ddd3-0021-4000-a882-d95ddce9ad53";
+			const original = video.source;
+			try {
+				video.source = { type: "desktopSegments" };
+				mocks.head.mockReturnValue(Effect.void);
+				mocks.initialJob.mockResolvedValue([
+					{
+						generation: same
+							? generation
+							: "af6e6f3b-40f7-4dd4-a8ad-df8a149195ac",
+					},
+				]);
+				mocks.current
+					.mockResolvedValueOnce([{ generation }])
+					.mockResolvedValueOnce([
+						{
+							...video,
+							source: {
+								type: "desktopMP4",
+								outputKey: `owner-1/video-1/.recording/outputs/${generation}/attempt-1.mp4`,
+							},
+						},
+					])
+					.mockResolvedValueOnce([]);
+				if (same) {
+					await postComment(1);
+					expect(mocks.insert).toHaveBeenCalledOnce();
+				} else {
+					await expect(postComment(1)).rejects.toThrow("Video was edited");
+					expect(mocks.insert).not.toHaveBeenCalled();
+				}
+				expect(mocks.current).toHaveBeenNthCalledWith(1, "share");
+				expect(mocks.current).toHaveBeenNthCalledWith(2, "update");
+			} finally {
+				video.source = original;
+			}
+		},
+	);
 
 	it("keeps a thumbnail that exists", async () => {
 		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));

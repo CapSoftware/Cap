@@ -60,6 +60,7 @@ vi.mock("@cap/database", () => ({
 		}),
 		insert: (table: MySqlTable) => ({
 			values: async (row: Row) => {
+				if (table === Db.mediaProcessingBudgets) return;
 				if (table !== Db.comments) throw new Error("Unexpected insert");
 				mocks.state.inserted.push(row);
 			},

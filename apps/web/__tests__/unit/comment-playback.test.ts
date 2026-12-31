@@ -33,7 +33,24 @@ it("keeps segment timestamps through publication of the recording's own MP4", ()
 		outputKey:
 			"alice/v1/.recording/outputs/94a7ddd3-0021-4000-a882-d95ddce9ad53/attempt-1.mp4",
 	};
-	expect(samePlayback("v1", segments, published)).toBe(true);
+	const generation = "94a7ddd3-0021-4000-a882-d95ddce9ad53";
+	const replacement = "af6e6f3b-40f7-4dd4-a8ad-df8a149195ac";
+	expect(samePlayback("v1", segments, published, generation, generation)).toBe(
+		true,
+	);
+	expect(samePlayback("v1", segments, published)).toBe(false);
+	expect(
+		samePlayback("v1", segments, published, replacement, replacement),
+	).toBe(false);
+	expect(samePlayback("v1", segments, published, replacement, generation)).toBe(
+		false,
+	);
+	expect(samePlayback("v1", segments, segments, generation, replacement)).toBe(
+		false,
+	);
+	expect(samePlayback("v1", segments, segments, generation, generation)).toBe(
+		true,
+	);
 	expect(samePlayback("v1", published, segments)).toBe(false);
 	for (const outputKey of [
 		"alice/v2/.recording/outputs/94a7ddd3-0021-4000-a882-d95ddce9ad53/attempt-1.mp4",
@@ -42,8 +59,14 @@ it("keeps segment timestamps through publication of the recording's own MP4", ()
 		"alice/v1/.recording/outputs/94a7ddd3-0021-4000-a882-d95ddce9ad53/attempt-1.mp4.bak",
 		undefined,
 	]) {
-		expect(samePlayback("v1", segments, { ...published, outputKey })).toBe(
-			false,
-		);
+		expect(
+			samePlayback(
+				"v1",
+				segments,
+				{ ...published, outputKey },
+				generation,
+				generation,
+			),
+		).toBe(false);
 	}
 });

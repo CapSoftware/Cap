@@ -130,6 +130,7 @@ import {
 import { withJsonNotFound } from "@/lib/api-errors";
 import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
 import { getClientIp } from "@/lib/client-ip";
+import { playbackGeneration } from "@/lib/comment-generation";
 import {
 	type CustomStorageAttemptAction,
 	CustomStorageRateLimitedError,
@@ -673,6 +674,7 @@ const getCapRows = Effect.fn("Agent.getCapRows")(function* (
 				height: Db.videos.height,
 				fps: Db.videos.fps,
 				source: Db.videos.source,
+				generation: videoId ? playbackGeneration(videoId) : sql<null>`null`,
 				metadata: Db.videos.metadata,
 				transcriptionStatus: Db.videos.transcriptionStatus,
 				videoSettings: Db.videos.settings,
@@ -3052,6 +3054,7 @@ const AgentHandlersLive = HttpApiBuilder.group(
 						}
 						return yield* createAgentFeedback({
 							playbackSource: row.source,
+							playbackGeneration: row.generation,
 							videoId: path.id,
 							principal,
 							type: "text",
@@ -3083,6 +3086,7 @@ const AgentHandlersLive = HttpApiBuilder.group(
 						}
 						return yield* createAgentFeedback({
 							playbackSource: row.source,
+							playbackGeneration: row.generation,
 							videoId: path.id,
 							principal,
 							type: "text",
@@ -3114,6 +3118,7 @@ const AgentHandlersLive = HttpApiBuilder.group(
 						}
 						return yield* createAgentFeedback({
 							playbackSource: row.source,
+							playbackGeneration: row.generation,
 							videoId: path.id,
 							principal,
 							type: "emoji",

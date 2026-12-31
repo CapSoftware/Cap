@@ -1,13 +1,15 @@
 import { db } from "@cap/database";
 import { comments, mediaProcessingBudgets, videos } from "@cap/database/schema";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
+import { lockPlaybackGeneration } from "./comment-generation";
 import { samePlayback } from "./comment-playback";
 
 export async function insertVideoComment(
 	comment: typeof comments.$inferInsert,
 	expected: {
 		source: unknown;
+		generation: string | null;
 		upload?: {
 			expiresAt: number;
 			discard: () => Promise<void>;
@@ -18,7 +20,14 @@ export async function insertVideoComment(
 	},
 ) {
 	const { upload } = expected;
-	const discard = await db().transaction(async (tx) => {
+	const edited = "Video was edited. Refresh before commenting.";
+	const rejection = await db().transaction(async (tx) => {
+		const generation = await lockPlaybackGeneration(
+			tx,
+			comment.videoId,
+			expected.source,
+			comment.timestamp,
+		);
 		const [video] = await tx
 			.select({
 				id: videos.id,
@@ -43,40 +52,48 @@ export async function insertVideoComment(
 
 		const stale =
 			comment.timestamp != null &&
-			!samePlayback(comment.videoId, expected.source, video.source);
+			!samePlayback(
+				comment.videoId,
+				expected.source,
+				video.source,
+				expected.generation,
+				generation,
+			);
 		if (upload) {
-			// A retry may already have verified the object. A zero allowance in the
-			// expiring media budget retires this upload until its token expires.
-			const id = `discarded-comment:${comment.videoId}:${comment.id}`;
-			const [retired] = await tx
+			const suffix = `${comment.videoId}:${comment.id}`;
+			const discarded = `discarded-comment:${suffix}`;
+			const consumed = `consumed-comment:${suffix}`;
+			const [marker] = await tx
 				.select({ id: mediaProcessingBudgets.id })
 				.from(mediaProcessingBudgets)
-				.where(eq(mediaProcessingBudgets.id, id))
+				.where(inArray(mediaProcessingBudgets.id, [discarded, consumed]))
 				.limit(1);
 			if (upload.expiresAt <= Date.now())
 				throw new Error("Invalid upload token");
-			if (retired) throw new Error("Upload not found");
-			if (stale && comment.id) {
+			if (marker?.id === consumed) throw new Error("Upload not found");
+			if (stale || marker) {
 				const [saved] = await tx
 					.select({ id: comments.id })
 					.from(comments)
 					.where(eq(comments.id, comment.id))
 					.for("update");
-				if (!saved) {
-					await tx.insert(mediaProcessingBudgets).values({
-						id,
-						limitBytes: 0,
-						expiresAt: new Date(upload.expiresAt),
-					});
-					return upload.discard;
-				}
+				if (saved) throw new Error(stale ? edited : "Upload not found");
+				if (marker) return "Upload not found";
 			}
+			// A second request can finish HEAD before the first comment is saved
+			// and deleted. The token must remain spent even after its row is gone.
+			await tx.insert(mediaProcessingBudgets).values({
+				id: stale ? discarded : consumed,
+				limitBytes: 0,
+				expiresAt: new Date(upload.expiresAt),
+			});
+			if (stale) return edited;
 		}
-		if (stale) throw new Error("Video was edited. Refresh before commenting.");
+		if (stale) throw new Error(edited);
 		await tx.insert(comments).values(comment);
 	});
-	if (discard) {
-		await discard();
-		throw new Error("Video was edited. Refresh before commenting.");
+	if (rejection) {
+		await upload?.discard();
+		throw new Error(rejection);
 	}
 }

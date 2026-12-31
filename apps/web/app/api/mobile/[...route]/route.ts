@@ -76,6 +76,10 @@ import {
 	createMobileContentReport,
 	hasPendingAccountDeletion,
 } from "@/lib/account-deletion-request";
+import {
+	lockPlaybackGeneration,
+	playbackGeneration,
+} from "@/lib/comment-generation";
 import { samePlayback } from "@/lib/comment-playback";
 import { isCommentRateLimited } from "@/lib/comment-rate-limit";
 import { hasCurrentCaptions } from "@/lib/current-captions";
@@ -2709,6 +2713,7 @@ const getMobileVideoRules = Effect.fn("Mobile.getVideoRules")(function* (
 						orgSettings: Db.organizations.settings,
 						isScreenshot: Db.videos.isScreenshot,
 						source: Db.videos.source,
+						generation: playbackGeneration(videoId),
 						ownerImage: Db.users.image,
 						ownerStripeSubscriptionStatus: Db.users.stripeSubscriptionStatus,
 						ownerThirdPartyStripeSubscriptionId:
@@ -2747,6 +2752,7 @@ const getMobileVideoRules = Effect.fn("Mobile.getVideoRules")(function* (
 	return {
 		settings: rules.settings,
 		playbackSource: video.source,
+		generation: video.generation,
 		defaultPlaybackSpeed: resolveDefaultPlaybackSpeed(
 			video.settings?.defaultPlaybackSpeed,
 			video.orgSettings?.defaultPlaybackSpeed,
@@ -2910,7 +2916,8 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 	}
 	let parentCommentId = requestedParentCommentId;
 	yield* assertCanCreateFeedback(videoId);
-	const { settings, playbackSource } = yield* getMobileVideoRules(videoId);
+	const { settings, playbackSource, generation } =
+		yield* getMobileVideoRules(videoId);
 	if (type === "emoji" ? settings.disableReactions : settings.disableComments) {
 		return yield* Effect.fail(new HttpApiError.Forbidden());
 	}
@@ -2950,6 +2957,12 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 	}
 	const inserted = yield* database.use((db) =>
 		db.transaction(async (tx) => {
+			const currentGeneration = await lockPlaybackGeneration(
+				tx,
+				videoId,
+				playbackSource,
+				timestamp,
+			);
 			const [current] = await tx
 				.select({ id: Db.videos.id, source: Db.videos.source })
 				.from(Db.videos)
@@ -2958,7 +2971,13 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 			if (!current) return false;
 			if (
 				timestamp !== null &&
-				!samePlayback(videoId, playbackSource, current.source)
+				!samePlayback(
+					videoId,
+					playbackSource,
+					current.source,
+					generation,
+					currentGeneration,
+				)
 			)
 				return "edited" as const;
 			await tx.insert(Db.comments).values({

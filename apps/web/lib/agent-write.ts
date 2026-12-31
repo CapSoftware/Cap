@@ -1,3 +1,4 @@
+import { lockPlaybackGeneration } from "@/lib/comment-generation";
 import { samePlayback } from "@/lib/comment-playback";
 import "server-only";
 
@@ -409,6 +410,7 @@ export const runAgentExternalMutation = <A, E, R>(input: {
 export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 	function* (input: {
 		playbackSource: typeof Db.videos.$inferSelect.source;
+		playbackGeneration: string | null;
 		videoId: Video.VideoId;
 		principal: Agent.AgentPrincipal["Type"];
 		type: "text" | "emoji";
@@ -481,6 +483,12 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						),
 					};
 				}
+				const generation = await lockPlaybackGeneration(
+					tx,
+					input.videoId,
+					input.playbackSource,
+					input.timestampMs,
+				);
 				const [current] = await tx
 					.select({ id: Db.videos.id, source: Db.videos.source })
 					.from(Db.videos)
@@ -489,7 +497,13 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 				if (
 					current &&
 					input.timestampMs !== null &&
-					!samePlayback(input.videoId, input.playbackSource, current.source)
+					!samePlayback(
+						input.videoId,
+						input.playbackSource,
+						current.source,
+						input.playbackGeneration,
+						generation,
+					)
 				) {
 					await releaseIdempotency(tx, idempotency.record.id);
 					return { state: "edited" as const };

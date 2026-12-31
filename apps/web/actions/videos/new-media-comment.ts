@@ -1,6 +1,8 @@
 "use server";
 
+import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
+import { videoProcessingJobs } from "@cap/database/schema";
 import {
 	provideOptionalAuth,
 	Storage,
@@ -10,6 +12,7 @@ import {
 } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { type Comment, Policy } from "@cap/web-domain";
+import { eq } from "drizzle-orm";
 import { Effect, Exit, Option } from "effect";
 import { revalidatePath } from "next/cache";
 import { sanitizeWaveform } from "@/lib/comment-media";
@@ -57,6 +60,14 @@ export async function newMediaComment(data: {
 	// Same rationale as new-comment.ts: authentication alone isn't
 	// authorization, and canView returns true for nonexistent ids, so fetch the
 	// row under the policy.
+	const [job] =
+		data.timestamp == null
+			? []
+			: await db()
+					.select({ generation: videoProcessingJobs.generation })
+					.from(videoProcessingJobs)
+					.where(eq(videoProcessingJobs.videoId, data.videoId))
+					.limit(1);
 	const accessExit = await Effect.gen(function* () {
 		const repo = yield* VideosRepo;
 		const videosPolicy = yield* VideosPolicy;
@@ -134,13 +145,14 @@ export async function newMediaComment(data: {
 
 	await insertVideoComment(newComment, {
 		source: video.source,
+		generation: job?.generation ?? null,
 		upload: {
 			expiresAt: claims.expiresAt,
 			discard: async () => {
 				const result = await bucket
 					.deleteObjects([
 						{ Key: claims.key },
-						...(thumbnailKey ? [{ Key: thumbnailKey }] : []),
+						...(claims.thumbnailKey ? [{ Key: claims.thumbnailKey }] : []),
 					])
 					.pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 				if (Exit.isFailure(result))
