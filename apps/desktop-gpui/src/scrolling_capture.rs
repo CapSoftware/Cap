@@ -1320,7 +1320,7 @@ fn run_auto_capture(
     region: Region,
     target: ScreenCaptureTarget,
     shared: Arc<Shared>,
-    grabber: Grabber,
+    mut grabber: Grabber,
     preview_pixels: (u32, u32),
     first: Option<Frame>,
     anchor: ((f64, f64), Option<u32>),
@@ -1468,7 +1468,7 @@ fn run_capture(
     region: Region,
     target: ScreenCaptureTarget,
     shared: Arc<Shared>,
-    grabber: Grabber,
+    mut grabber: Grabber,
     preview_pixels: (u32, u32),
     mut first: Option<Frame>,
 ) -> AnyDirection {
@@ -1642,20 +1642,40 @@ fn run_capture(
 struct Grabber {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     runtime: tokio::runtime::Handle,
+    #[cfg(target_os = "linux")]
+    x11: persistent::PersistentController<x11_grab::X11Grabber>,
+    #[cfg(target_os = "linux")]
+    /// `None` on the Wayland portal path, which never reads it.
+    x11_pin: Option<Arc<x11_grab::MonitorPin>>,
+    #[cfg(target_os = "windows")]
+    win: persistent::PersistentController<win_grab::WinGrabber>,
 }
 
 impl Grabber {
-    fn new(cx: &App) -> Self {
-        let _ = cx;
+    fn new(display: &DisplayId, cx: &App) -> Self {
+        let _ = (display, cx);
         Self {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             runtime: gpui_tokio::Tokio::handle(cx),
+            #[cfg(target_os = "linux")]
+            x11: if crate::app_windows::floating::protected_x11(cx)
+                || cap_recording::screenshot::uses_wayland_portal()
+            {
+                persistent::PersistentController::disabled()
+            } else {
+                persistent::PersistentController::new()
+            },
+            #[cfg(target_os = "linux")]
+            x11_pin: (!cap_recording::screenshot::uses_wayland_portal())
+                .then(|| Arc::new(x11_grab::MonitorPin::new(display))),
+            #[cfg(target_os = "windows")]
+            win: persistent::PersistentController::new(),
         }
     }
 
     #[cfg(target_os = "macos")]
     fn grab(
-        &self,
+        &mut self,
         region: &Region,
         _target: &ScreenCaptureTarget,
         below: u32,
@@ -1679,12 +1699,9 @@ impl Grabber {
         mac::grab(&region.display, region.local)
     }
 
-    /// The shared screenshot path, one capture per frame: slower than
-    /// macOS's, so fast scrolling asks to slow down sooner. On X11 the
-    /// backdrop leaves the region open, so the grab sees the app beneath.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     fn grab(
-        &self,
+        &mut self,
         _region: &Region,
         target: &ScreenCaptureTarget,
         _below: u32,
@@ -1692,7 +1709,6 @@ impl Grabber {
     ) -> Option<Frame> {
         // Wayland: each frame is a portal request, which must not hold the
         // session up if the desktop never answers it.
-        #[cfg(target_os = "linux")]
         if cap_recording::screenshot::uses_wayland_portal() {
             let started = Instant::now();
             let image = self
@@ -1716,6 +1732,45 @@ impl Grabber {
             let (width, height) = image.dimensions();
             return Frame::new(width, height, image.into_raw());
         }
+        let pin = Arc::clone(self.x11_pin.as_ref()?);
+        let frame = {
+            let Ok(_permit) = cap_recording::screenshot::CAPTURE_VISIBILITY.try_read() else {
+                return None;
+            };
+            self.x11.grab(
+                Instant::now,
+                || x11_grab::X11Grabber::new(target, &pin),
+                x11_grab::X11Grabber::grab,
+                "X11",
+            )
+        };
+        if let Some(frame) = frame {
+            return Some(frame);
+        }
+        self.grab_fallback(&pin.target(target)?)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn grab(
+        &mut self,
+        _region: &Region,
+        target: &ScreenCaptureTarget,
+        _below: u32,
+        _panels: &[u32],
+    ) -> Option<Frame> {
+        if let Some(frame) = self.win.grab(
+            Instant::now,
+            || win_grab::WinGrabber::new(target),
+            win_grab::WinGrabber::grab,
+            "Windows WGC",
+        ) {
+            return Some(frame);
+        }
+        self.grab_fallback(target)
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn grab_fallback(&self, target: &ScreenCaptureTarget) -> Option<Frame> {
         let image = self
             .runtime
             .block_on(crate::screenshot::capture_screen(target.clone()))
@@ -1728,7 +1783,7 @@ impl Grabber {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn grab(
-        &self,
+        &mut self,
         _region: &Region,
         _target: &ScreenCaptureTarget,
         _below: u32,
@@ -1828,8 +1883,14 @@ fn scroll_events_allowed() -> bool {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+mod persistent;
 #[cfg(target_os = "windows")]
 mod win;
+#[cfg(any(target_os = "windows", test))]
+mod win_grab;
+#[cfg(any(target_os = "linux", test))]
+mod x11_grab;
 
 /// Wheel events through XTest. One wheel click scrolls a few lines, which
 /// apps size differently; a post of `points` sends about one click per
@@ -2664,7 +2725,7 @@ fn open(
         wake,
         report: Mutex::new(Report::default()),
     });
-    let grabber = Grabber::new(cx);
+    let grabber = Grabber::new(&region.display, cx);
     let session = cx.new(|cx: &mut Context<ScrollSession>| {
         let tick = cx.spawn(async move |this, cx| {
             loop {

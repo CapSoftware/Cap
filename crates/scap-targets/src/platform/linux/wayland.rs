@@ -80,6 +80,7 @@ impl OutputState {
             } else {
                 60.0
             },
+            x11_monitor: None,
             output: geometry
                 .output
                 .or_else(|| self.logical_committed.and_then(|logical| logical.output)),

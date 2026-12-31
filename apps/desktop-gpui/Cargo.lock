@@ -1654,6 +1654,7 @@ dependencies = [
  "same-file",
  "sanitize-filename",
  "scap-cpal",
+ "scap-direct3d",
  "scap-targets",
  "semver",
  "serde",
