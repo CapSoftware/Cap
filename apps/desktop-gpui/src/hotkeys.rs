@@ -1700,7 +1700,7 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         // `MicrophoneFeed::list()` reads every input device's configuration,
         // which held the hotkey start for over 100 ms. No selection means no
         // microphone, which needs no enumeration to know.
-        let available = match mic_name {
+        let available = match mic_name.clone() {
             Some(name) => {
                 cx.background_executor()
                     .spawn(async move { microphone_available(&name) })
@@ -1709,7 +1709,13 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
             None => store::recording_microphone_off(),
         };
         if available {
-            cx.update(|cx| start_now(main, mode, target, false, cx));
+            cx.update(|cx| {
+                if let Some(name) = &mic_name {
+                    main.update(cx, |view, _, cx| view.refresh_hotkey_microphone(name, cx))
+                        .ok();
+                }
+                start_now(main, mode, target, false, cx);
+            });
             return;
         }
         // The Tauri dialog, word for word
@@ -1738,12 +1744,15 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         // `receiver.await.unwrap_or(false)`: a dismissed sheet records
         // nothing.
         if receiver.await == Ok(0) {
-            let selection = |cx: &App| {
-                main.read(cx)
-                    .ok()
-                    .and_then(|view| view.microphone_selection().map(|mic| mic.name.clone()))
+            let Ok(Some((permit, selected))) = cx.update(|cx| {
+                main.update(cx, |view, _, cx| {
+                    let permit = view.prepare_hotkey_probe(cx)?;
+                    let selected = view.microphone_selection().map(|mic| mic.name.clone());
+                    Some((permit, selected))
+                })
+            }) else {
+                return;
             };
-            let selected = cx.update(|cx| selection(cx));
             let missing = match selected.clone() {
                 Some(name) => {
                     !cx.background_executor()
@@ -1753,17 +1762,25 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
                 None => true,
             };
             cx.update(|cx| {
-                let current = selection(cx);
-                if current.is_none() {
-                    crate::main_window::remember_microphone_off(true);
-                }
-                start_now(
-                    main,
-                    mode,
-                    target,
-                    current.is_none() || (missing && selected == current),
-                    cx,
-                );
+                main.update(cx, |view, window, cx| {
+                    let current = permit.is_current(cx);
+                    view.finish_deep_link_start(&permit);
+                    if !current
+                        || view.microphone_selection().map(|mic| mic.name.as_str())
+                            != selected.as_deref()
+                    {
+                        return;
+                    }
+                    if let Some(name) = &selected {
+                        if !missing {
+                            view.refresh_hotkey_microphone(name, cx);
+                        }
+                    } else {
+                        crate::main_window::remember_microphone_off(true);
+                    }
+                    view.start_recording_in_mode(target, mode, missing, window, cx);
+                })
+                .ok();
             });
         }
     })

@@ -3713,6 +3713,35 @@ impl MainWindow {
         }
     }
 
+    pub(crate) fn prepare_hotkey_probe(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<RecordingStartPermit> {
+        if self.enumerating
+            || self.pending_device_restore.camera_id.is_some()
+            || self.pending_device_restore.microphone_name.is_some()
+        {
+            return None;
+        }
+        self.prepare_deep_link_start(cx).ok()
+    }
+
+    pub(crate) fn refresh_hotkey_microphone(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(mic) = self.microphone.as_ref().filter(|mic| mic.name == name) {
+            if !self
+                .devices
+                .microphones
+                .iter()
+                .any(|item| item.name == name)
+            {
+                self.devices.microphones.push(mic.clone());
+            }
+            Feeds::global(cx).update(cx, |feeds, cx| {
+                feeds.set_microphone(Some(name.to_owned()), cx)
+            });
+        }
+    }
+
     pub(crate) fn prepare_deep_link_start(
         &mut self,
         cx: &mut Context<Self>,
