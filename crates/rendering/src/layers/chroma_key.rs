@@ -521,6 +521,13 @@ mod tests {
             ),
             (
                 [200, 208, 200],
+                0.5,
+                [140, 147, 140],
+                BEHIND,
+                "one level of green noise on a 70% shadow",
+            ),
+            (
+                [200, 208, 200],
                 0.0,
                 [185, 193, 189],
                 BEHIND,
@@ -644,12 +651,19 @@ mod tests {
             &constants,
             &mut layers,
             &full_frame(Some(key([128, 132, 128], 0.5))),
-            image(size, |_, _| fabric),
+            image(size, |x, _| {
+                if x < WIDTH / 2 {
+                    [117, 133, 116]
+                } else {
+                    fabric
+                }
+            }),
             BEHIND,
             false,
         )
         .await;
-        assert_near(pixel(&frame, 160, 90), fabric, 7, "muted green fabric");
+        assert_near(pixel(&frame, 80, 90), BEHIND, 2, "greener backdrop patch");
+        assert_near(pixel(&frame, 240, 90), fabric, 7, "muted green fabric");
     }
 
     #[tokio::test]
