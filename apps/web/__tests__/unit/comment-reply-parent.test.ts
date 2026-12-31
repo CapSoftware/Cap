@@ -39,6 +39,7 @@ vi.mock("@cap/database", () => ({
 					from: () => ({
 						where: () => ({
 							for: async () => [{ id: videoId, ownerId: "owner" }],
+							limit: async () => [],
 						}),
 					}),
 				}),
@@ -79,6 +80,7 @@ vi.mock("@cap/web-domain", () => ({
 vi.mock("@cap/web-backend", () => ({
 	provideOptionalAuth: (effect: unknown) => effect,
 	verifyCommentMediaUploadToken: () => ({
+		expiresAt: Date.now() + 60_000,
 		userId: "viewer",
 		videoId,
 		commentId,

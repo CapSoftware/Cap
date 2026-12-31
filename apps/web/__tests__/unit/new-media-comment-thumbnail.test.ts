@@ -6,6 +6,11 @@ const mocks = vi.hoisted(() => ({
 	mediaHead: vi.fn(),
 	discard: vi.fn(),
 	current: vi.fn(),
+	commit: vi.fn(),
+	begin: vi.fn(),
+	retire: vi.fn(),
+	retired: vi.fn(),
+	expiresAt: vi.fn(),
 	insert: vi.fn(),
 }));
 
@@ -21,20 +26,27 @@ const thumbnailKey = "owner-1/video-1/comments/comment-1/thumbnail.jpg";
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
-		transaction<T>(run: (tx: unknown) => T): T {
-			return run({
+		async transaction<T>(run: (tx: unknown) => Promise<T>): Promise<T> {
+			mocks.begin();
+			const result = await run({
 				...this,
 				select: () => ({
 					from: () => ({
-						where: () => ({ for: mocks.current }),
+						where: () => ({ for: mocks.current, limit: mocks.retired }),
 					}),
 				}),
 			});
+			mocks.commit();
+			return result;
 		},
-		insert: () => ({ values: mocks.insert }),
+		insert: (table: unknown) => ({
+			values: table === budgets ? mocks.retire : mocks.insert,
+		}),
 	}),
 }));
+const budgets = vi.hoisted(() => ({ id: "budgetId" }));
 vi.mock("@cap/database/schema", () => ({
+	mediaProcessingBudgets: budgets,
 	comments: {},
 	videos: { id: "videoId" },
 }));
@@ -47,6 +59,7 @@ vi.mock("@cap/web-domain", () => ({
 vi.mock("@cap/web-backend", () => ({
 	provideOptionalAuth: (effect: unknown) => effect,
 	verifyCommentMediaUploadToken: () => ({
+		expiresAt: mocks.expiresAt(),
 		userId: "user-1",
 		videoId: "video-1",
 		commentId: "comment-1",
@@ -112,6 +125,9 @@ function savedThumbnailKey() {
 describe("newMediaComment thumbnail check", () => {
 	beforeEach(() => {
 		mocks.head.mockReset();
+		mocks.expiresAt.mockReturnValue(Date.now() + 60_000);
+		mocks.retired.mockResolvedValue([]);
+		mocks.retire.mockResolvedValue(undefined);
 		mocks.mediaHead
 			.mockReset()
 			.mockReturnValue(Effect.succeed({ ContentLength: 4096 }));
@@ -177,23 +193,75 @@ describe("newMediaComment thumbnail check", () => {
 				.mockResolvedValueOnce(saved ? [{ id: "comment-1" }] : []);
 			await expect(postComment(1)).rejects.toThrow("Video was edited");
 			expect(mocks.insert).not.toHaveBeenCalled();
-			if (saved) expect(mocks.discard).not.toHaveBeenCalled();
-			else
+			if (saved) {
+				expect(mocks.retire).not.toHaveBeenCalled();
+				expect(mocks.discard).not.toHaveBeenCalled();
+			} else {
+				expect(mocks.retire).toHaveBeenCalledBefore(mocks.commit);
+				expect(mocks.commit).toHaveBeenCalledBefore(mocks.discard);
 				expect(mocks.discard).toHaveBeenCalledWith([
 					{ Key: mediaKey },
 					{ Key: thumbnailKey },
 				]);
+			}
 		},
 	);
 
-	it("checks the attachment after obtaining the exclusive lock, even on an untimed retry", async () => {
+	it("does not hold a database connection while checking storage", async () => {
+		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));
+		await postComment();
+		expect(mocks.head).toHaveBeenCalledBefore(mocks.begin);
+		expect(mocks.mediaHead).toHaveBeenCalledBefore(mocks.begin);
+		expect(mocks.current).toHaveBeenCalledWith("update");
+		expect(mocks.insert.mock.calls[0]?.[0].mediaMeta.size).toBe(4096);
+	});
+
+	it("rejects missing uploads before opening a transaction", async () => {
 		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));
 		mocks.mediaHead.mockReturnValue(
 			Effect.fail(storageError(s3Error("NotFound", 404))),
 		);
 		await expect(postComment()).rejects.toThrow("Upload not found");
-		expect(mocks.current).toHaveBeenCalledWith("update");
-		expect(mocks.current).toHaveBeenCalledBefore(mocks.mediaHead);
+		expect(mocks.begin).not.toHaveBeenCalled();
+		expect(mocks.insert).not.toHaveBeenCalled();
+	});
+
+	it("blocks an untimed retry that verified the upload before cleanup committed", async () => {
+		const verified = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		mocks.head
+			.mockReturnValueOnce(
+				Effect.promise(async () => {
+					verified.resolve();
+					await resume.promise;
+					return { ContentLength: 128 };
+				}),
+			)
+			.mockReturnValue(Effect.succeed({ ContentLength: 128 }));
+		mocks.current
+			.mockResolvedValueOnce([{ ...video, source: { outputKey: "new.mp4" } }])
+			.mockResolvedValueOnce([])
+			.mockResolvedValue([video]);
+		mocks.retire.mockImplementation(({ id }: { id: string }) => {
+			mocks.retired.mockResolvedValue([{ id }]);
+		});
+		const retry = postComment();
+		try {
+			await Promise.race([verified.promise, retry]);
+			expect(mocks.mediaHead).toHaveBeenCalledOnce();
+			await expect(postComment(1)).rejects.toThrow("Video was edited");
+			expect(mocks.discard).toHaveBeenCalledOnce();
+		} finally {
+			resume.resolve();
+			await expect(retry).rejects.toThrow("Upload not found");
+		}
+		expect(mocks.insert).not.toHaveBeenCalled();
+	});
+
+	it("rejects an upload whose token expired while waiting for the recording", async () => {
+		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));
+		mocks.expiresAt.mockReturnValue(Date.now() - 1);
+		await expect(postComment()).rejects.toThrow("Invalid upload token");
 		expect(mocks.insert).not.toHaveBeenCalled();
 	});
 

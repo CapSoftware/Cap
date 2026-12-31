@@ -25,3 +25,25 @@ it("distinguishes legacy playback formats without explicit output keys", () => {
 		true,
 	);
 });
+
+it("keeps segment timestamps through publication of the recording's own MP4", () => {
+	const segments = { type: "desktopSegments" };
+	const published = {
+		type: "desktopMP4",
+		outputKey:
+			"alice/v1/.recording/outputs/94a7ddd3-0021-4000-a882-d95ddce9ad53/attempt-1.mp4",
+	};
+	expect(samePlayback("v1", segments, published)).toBe(true);
+	expect(samePlayback("v1", published, segments)).toBe(false);
+	for (const outputKey of [
+		"alice/v2/.recording/outputs/94a7ddd3-0021-4000-a882-d95ddce9ad53/attempt-1.mp4",
+		"alice/v1/.recording/outputs/edit-operation/result.mp4",
+		"alice/v1/.recording/outputs/reupload-id/result.mp4",
+		"alice/v1/.recording/outputs/94a7ddd3-0021-4000-a882-d95ddce9ad53/attempt-1.mp4.bak",
+		undefined,
+	]) {
+		expect(samePlayback("v1", segments, { ...published, outputKey })).toBe(
+			false,
+		);
+	}
+});

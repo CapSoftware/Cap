@@ -1,21 +1,24 @@
 import { db } from "@cap/database";
-import { comments, videos } from "@cap/database/schema";
+import { comments, mediaProcessingBudgets, videos } from "@cap/database/schema";
 import { eq } from "drizzle-orm";
 
 import { samePlayback } from "./comment-playback";
 
-export function insertVideoComment(
+export async function insertVideoComment(
 	comment: typeof comments.$inferInsert,
 	expected: {
 		source: unknown;
-		verifyUpload?: () => Promise<void>;
-		discardStaleUpload?: () => Promise<void>;
-		ownerId?: string;
-		bucket?: string | null;
-		integration?: string | null;
+		upload?: {
+			expiresAt: number;
+			discard: () => Promise<void>;
+			ownerId: string;
+			bucket: string | null;
+			integration: string | null;
+		};
 	},
 ) {
-	return db().transaction(async (tx) => {
+	const { upload } = expected;
+	const discard = await db().transaction(async (tx) => {
 		const [video] = await tx
 			.select({
 				id: videos.id,
@@ -26,32 +29,54 @@ export function insertVideoComment(
 			})
 			.from(videos)
 			.where(eq(videos.id, comment.videoId))
-			.for(expected.verifyUpload ? "update" : "share");
+			.for(upload ? "update" : "share");
 		if (!video) throw new Error("Video not found");
 		if (
-			expected.ownerId !== undefined &&
-			(video.ownerId !== expected.ownerId ||
-				(video.bucket ?? null) !== expected.bucket ||
-				(video.integration ?? null) !== expected.integration)
+			upload &&
+			(video.ownerId !== upload.ownerId ||
+				(video.bucket ?? null) !== upload.bucket ||
+				(video.integration ?? null) !== upload.integration)
 		)
 			throw new Error(
 				"Video was transferred. Please upload the attachment again.",
 			);
-		if (
+
+		const stale =
 			comment.timestamp != null &&
-			!samePlayback(comment.videoId, expected.source, video.source)
-		) {
-			if (expected.discardStaleUpload && comment.id) {
+			!samePlayback(comment.videoId, expected.source, video.source);
+		if (upload) {
+			// A retry may already have verified the object. A zero allowance in the
+			// expiring media budget retires this upload until its token expires.
+			const id = `discarded-comment:${comment.videoId}:${comment.id}`;
+			const [retired] = await tx
+				.select({ id: mediaProcessingBudgets.id })
+				.from(mediaProcessingBudgets)
+				.where(eq(mediaProcessingBudgets.id, id))
+				.limit(1);
+			if (upload.expiresAt <= Date.now())
+				throw new Error("Invalid upload token");
+			if (retired) throw new Error("Upload not found");
+			if (stale && comment.id) {
 				const [saved] = await tx
 					.select({ id: comments.id })
 					.from(comments)
 					.where(eq(comments.id, comment.id))
 					.for("update");
-				if (!saved) await expected.discardStaleUpload();
+				if (!saved) {
+					await tx.insert(mediaProcessingBudgets).values({
+						id,
+						limitBytes: 0,
+						expiresAt: new Date(upload.expiresAt),
+					});
+					return upload.discard;
+				}
 			}
-			throw new Error("Video was edited. Refresh before commenting.");
 		}
-		await expected.verifyUpload?.();
+		if (stale) throw new Error("Video was edited. Refresh before commenting.");
 		await tx.insert(comments).values(comment);
 	});
+	if (discard) {
+		await discard();
+		throw new Error("Video was edited. Refresh before commenting.");
+	}
 }

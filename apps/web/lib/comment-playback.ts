@@ -20,6 +20,28 @@ export function samePlayback(
 ) {
 	const before = playbackKey(originalSource);
 	const after = playbackKey(currentSource);
+	if (
+		!before &&
+		after &&
+		sourceType(originalSource) === "desktopSegments" &&
+		sourceType(currentSource) === "desktopMP4"
+	) {
+		const [owner, recording, dir, outputs, generation, file, extra] =
+			after.split("/");
+		return (
+			!!owner &&
+			recording === videoId &&
+			dir === ".recording" &&
+			outputs === "outputs" &&
+			!!generation &&
+			/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
+				generation,
+			) &&
+			!!file &&
+			/^[a-zA-Z0-9_-]{1,64}\.mp4$/.test(file) &&
+			extra === undefined
+		);
+	}
 	if (!before && !after)
 		return sourceType(originalSource) === sourceType(currentSource);
 	if (before === after) return true;

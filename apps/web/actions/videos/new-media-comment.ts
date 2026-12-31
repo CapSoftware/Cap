@@ -87,6 +87,8 @@ export async function newMediaComment(data: {
 	const verifyExit = await Effect.gen(function* () {
 		const [bucket] = yield* Storage.getAccessForVideo(video);
 
+		const head = yield* bucket.headObject(claims.key);
+
 		let thumbnailKey =
 			data.hasThumbnail && claims.thumbnailKey ? claims.thumbnailKey : null;
 		if (thumbnailKey) {
@@ -100,11 +102,11 @@ export async function newMediaComment(data: {
 			if (!thumbnailExists) thumbnailKey = null;
 		}
 
-		return { thumbnailKey, bucket };
+		return { thumbnailKey, bucket, size: head.ContentLength };
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 	if (Exit.isFailure(verifyExit)) throw new Error("Upload not found");
-	const { thumbnailKey, bucket } = verifyExit.value;
+	const { thumbnailKey, bucket, size } = verifyExit.value;
 
 	const content = (data.content ?? "").trim();
 	const now = new Date();
@@ -120,7 +122,7 @@ export async function newMediaComment(data: {
 		mediaDuration: data.durationSeconds,
 		mediaMeta: {
 			mime: claims.contentType,
-			size: undefined as number | undefined,
+			size,
 			width: data.width,
 			height: data.height,
 			thumbnailKey: thumbnailKey ?? undefined,
@@ -132,26 +134,22 @@ export async function newMediaComment(data: {
 
 	await insertVideoComment(newComment, {
 		source: video.source,
-		verifyUpload: async () => {
-			const head = await bucket
-				.headObject(claims.key)
-				.pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
-			if (Exit.isFailure(head)) throw new Error("Upload not found");
-			newComment.mediaMeta.size = head.value.ContentLength;
+		upload: {
+			expiresAt: claims.expiresAt,
+			discard: async () => {
+				const result = await bucket
+					.deleteObjects([
+						{ Key: claims.key },
+						...(thumbnailKey ? [{ Key: thumbnailKey }] : []),
+					])
+					.pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
+				if (Exit.isFailure(result))
+					console.error("Failed to discard stale comment upload", result.cause);
+			},
+			ownerId: video.ownerId,
+			bucket: Option.getOrNull(video.bucketId),
+			integration: Option.getOrNull(video.storageIntegrationId),
 		},
-		discardStaleUpload: async () => {
-			const result = await bucket
-				.deleteObjects([
-					{ Key: claims.key },
-					...(thumbnailKey ? [{ Key: thumbnailKey }] : []),
-				])
-				.pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
-			if (Exit.isFailure(result))
-				console.error("Failed to discard stale comment upload", result.cause);
-		},
-		ownerId: video.ownerId,
-		bucket: Option.getOrNull(video.bucketId),
-		integration: Option.getOrNull(video.storageIntegrationId),
 	});
 
 	try {
