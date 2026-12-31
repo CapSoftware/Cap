@@ -18,6 +18,14 @@ fn component_len(name: &std::ffi::OsStr) -> usize {
 }
 
 fn copy_path(source: &Path, number: u64) -> PathBuf {
+    copy_path_with_limit(source, number, component_len)
+}
+
+fn copy_path_with_limit(
+    source: &Path,
+    number: u64,
+    component_len: impl Fn(&std::ffi::OsStr) -> usize,
+) -> PathBuf {
     let mut suffix = OsString::from(" copy");
     if number > 1 {
         suffix.push(format!(" {number}"));
@@ -54,11 +62,21 @@ fn duplicate(source: &Path) -> io::Result<PathBuf> {
     let mut number = 1;
     loop {
         let destination = copy_path(source, number);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&destination)
+        let open = |path: &Path| OpenOptions::new().write(true).create_new(true).open(path);
+        let result = open(&destination);
+        #[cfg(windows)]
+        let (destination, result) = if result
+            .as_ref()
+            .is_err_and(|err| matches!(err.raw_os_error(), Some(123 | 206)))
+            && destination.file_name().is_some_and(|name| name.len() > 255)
         {
+            let shorter = copy_path_with_limit(source, number, std::ffi::OsStr::len);
+            let retry = open(&shorter);
+            (shorter, retry)
+        } else {
+            (destination, result)
+        };
+        match result {
             Ok(mut output) => {
                 if let Err(error) = io::copy(&mut input, &mut output) {
                     drop(output);
@@ -99,6 +117,13 @@ mod tests {
             copy_path(Path::new("/output/video.mp4"), 2),
             Path::new("/output/video copy 2.mp4")
         );
+    }
+
+    #[test]
+    fn copy_suffix_fits_a_byte_limited_share() {
+        let source = PathBuf::from(format!("{}.mp4", "日".repeat(83)));
+        let copy = copy_path_with_limit(&source, 1, std::ffi::OsStr::len);
+        assert_eq!(copy, PathBuf::from(format!("{} copy.mp4", "日".repeat(82))));
     }
 
     #[cfg(windows)]
