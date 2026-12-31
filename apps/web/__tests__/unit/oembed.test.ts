@@ -94,7 +94,7 @@ describe("Cap oEmbed", () => {
 		});
 		expect(result.html).toContain('src="https://cap.so/embed/abc123"');
 		expect(result.html).toContain(
-			'style="border:0;width:100%;height:auto;aspect-ratio:640/360"',
+			'style="border:0;width:100%;max-width:640px;height:auto;aspect-ratio:640/360"',
 		);
 		expect(result.thumbnail_url).toBeUndefined();
 	});
@@ -108,6 +108,7 @@ describe("Cap oEmbed", () => {
 		});
 
 		expect(result.width).toBe(533);
+		expect(result.html).toContain("max-width:533px;");
 		expect(result.height).toBe(300);
 		expect(result.thumbnail_url).toBeUndefined();
 	});
@@ -145,6 +146,7 @@ describe("oEmbed iframe sizing", () => {
 				expect(iframe?.width).toBe(maxWidth);
 				expect(iframe?.height).toBe(String(expectedHeight));
 				expect(iframe?.style.width).toBe("100%");
+				expect(iframe?.style.maxWidth).toBe(`${maxWidth}px`);
 				expect(iframe?.style.height).toBe("auto");
 				expect(iframe?.style.aspectRatio).toBe(
 					`${result.width}/${result.height}`,
