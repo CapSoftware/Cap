@@ -110,7 +110,6 @@ const video: VideoData[number] = {
 	public: false,
 	totalComments: 0,
 	totalReactions: 0,
-	foldersData: [],
 	sharedOrganizations: [],
 	ownerName: "Test user",
 	source: { type: "local" },

@@ -145,7 +145,7 @@ const CommentComponent: React.FC<{
 						</p>
 					)}
 					<div className="flex items-center pt-2 mt-2.5 space-x-3 border-t border-gray-3">
-						{user && !isReplying && canReply && (
+						{user && !isReplying && canReply && !comment.sending && (
 							<Tooltip content="Reply">
 								<Button
 									onClick={() => onReply(comment.id)}

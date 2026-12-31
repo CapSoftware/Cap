@@ -23,6 +23,32 @@ export function normalizePlaybackSpeed(value: unknown): number {
 	return closest;
 }
 
+const startSpeeds = new WeakMap<HTMLMediaElement, number>();
+const chosenSpeeds = new Map<string, number>();
+
+// The speed goes on the element itself: the player's store ignores a speed
+// until the video has joined it. A new source puts an element back to its
+// default speed, so that follows what the viewer chose.
+export function startAtSpeed(
+	media: HTMLMediaElement,
+	videoId: string,
+	speed: number,
+) {
+	const before = startSpeeds.get(media);
+	if (before === speed) return;
+	startSpeeds.set(media, speed);
+	const keep = () => {
+		media.defaultPlaybackRate = media.playbackRate;
+		if (media.playbackRate === startSpeeds.get(media))
+			chosenSpeeds.delete(videoId);
+		else chosenSpeeds.set(videoId, media.playbackRate);
+	};
+	if (media.playbackRate === (before ?? media.defaultPlaybackRate))
+		media.playbackRate = chosenSpeeds.get(videoId) ?? speed;
+	keep();
+	if (before === undefined) media.addEventListener("ratechange", keep);
+}
+
 export function resolveDefaultPlaybackSpeed(
 	videoSpeed?: number | null,
 	orgSpeed?: number | null,

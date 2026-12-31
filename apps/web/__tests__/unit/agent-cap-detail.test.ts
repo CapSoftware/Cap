@@ -50,6 +50,7 @@ vi.mock("@cap/web-backend", async () => {
 		Database,
 		resolveEffectiveVideoRules,
 		Videos: Context.GenericTag("agent-detail-test/Videos"),
+		Storage: Context.GenericTag("agent-detail-test/Storage"),
 	};
 });
 
@@ -131,6 +132,26 @@ const client = drizzle(async (sql) => {
 		if (sql.includes("from `shared_videos`")) {
 			return { rows: [["org", "Organization", "folder", date]] };
 		}
+		if (sql.includes("from `comments`")) {
+			return {
+				rows: [
+					["root", "", "First comment"],
+					["reply", "root", "First reply"],
+				].map(([id, parentCommentId, content]) => [
+					id,
+					"video",
+					"text",
+					content,
+					null,
+					null,
+					parentCommentId,
+					date,
+					date,
+					"viewer",
+					"Viewer",
+				]),
+			};
+		}
 		throw new Error(`Unexpected query: ${sql}`);
 	} finally {
 		activeQueries--;
@@ -139,7 +160,7 @@ const client = drizzle(async (sql) => {
 
 let dispose: () => Promise<void>;
 vi.mock("@/lib/agent-server", async () => {
-	const { Videos } = await import("@cap/web-backend");
+	const { Storage, Videos } = await import("@cap/web-backend");
 	return {
 		agentApiToHandler: (
 			api: Layer.Layer<
@@ -163,8 +184,18 @@ vi.mock("@/lib/agent-server", async () => {
 						),
 					),
 					Layer.provide(
+						Layer.mock(Storage, {
+							_tag: "Storage",
+							getAccessForVideo: () =>
+								Effect.succeed([
+									{ getObject: () => Effect.succeedNone },
+								] as never),
+						}),
+					),
+					Layer.provide(
 						Layer.mock(Videos, {
 							_tag: "Videos",
+							getAnalytics: () => Effect.succeed({ count: 0 }),
 							getByIdForViewing: () =>
 								Effect.gen(function* () {
 									authorizationCalls++;
@@ -334,6 +365,19 @@ describe("agent Cap detail reads", () => {
 		const response = await request();
 		expect(response.status).toBe(200);
 		expect(await response.json()).toEqual(expectedCap());
+	});
+
+	it("gives top-level comments a null parent in the Cap context", async () => {
+		const response = await request("/context");
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			comments: {
+				value: [
+					{ id: "root", parentCommentId: null },
+					{ id: "reply", parentCommentId: "root" },
+				],
+			},
+		});
 	});
 
 	it("preserves disabled content and settings inheritance", async () => {

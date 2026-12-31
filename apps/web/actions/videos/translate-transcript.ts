@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { Effect, Exit, Option } from "effect";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { runWithAiProviders } from "@/lib/ai/run";
+import { hasCurrentCaptions } from "@/lib/current-captions";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import * as EffectRuntime from "@/lib/server";
 import { runPromise } from "@/lib/server";
@@ -83,13 +84,18 @@ export async function translateTranscript(
 
 	const { video } = query[0];
 
-	const [bucket] = await Storage.getAccessForVideo(
-		decodeStorageVideo(video),
-	).pipe(runPromise);
+	const storedVideo = decodeStorageVideo(video);
+	const [bucket] =
+		await Storage.getAccessForVideo(storedVideo).pipe(runPromise);
 
-	const originalVtt = await bucket
-		.getObject(`${video.ownerId}/${videoId}/transcription.vtt`)
-		.pipe(runPromise);
+	const captionsKey = `${video.ownerId}/${videoId}/transcription.vtt`;
+	const originalVtt = (await hasCurrentCaptions(
+		storedVideo,
+		captionsKey,
+		bucket.headObject,
+	).pipe(runPromise))
+		? await bucket.getObject(captionsKey).pipe(runPromise)
+		: Option.none<string>();
 
 	if (Option.isNone(originalVtt)) {
 		return { success: false, message: "Original transcript not found" };

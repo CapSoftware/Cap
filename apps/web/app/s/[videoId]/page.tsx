@@ -36,6 +36,7 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
 import { cache, type JSX } from "react";
+import { preconnect } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import {
 	getDashboardSpacesData,
@@ -1173,6 +1174,22 @@ async function AuthorizedContent({
 	// Recording media comments rides on the VIDEO OWNER's Pro plan; the
 	// upload/create paths re-check server-side via canUseMediaComments.
 	const canRecordMedia = Boolean(user) && videoWithOrganizationInfo.owner.isPro;
+
+	// Safari gets the film's address only after hydration, so it connects to
+	// Cap's own storage before that.
+	if (
+		!ownerIsOverShareLimit &&
+		!ownerIsOverDurationLimit &&
+		!playbackPending &&
+		!isEditProcessing &&
+		env.CAP_AWS_BUCKET_URL &&
+		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
+		!video.bucket &&
+		!video.storageIntegrationId &&
+		initialPlaybackSourcePromise &&
+		serverPlaybackSource?.defaultStorage !== false
+	)
+		preconnect(env.CAP_AWS_BUCKET_URL, { crossOrigin: "anonymous" });
 
 	// Bottom padding lives in Share (classic view only): the timeline view's
 	// theater strip must end flush with the viewport, and Share is the one that

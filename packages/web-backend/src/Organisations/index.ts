@@ -2,7 +2,7 @@ import { releaseProSeatSubscription } from "@cap/database/pro-seat-subscription"
 import * as Db from "@cap/database/schema";
 import { CurrentUser, Organisation, Policy } from "@cap/web-domain";
 import * as Dz from "drizzle-orm";
-import { Effect, Array as EffectArray, Option } from "effect";
+import { Effect, Array as EffectArray, Option, Schedule } from "effect";
 import { Database } from "../Database";
 import { ImageUploads } from "../ImageUploads";
 import { S3Buckets } from "../S3Buckets";
@@ -15,6 +15,21 @@ const analyticsDatasources = [
 	"analytics_sessions_mv",
 ] as const;
 const s3DeleteBatchSize = 1000;
+
+const isLockConflict = (error: unknown) => {
+	let cause = error;
+	for (let depth = 0; depth < 4 && cause instanceof Error; depth++) {
+		if (
+			"code" in cause &&
+			(cause.code === "ER_LOCK_DEADLOCK" ||
+				cause.code === "ER_LOCK_WAIT_TIMEOUT")
+		) {
+			return true;
+		}
+		cause = cause.cause;
+	}
+	return false;
+};
 
 const escapeTinybirdLiteral = (value: string) =>
 	value.replace(/\\/g, "\\\\").replace(/'/g, "''");
@@ -155,7 +170,7 @@ export class Organisations extends Effect.Service<Organisations>()(
 					{ concurrency: 1 },
 				);
 
-				yield* db.use((db) =>
+				const deleteRows = db.use((db) =>
 					db.transaction(async (tx) => {
 						const memberRows = await tx
 							.select({
@@ -314,15 +329,20 @@ export class Organisations extends Effect.Service<Organisations>()(
 								.update(Db.users)
 								.set({
 									activeOrganizationId: fallbackOrgId,
-									defaultOrgId: fallbackOrgId,
 								})
 								.where(
 									Dz.and(
 										Dz.eq(Db.users.id, affectedUserId),
-										Dz.or(
-											Dz.eq(Db.users.activeOrganizationId, id),
-											Dz.eq(Db.users.defaultOrgId, id),
-										),
+										Dz.eq(Db.users.activeOrganizationId, id),
+									),
+								);
+							await tx
+								.update(Db.users)
+								.set({ defaultOrgId: fallbackOrgId })
+								.where(
+									Dz.and(
+										Dz.eq(Db.users.id, affectedUserId),
+										Dz.eq(Db.users.defaultOrgId, id),
 									),
 								);
 						}
@@ -333,6 +353,13 @@ export class Organisations extends Effect.Service<Organisations>()(
 						await tx
 							.delete(Db.authApiKeys)
 							.where(Dz.eq(Db.authApiKeys.userId, user.id));
+					}),
+				);
+				yield* deleteRows.pipe(
+					Effect.retry({
+						while: isLockConflict,
+						times: 3,
+						schedule: Schedule.exponential("25 millis"),
 					}),
 				);
 			});
