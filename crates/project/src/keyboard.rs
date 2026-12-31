@@ -887,6 +887,35 @@ fn legacy_keyboard_after_cuts(
     Some(projected)
 }
 
+fn legacy_editing_source<'a>(
+    legacy: &'a [KeyboardTrackSegment],
+    presses: &[LegacyEditingPress],
+    captured: f64,
+    key: &str,
+    modified: bool,
+) -> Option<&'a KeyboardTrackSegment> {
+    if modified {
+        let first = presses.partition_point(|press| press.time < captured - 1e-6);
+        for press in presses[first..]
+            .iter()
+            .take_while(|press| press.time <= captured + 1e-6)
+        {
+            if press.key == key
+                && let Some(source) = legacy.get(press.group)
+                && source.start == press.start
+            {
+                return Some(source);
+            }
+        }
+    }
+    // When the key was displayed in its own right, it started a new group.
+    let first = legacy.partition_point(|source| source.start < captured - 1e-6);
+    legacy[first..]
+        .iter()
+        .take_while(|source| source.start <= captured + 1e-6)
+        .find(|source| source.keys.first().is_some_and(|old| old.key == key))
+}
+
 pub fn synchronize_legacy_keyboard(
     meta: &crate::RecordingMeta,
     project: &mut crate::ProjectConfiguration,
@@ -919,14 +948,14 @@ pub fn synchronize_legacy_keyboard(
     events
         .presses
         .sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
-    let mut backspaces = Vec::new();
+    let mut editing_presses = Vec::new();
     let legacy = group_keys(
         &events,
         settings.grouping_threshold_ms,
         f64::from(settings.linger_duration) * 1000.0,
         settings.show_modifiers,
         settings.show_special_keys,
-        EditingShortcuts::Legacy(&mut backspaces),
+        EditingShortcuts::Legacy(&mut editing_presses),
     );
     let unchanged =
         takes.is_some() && legacy_keyboard_tracks_match(&legacy, &timeline.keyboard_segments);
@@ -938,8 +967,12 @@ pub fn synchronize_legacy_keyboard(
         timeline.keyboard_segments = project_legacy_keyboard_track(meta, timeline, &settings);
         return;
     }
-    let mut generated =
-        project_keyboard_events(takes.as_deref().unwrap_or_default(), timeline, &settings);
+    let mut generated = project_keyboard_events_with_timing(
+        takes.as_deref().unwrap_or_default(),
+        timeline,
+        &settings,
+        ShortcutTiming::Recorded,
+    );
     let clip_offsets = crate::caption_timing::clip_timeline_offsets(timeline);
     let holds = timeline.hold_windows();
     for segment in &mut generated {
@@ -954,43 +987,47 @@ pub fn synchronize_legacy_keyboard(
         let Some(clip) = timeline.segments.get(index) else {
             continue;
         };
-        let press_time = match segment.keys.first() {
-            Some(key) if !settings.show_typing => segment.start + key.time_offset / 1000.0,
-            _ => segment.start,
-        };
-        let held_time: f64 = holds
-            .iter()
-            .map(|(start, end)| (press_time - start).clamp(0.0, end - start))
-            .sum();
-        let source_time =
-            clip.start + (press_time - held_time - clip_offsets[index]) * clip.timescale;
-        let captured = source_time + legacy_keyboard_capture_offset(meta, clip.recording_clip);
-        let Some(source) = legacy
-            .iter()
-            .rev()
-            .find(|source| captured >= source.start && captured < source.end)
-        else {
-            continue;
-        };
-        if let [key] = segment.keys.as_slice()
-            && matches!(key.key.as_str(), "Space" | "Backspace")
-            && !(source.keys.is_empty()
-                && is_manual_shortcut_text(&source.display_text)
-                && key.key == "Backspace"
-                && {
-                    let first = backspaces.partition_point(|&(press, _)| press < captured - 1e-6);
-                    backspaces[first..]
-                        .iter()
-                        .take_while(|&&(press, _)| press <= captured + 1e-6)
-                        .any(|&(_, start)| start == source.start)
-                })
-            && !source
-                .keys
+        let offset = legacy_keyboard_capture_offset(meta, clip.recording_clip);
+        let captured_at = |press_time: f64| {
+            let held_time: f64 = holds
                 .iter()
-                .any(|old| old.key == key.key || is_modifier_key(&old.key))
+                .map(|(start, end)| (press_time - start).clamp(0.0, end - start))
+                .sum();
+            clip.start + (press_time - held_time - clip_offsets[index]) * clip.timescale + offset
+        };
+        let source = if let Some(key) = segment.keys.first()
+            && matches!(key.key.as_str(), "Space" | "Backspace")
+            && segment.keys.iter().all(|press| press.key == key.key)
         {
-            continue;
+            let modified = is_manual_shortcut_text(&segment.display_text);
+            segment.keys.iter().find_map(|press| {
+                legacy_editing_source(
+                    &legacy,
+                    &editing_presses,
+                    captured_at(segment.start + press.time_offset / 1000.0),
+                    &press.key,
+                    modified,
+                )
+            })
+        } else {
+            let press_time = match segment.keys.first() {
+                Some(key) if !settings.show_typing => segment.start + key.time_offset / 1000.0,
+                _ => segment.start,
+            };
+            let captured = captured_at(press_time);
+            legacy
+                .iter()
+                .rev()
+                .find(|source| captured >= source.start && captured < source.end)
+        };
+        if !settings.show_typing
+            && let Some(key) = segment.keys.first_mut()
+        {
+            key.time_offset = key.time_offset.max(0.0);
         }
+        let Some(source) = source else {
+            continue;
+        };
         let Some(previous) = timeline
             .keyboard_segments
             .iter()
@@ -1131,6 +1168,23 @@ pub(crate) fn project_keyboard_events(
     timeline: &crate::TimelineConfiguration,
     settings: &crate::KeyboardSettings,
 ) -> Vec<KeyboardTrackSegment> {
+    project_keyboard_events_with_timing(takes, timeline, settings, ShortcutTiming::Display)
+}
+
+// A preceding label can delay a shortcut past the actual press. Migration needs
+// the signed offset until it has identified the saved style.
+#[derive(Clone, Copy)]
+enum ShortcutTiming {
+    Display,
+    Recorded,
+}
+
+fn project_keyboard_events_with_timing(
+    takes: &[(KeyboardEvents, f64)],
+    timeline: &crate::TimelineConfiguration,
+    settings: &crate::KeyboardSettings,
+    timing: ShortcutTiming,
+) -> Vec<KeyboardTrackSegment> {
     let holds = timeline.hold_windows();
     let output_time = |time: f64, end: bool| held_output_time(&holds, time, end);
     let mut result = Vec::new();
@@ -1172,7 +1226,7 @@ pub(crate) fn project_keyboard_events(
                     settings.show_special_keys,
                 )
             } else {
-                group_shortcuts(&events, linger_ms, settings.show_special_keys)
+                group_shortcuts_with_timing(&events, linger_ms, settings.show_special_keys, timing)
             };
             for segment in &mut grouped {
                 segment.id = format!("kb-edit-{index}-{}", segment.id);
@@ -1206,8 +1260,15 @@ pub fn group_key_events(
     )
 }
 
+struct LegacyEditingPress {
+    time: f64,
+    key: &'static str,
+    group: usize,
+    start: f64,
+}
+
 enum EditingShortcuts<'a> {
-    Legacy(&'a mut Vec<(f64, f64)>),
+    Legacy(&'a mut Vec<LegacyEditingPress>),
     Show,
 }
 
@@ -1280,6 +1341,32 @@ fn group_keys(
 
         let symbol = special_key_symbol(&event.key);
         let is_special = symbol.is_some() && event.key != "Space";
+
+        // Legacy grouping can consume the key or hide it altogether. The group's
+        // start disambiguates an erased label whose index is reused by a later group.
+        if let EditingShortcuts::Legacy(presses) = &mut editing_shortcuts
+            && let Some(start) = current_group_start
+            && matches!(event.key.as_str(), "Space" | "Backspace")
+            && (event.time_ms - last_key_time <= grouping_threshold_ms
+                || (event.key == "Backspace" && !show_special_keys))
+            && (current_keys
+                .first()
+                .is_some_and(|key| is_modifier_key(&key.key))
+                || (event.key == "Backspace"
+                    && current_keys.is_empty()
+                    && is_manual_shortcut_text(&current_display)))
+        {
+            presses.push(LegacyEditingPress {
+                time: event.time_ms / 1000.0,
+                key: if event.key == "Space" {
+                    "Space"
+                } else {
+                    "Backspace"
+                },
+                group: segments.len(),
+                start: start / 1000.0,
+            });
+        }
 
         if is_special && !show_special_keys && !is_modifier {
             continue;
@@ -1405,11 +1492,6 @@ fn group_keys(
         }
 
         if event.key == "Backspace" && typing_key && !current_display.is_empty() {
-            if let EditingShortcuts::Legacy(backspaces) = &mut editing_shortcuts
-                && let Some(start) = current_group_start
-            {
-                backspaces.push((event.time_ms / 1000.0, start / 1000.0));
-            }
             current_display.pop();
             let _ = current_keys.pop();
             if current_display.is_empty() {
@@ -1556,6 +1638,20 @@ pub fn group_shortcuts(
     linger_duration_ms: f64,
     show_single_keys: bool,
 ) -> Vec<KeyboardTrackSegment> {
+    group_shortcuts_with_timing(
+        events,
+        linger_duration_ms,
+        show_single_keys,
+        ShortcutTiming::Display,
+    )
+}
+
+fn group_shortcuts_with_timing(
+    events: &KeyboardEvents,
+    linger_duration_ms: f64,
+    show_single_keys: bool,
+    timing: ShortcutTiming,
+) -> Vec<KeyboardTrackSegment> {
     struct Stroke<'a> {
         event: &'a KeyPressEvent,
         held: Modifiers,
@@ -1678,7 +1774,10 @@ pub fn group_shortcuts(
             display_text: display,
             keys: vec![KeyPressDisplay {
                 key: event.key.clone(),
-                time_offset: (event.time_ms - start * 1000.0).max(0.0),
+                time_offset: match timing {
+                    ShortcutTiming::Display => (event.time_ms - start * 1000.0).max(0.0),
+                    ShortcutTiming::Recorded => event.time_ms - start * 1000.0,
+                },
             }],
             fade_duration_override: None,
             position_override: None,
@@ -2705,6 +2804,21 @@ mod timing_tests {
         start: f64,
         show_typing: bool,
     ) -> Vec<KeyboardTrackSegment> {
+        migrate_with_settings(
+            captured,
+            start,
+            crate::KeyboardSettings {
+                show_typing,
+                ..typing_settings()
+            },
+        )
+    }
+
+    fn migrate_with_settings(
+        captured: KeyboardEvents,
+        start: f64,
+        settings: crate::KeyboardSettings,
+    ) -> Vec<KeyboardTrackSegment> {
         let directory = tempfile::tempdir().unwrap();
         captured
             .write_to_file(&directory.path().join("keyboard.bin"))
@@ -2715,17 +2829,13 @@ mod timing_tests {
             ], "cursors": {}
         })).unwrap();
         meta.project_path = directory.path().to_path_buf();
-        let settings = crate::KeyboardSettings {
-            show_typing,
-            ..typing_settings()
-        };
         let mut timeline = timeline(serde_json::json!([{"start":start,"end":5.0,"timescale":1.0}]));
         timeline.keyboard_segments = group_keys(
             &captured,
             settings.grouping_threshold_ms,
             f64::from(settings.linger_duration) * 1000.,
-            true,
-            true,
+            settings.show_modifiers,
+            settings.show_special_keys,
             EditingShortcuts::Legacy(&mut Vec::new()),
         );
         timeline
@@ -2740,6 +2850,92 @@ mod timing_tests {
         };
         synchronize_legacy_keyboard(&meta, &mut project);
         project.timeline.unwrap().keyboard_segments
+    }
+
+    #[test]
+    fn erased_control_does_not_borrow_a_lingering_modifier_style() {
+        use super::tests::{key_down, key_up};
+        let captured = KeyboardEvents {
+            presses: vec![
+                key_down("LAlt", 1020.),
+                key_up("LAlt", 1030.),
+                key_down("LControl", 1050.),
+                key_down("Backspace", 1100.),
+            ],
+        };
+        let segments = migrate_captured_clip(captured, 0., false);
+        assert_eq!(segments[0].display_text, "⌃⌫");
+        assert_eq!(segments[0].color_override, None);
+    }
+
+    #[test]
+    fn repeated_backspace_does_not_borrow_a_lingering_typing_style() {
+        let captured = events(&[
+            ("a", 1.02),
+            ("LControl", 1.05),
+            ("Backspace", 1.1),
+            ("LControl", 1.15),
+            ("Backspace", 1.2),
+        ]);
+        let segments = migrate_captured_clip(captured, 0., false);
+        let shortcut = segments.iter().find(|s| s.display_text == "⌃⌫").unwrap();
+        assert_eq!(shortcut.keys.len(), 2);
+        assert_eq!(shortcut.color_override, None);
+    }
+
+    #[test]
+    fn repeated_backspace_keeps_the_style_of_the_surviving_press() {
+        let captured = events(&[("LControl", 1.), ("Backspace", 1.1), ("Backspace", 1.2)]);
+        let segments = migrate_captured_clip(captured, 0., false);
+        assert_eq!(segments[0].display_text, "⌃⌫");
+        assert_eq!(segments[0].keys.len(), 2);
+        assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn a_delayed_shortcut_keeps_the_style_at_its_press() {
+        let segments = migrate_captured_clip(
+            events(&[
+                ("LControl", 0.9),
+                ("a", 1.),
+                ("LShift", 1.05),
+                ("Backspace", 1.1),
+            ]),
+            0.,
+            false,
+        );
+        let shortcut = segments.iter().find(|s| s.display_text == "⌃⇧⌫").unwrap();
+        assert!(shortcut.start > 1.1);
+        assert_eq!(shortcut.keys[0].time_offset, 0.);
+        assert_eq!(shortcut.color_override.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn command_space_keeps_the_modifier_style_without_linger() {
+        let segments = migrate_with_settings(
+            events(&[("LMeta", 1.), ("Space", 1.2)]),
+            0.,
+            crate::KeyboardSettings {
+                linger_duration: 0.,
+                ..Default::default()
+            },
+        );
+        assert_eq!(segments[0].display_text, "⌘␣");
+        assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn hidden_backspace_keeps_the_modifier_style_after_linger() {
+        let segments = migrate_with_settings(
+            events(&[("LControl", 1.), ("Backspace", 1.2)]),
+            0.,
+            crate::KeyboardSettings {
+                linger_duration: 0.15,
+                ..Default::default()
+            },
+        );
+        assert_eq!(segments[0].display_text, "⌃⌫");
+        assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
     }
 
     #[test]
