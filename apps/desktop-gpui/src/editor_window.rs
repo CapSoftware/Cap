@@ -6391,13 +6391,14 @@ impl EditorWindow {
         } else {
             self.total_duration()
         };
+        let clippers = self.timeline.keyboard_clippers_for();
         let hit = edits::hit_test_drawn(
             self.timeline.segments(kind),
             lane,
             x,
             position,
             secs_per_pixel,
-            (kind == TrackKind::Keyboard).then_some(self.timeline.keyboard_clippers.as_slice()),
+            (kind == TrackKind::Keyboard).then_some(clippers.as_ref()),
         );
         let press_time = timeline::time_from_x(
             f32::from(event.position.x),
@@ -8774,13 +8775,14 @@ impl EditorWindow {
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(window_x);
         let position = self.view.transform.position;
+        let clippers = self.timeline.keyboard_clippers_for();
         let hit = edits::hit_test_drawn(
             self.timeline.segments(kind),
             lane,
             x,
             position,
             secs_per_pixel,
-            (kind == TrackKind::Keyboard).then_some(self.timeline.keyboard_clippers.as_slice()),
+            (kind == TrackKind::Keyboard).then_some(clippers.as_ref()),
         );
 
         let hovered = match hit {
@@ -11466,13 +11468,14 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(f32::from(event.position.x));
+        let clippers = self.timeline.keyboard_clippers_for();
         let hit = edits::hit_test_drawn(
             self.timeline.segments(kind),
             lane,
             x,
             self.view.transform.position,
             secs_per_pixel,
-            (kind == TrackKind::Keyboard).then_some(self.timeline.keyboard_clippers.as_slice()),
+            (kind == TrackKind::Keyboard).then_some(clippers.as_ref()),
         );
         cx.stop_propagation();
         self.range.menu = None;

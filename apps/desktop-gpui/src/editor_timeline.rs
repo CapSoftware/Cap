@@ -1655,10 +1655,20 @@ impl TimelineModel {
         }
     }
 
+    /// The cached clippers for [`Self::keyboard`], recomputed when the cache
+    /// does not cover the track (models assembled by hand, e.g. in tests).
+    pub fn keyboard_clippers_for(&self) -> std::borrow::Cow<'_, [Option<f64>]> {
+        if self.keyboard_clippers.len() == self.keyboard.len() {
+            std::borrow::Cow::Borrowed(&self.keyboard_clippers)
+        } else {
+            std::borrow::Cow::Owned(keyboard_clippers(&self.keyboard))
+        }
+    }
+
     /// The drawn end of keyboard press `index` at one zoom level, from the
-    /// cached clippers -- O(1), no allocation.
+    /// cached clippers -- O(1), no allocation on the built-model path.
     pub fn keyboard_drawn_end(&self, index: usize, segment: &Segment, secs_per_pixel: f64) -> f64 {
-        match self.keyboard_clippers.get(index).copied().flatten() {
+        match self.keyboard_clippers_for().get(index).copied().flatten() {
             Some(clipper_start) => keyboard_clamp_end(segment, clipper_start, secs_per_pixel),
             None => segment.end,
         }
@@ -5216,7 +5226,8 @@ mod tests {
         assert_eq!(xs.len(), 1);
 
         // With a hold the grid is still mapped through it, and still clipped.
-        let holds = [(605., 610.)];
+        // Holds reach `clip_marking_xs` clip-relative (segment start at 600).
+        let holds = [(5., 10.)];
         let xs = clip_marking_xs(600., 0., &holds, 590., 20., 0.02, 500.);
         assert!(xs.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(xs.iter().all(|x| (0. ..=500.).contains(x)));

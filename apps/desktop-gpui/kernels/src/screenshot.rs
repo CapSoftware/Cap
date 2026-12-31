@@ -139,6 +139,10 @@ pub fn blit_over_offset(
 // because the old float path zero-fills pixels where both alphas are zero in
 // mixed rows, but leaves them untouched in fully transparent rows.
 fn blend_row(target: &mut [u8], source: &[u8]) {
+    if is_opaque(source) {
+        target.copy_from_slice(source);
+        return;
+    }
     const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
     let row_transparent = {
         let mut blocks = target.chunks_exact(16);
