@@ -783,7 +783,7 @@ impl MappedCaption {
                 for (index, (typed, token, [from, to])) in
                     timed_tokens(&edit.text, span).enumerate()
                 {
-                    if to <= start || from >= end {
+                    if !token_before(start, to) || !token_before(from, end) {
                         continue;
                     }
                     let word = CaptionWord {
@@ -1039,15 +1039,30 @@ fn project_caption_tracks(
                                 && track.text == edit.text
                             {
                                 let mut text = String::new();
+                                let remaining = segment.projected_span(
+                                    kept.source_words
+                                        .iter()
+                                        .filter_map(|&index| segment.word_position(index)),
+                                );
+                                let mut fits = true;
                                 for (typed, token, [start, end]) in timed_tokens(&edit.text, span) {
-                                    let overlaps = if trim_start { end > at } else { start < at };
+                                    let overlaps = if trim_start {
+                                        token_before(at, end)
+                                    } else {
+                                        token_before(start, at)
+                                    };
+                                    fits &= remaining.is_some_and(|[a, b]| {
+                                        token_before(a, end) && token_before(start, b)
+                                    });
                                     if overlaps {
                                         text.push_str(if text.is_empty() { token } else { typed });
                                     }
                                 }
-                                if text != edit.text {
-                                    kept.source_span = None;
-                                }
+                                kept.source_span = if text == edit.text && fits {
+                                    edit.source_span
+                                } else {
+                                    None
+                                };
                                 kept.text = text;
                             }
                             Some(kept)
@@ -1112,6 +1127,11 @@ fn project_caption_tracks(
     .collect();
     tracks.sort_by(|a, b| a.start.total_cmp(&b.start));
     tracks
+}
+
+// Projection and interpolation can round a shared boundary differently. Real sub-frame overlaps still count.
+fn token_before(a: f64, b: f64) -> bool {
+    b - a > 4. * f64::EPSILON * a.abs().max(b.abs())
 }
 
 fn timed_tokens(text: &str, span: [f64; 2]) -> impl Iterator<Item = (&str, &str, [f64; 2])> {
@@ -1414,6 +1434,63 @@ mod tests {
             track.shift_projected_words(3.2, 1.8);
             track.split_display_words(4.5, f64::INFINITY);
             assert!(track.piece_edits.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_speed_adjusted_cut_cannot_leave_an_empty_replacement_word() {
+        let mut p = project(true, 1., 2.875);
+        let original = &p.captions.as_ref().unwrap().segments[0];
+        let timeline = p.timeline.as_mut().unwrap();
+        timeline.segments[0].timescale = 1.25;
+        timeline.caption_segments =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.]);
+        timeline.caption_segments[0].text = "hello world".into();
+        timeline.save_caption_piece_text(0, original, &[10.]);
+        let mut head = original.clone();
+        head.end = 1.9375;
+        head.words[0].end = head.end;
+        timeline.segments[0].end = head.end.into();
+        let clipped =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.]);
+        assert_eq!(clipped[0].text, "hello");
+        timeline.segments[0].end = 5.;
+        let trimmed =
+            timeline.caption_tracks_after_trim(original, &head, &[10.], Some((0, 1.55)), false);
+        assert_eq!(trimmed[0].text, "hello");
+        assert_eq!(trimmed[0].words.len(), 1);
+    }
+
+    #[test]
+    fn removing_a_source_word_does_not_redistribute_surviving_highlights() {
+        let mut p = project(true, 1., 3.);
+        let original = &mut p.captions.as_mut().unwrap().segments[0];
+        original.words[0].end = 1.2;
+        original.words.push(CaptionWord {
+            text: "world".into(),
+            start: 1.25,
+            end: 3.,
+        });
+        original.text = "hello world".into();
+        let timeline = p.timeline.as_mut().unwrap();
+        timeline.caption_segments =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.]);
+        timeline.caption_segments[0].text = "a b c d".into();
+        timeline.save_caption_piece_text(0, original, &[10.]);
+        let mut tail = original.clone();
+        tail.words.remove(0);
+        tail.start = 1.25;
+        tail.text = "world".into();
+        timeline.caption_segments =
+            timeline.caption_tracks_after_trim(original, &tail, &[10.], Some((0, 1.25)), true);
+        let reloaded = serde_json::from_slice(&serde_json::to_vec(timeline).unwrap()).unwrap();
+        let tracks = derive_caption_track_segments(&[tail], &reloaded, &[10.]);
+        for track in [&timeline.caption_segments[0], &tracks[0]] {
+            assert_eq!(track.text, "a b c d");
+            assert_eq!(
+                track.words.iter().map(|w| w.start).collect::<Vec<_>>(),
+                [1.25, 1.5, 2., 2.5]
+            );
         }
     }
 

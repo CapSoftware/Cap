@@ -213,6 +213,21 @@ fn match_retimes(
     retimed
 }
 
+fn refinement_distance(
+    word: &CaptionWord,
+    candidate: &CaptionWord,
+    repeat: Option<(&CaptionWord, &CaptionWord)>,
+) -> f32 {
+    let start = candidate.start - word.start;
+    let end = candidate.end - word.end;
+    let Some((other, refined)) = repeat else {
+        return start.abs() + end.abs();
+    };
+    // A recovered repeat can be closer to one word while breaking the spacing of the pair.
+    let cost = |x: f32, y: f32| x.abs().max(y.abs()) + (x - y).abs();
+    cost(start, refined.start - other.start) + cost(end, refined.end - other.end)
+}
+
 fn follow_caption_corrections(
     timeline: &mut cap_project::TimelineConfiguration,
     before: &[CaptionSegment],
@@ -252,19 +267,32 @@ fn follow_caption_corrections(
             continue;
         }
         // Recovered speech can repeat a nearby word and push the last word into a new chunk.
-        let mut next = 0;
+        let mut next = 0usize;
         let mut positions = vec![vec![0..0; original.words.len()]; count];
         for (old, word) in original.words.iter().enumerate() {
             let last = words.len() - (original.words.len() - old);
             let key = cap_project::disfluency::normalize_word(&word.text);
+            let matches = |candidate: &CaptionWord| {
+                candidate.text == word.text
+                    || (!key.is_empty()
+                        && cap_project::disfluency::normalize_word(&candidate.text) == key)
+            };
+            let previous = old
+                .checked_sub(1)
+                .zip(next.checked_sub(1))
+                .map(|(a, b)| (&original.words[a], words[b].2))
+                .filter(|(a, b)| matches(a) && matches(b));
+            let following = original.words.get(old + 1).filter(|w| matches(w));
             let rank = |i: usize| {
                 let candidate = words[i].2;
-                let changed = candidate.text != word.text
-                    && (key.is_empty()
-                        || cap_project::disfluency::normalize_word(&candidate.text) != key);
-                let distance =
-                    (candidate.start - word.start).abs() + (candidate.end - word.end).abs();
-                (changed, distance.to_bits())
+                let neighbor = previous.or_else(|| {
+                    let other = following?;
+                    let refined = words.get(i + 1)?.2;
+                    matches(refined).then_some((other, refined))
+                });
+                let moved = (candidate.start, candidate.end) != (word.start, word.end);
+                let distance = refinement_distance(word, candidate, neighbor);
+                (!matches(candidate), moved, distance.to_bits())
             };
             let chosen = (next..=last).min_by_key(|&i| rank(i)).unwrap_or(next);
             let (chunk, index, _) = words[chosen];

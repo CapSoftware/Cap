@@ -2101,6 +2101,18 @@ fn recovered_words_keep_corrections_on_their_original_occurrences_and_chunks() {
         &["First Second echo", "next"],
     );
     check(
+        &[("echo", 2., 2.2), ("echo", 2.3, 2.5), ("next", 7., 8.)],
+        &[
+            ("echo", 2., 2.2),
+            ("echo", 2.2, 2.3),
+            ("echo", 2.3, 2.5),
+            ("next", 7., 8.),
+        ],
+        0,
+        "First Second",
+        &["First echo Second", "next"],
+    );
+    check(
         &[("red", 1., 2.), ("blue", 7., 8.)],
         &[("red", 1., 2.), ("blue", 3., 4.), ("blue", 7., 8.)],
         1,
