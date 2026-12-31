@@ -445,6 +445,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn muted_keys_keep_foreground_detail_and_remove_backdrop_shadows() {
+        let size = XY::new(WIDTH, HEIGHT);
+        let constants = constants(size).await;
+        for (screen, spill, sample, expected, label) in [
+            (
+                [150, 170, 150],
+                0.5,
+                [30, 50, 30],
+                [37, 47, 37],
+                "dark shirt",
+            ),
+            (
+                [128, 132, 128],
+                0.5,
+                [90, 180, 100],
+                [90, 180, 100],
+                "green detail",
+            ),
+            ([200, 220, 200], 0.5, [140, 154, 140], BEHIND, "shadow"),
+            (
+                [140, 160, 140],
+                1.0,
+                [125, 175, 125],
+                [161; 3],
+                "full spill removal",
+            ),
+        ] {
+            let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+            let camera = image(size, |x, _| {
+                if x < WIDTH / 2 {
+                    lit(screen, 1.0)
+                } else {
+                    sample
+                }
+            });
+            let frame = render(
+                &constants,
+                &mut layers,
+                &full_frame(Some(key(screen, spill))),
+                camera,
+                BEHIND,
+                false,
+            )
+            .await;
+            assert_near(pixel(&frame, 80, 90), BEHIND, 1, "keyed backdrop");
+            assert_near(pixel(&frame, 240, 90), expected, 2, label);
+        }
+    }
+
+    #[tokio::test]
     async fn softness_ramp_rises_monotonically_from_tolerance() {
         let constants = constants(XY::new(WIDTH, HEIGHT)).await;
         let screen_to_grey = |x: u32| x as f32 / (WIDTH - 1) as f32;
