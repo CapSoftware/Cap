@@ -7688,32 +7688,7 @@ fn caption_cut_parts(
         return None;
     }
     let split_source = split_source as f32;
-    let mut head = source.clone();
-    let mut tail = source.clone();
-    head.end = split_source;
-    tail.start = split_source;
-    if !head.words.is_empty() {
-        let words = std::mem::take(&mut head.words);
-        tail.words.clear();
-        for word in words {
-            if word.start < split_source {
-                let mut value = word.clone();
-                value.end = value.end.min(split_source);
-                if value.end > value.start {
-                    head.words.push(value);
-                }
-            }
-            if word.end > split_source {
-                let mut value = word;
-                value.start = value.start.max(split_source);
-                if value.end > value.start {
-                    tail.words.push(value);
-                }
-            }
-        }
-        head.text = caption_text_from_words(&head.words);
-        tail.text = caption_text_from_words(&tail.words);
-    }
+    let (head, tail) = source.split_at_source(split_source);
     Some((source_index, head, tail))
 }
 

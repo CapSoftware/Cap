@@ -52,7 +52,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
         .map(|word| CaptionWord {
             text: word.text.clone(),
             start: word.start,
-            end: word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
+            end: capped_word_end(word.start, word.end),
         })
         .collect();
 
@@ -323,10 +323,14 @@ fn effective_to_output_end(holds: &[(f64, f64)], effective: f64) -> f64 {
     output
 }
 
+fn capped_word_end(start: f32, end: f32) -> f32 {
+    end.min(start + MAX_CAPTION_WORD_DURATION)
+}
+
 fn map_word_range(from: f32, to: f32, mapping: &SourceToEditedMapping) -> Option<(f64, f64)> {
     map_time_range_within_mapping(
         f64::from(from),
-        f64::from(to.min(from + MAX_CAPTION_WORD_DURATION)),
+        f64::from(capped_word_end(from, to)),
         mapping,
     )
 }
@@ -354,7 +358,7 @@ fn map_caption(
     let mut map_word = |from: f32, to: f32, text: &str| {
         let (start, end) = map_word_range(from, to, mapping)?;
         let edges = word_edges.get_or_insert([f64::from(from).max(mapping.source_start), 0.]);
-        edges[1] = f64::from(to.min(from + MAX_CAPTION_WORD_DURATION)).min(mapping.source_end);
+        edges[1] = f64::from(capped_word_end(from, to)).min(mapping.source_end);
         let (start, end) = hold_adjusted(start, end);
         Some(CaptionWord {
             text: text.to_owned(),
@@ -429,6 +433,30 @@ fn map_caption(
 }
 
 impl CaptionSegment {
+    pub fn split_at_source(&self, split_source: f32) -> (Self, Self) {
+        let mut head = self.clone();
+        let mut tail = self.clone();
+        head.end = split_source;
+        tail.start = split_source;
+        if !self.words.is_empty() {
+            head.words.retain_mut(|word| {
+                word.end = word.end.min(split_source);
+                word.start < word.end
+            });
+            tail.words.retain_mut(|word| {
+                // Moving the start first would give a word another full duration in the tail.
+                if word.start < split_source {
+                    word.end = capped_word_end(word.start, word.end);
+                    word.start = split_source;
+                }
+                word.start < word.end
+            });
+            head.text = caption_text_from_words(&head.words);
+            tail.text = caption_text_from_words(&tail.words);
+        }
+        (head, tail)
+    }
+
     fn cleared_word_ranges<'a>(
         &'a self,
         times: &'a [[f32; 2]],
@@ -436,7 +464,7 @@ impl CaptionSegment {
         times.iter().map(|&[from, to]| {
             [
                 from.max(self.start),
-                to.min(self.end).min(from + MAX_CAPTION_WORD_DURATION),
+                capped_word_end(from, to).min(self.end),
             ]
         })
     }
@@ -448,7 +476,7 @@ impl CaptionSegment {
         self.words
             .iter()
             .try_fold((f32::INFINITY, f32::NEG_INFINITY), |(start, end), word| {
-                let word_end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
+                let word_end = capped_word_end(word.start, word.end);
                 if word.start.is_nan() || word_end.is_nan() {
                     return None;
                 }
@@ -1163,7 +1191,7 @@ impl SavedCaptionTiming<'_> {
                 && self
                     .split_word_times
                     .iter()
-                    .any(|&[start, end]| start < edge && edge < end)
+                    .any(|&[start, end]| start < edge && edge < capped_word_end(start, end))
         };
         let split_start = bisects_word(source.start);
         let split_end = bisects_word(source.end);
@@ -1304,12 +1332,9 @@ impl crate::CaptionDisplayOffsets {
             map_time_range_within_mapping(a.max(origin + from), b.min(origin + to), mapping)
                 .map(|(a, b)| mapping.output_range(holds, a, b))
         };
-        let mut projected = split_word_times.iter().filter_map(|&[a, b]| {
-            project(
-                f64::from(a),
-                f64::from(b.min(a + MAX_CAPTION_WORD_DURATION)),
-            )
-        });
+        let mut projected = split_word_times
+            .iter()
+            .filter_map(|&[a, b]| project(f64::from(a), f64::from(capped_word_end(a, b))));
         if let Some((first, last)) = projected.next() {
             let mut longest = last as f32 - first as f32;
             let mut hi = last;
@@ -1473,6 +1498,13 @@ fn project_caption_edges(
                 )
             };
             head.applied = Some(edges);
+            // The cached words own the split, but a shorter draft may not reach it.
+            // Limit the draft from the original edit's fixed edge.
+            let keep_end = if times.is_empty() {
+                keep_end
+            } else {
+                head.right == 0.
+            };
             applied.insert(i, (head, keep_end));
             continue;
         }
@@ -2388,20 +2420,74 @@ mod tests {
         let captions = &mut p.captions.as_mut().unwrap().segments;
         let tracks = &mut p.timeline.as_mut().unwrap().caption_segments;
         assert!(tracks[0].anchor_caption_split(&captions[0]));
-        let mut tail = captions[0].clone();
+        let (head, mut tail) = captions[0].split_at_source(cut);
         tail.id = "tail".into();
-        tail.start = cut;
-        tail.words.retain(|w| w.end > cut);
-        tail.words[0].start = cut;
-        captions[0].end = cut;
-        captions[0].words.retain(|w| w.start < cut);
-        captions[0].words.last_mut().unwrap().end = cut;
+        captions[0] = head;
         tracks.push(CaptionTrackSegment {
             id: tail.id.clone(),
             ..tracks[0].clone()
         });
         captions.push(tail);
         synchronize_captions(p, &[10.]);
+    }
+
+    #[test]
+    fn a_silence_split_after_a_capped_word_keeps_its_start() {
+        let mut p = project(true, 1., 7.);
+        let source = &mut p.captions.as_mut().unwrap().segments[0];
+        source.words[0].end = 6.;
+        source.words.push(CaptionWord {
+            text: "world".into(),
+            start: 6.,
+            end: 7.,
+        });
+        p.timeline.as_mut().unwrap().segments[1].start = 7.;
+        assert!(p.trim_clip_bounds(0, 0., 2.));
+        synchronize_captions(&mut p, &[10.]);
+        let track = &mut p.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (0.5, 2.5);
+        assert!(p.save_caption_display_timing(0, &[10.]));
+        assert!(p.trim_clip_bounds(0, 0., 1.5));
+        assert!(p.trim_clip_bounds(0, 0., 7.));
+        synchronize_captions(&mut p, &[10.]);
+        let track = &p.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.words[0].start, track.words[0].end), (0.5, 3.));
+        split_stretched_word(&mut p, 4.5);
+        let tracks = &p.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (0.5, 3.));
+        assert_eq!(tracks[1].text, "world");
+    }
+
+    #[test]
+    fn retyping_a_split_caption_limits_the_draft_from_its_start() {
+        let mut p = project(true, 1., 5.);
+        let source = &mut p.captions.as_mut().unwrap().segments[0];
+        source.words[0].end = 2.;
+        source.words.push(CaptionWord {
+            text: "world".into(),
+            start: 4.,
+            end: 5.,
+        });
+        synchronize_captions(&mut p, &[10.]);
+        p.timeline.as_mut().unwrap().caption_segments[0].end = 7.;
+        assert!(p.save_caption_display_timing(0, &[10.]));
+        split_stretched_word(&mut p, 4.5);
+        clear_and_reload(&mut p, &[10.]);
+        let source = &mut p.captions.as_mut().unwrap().segments[0];
+        source.text = "hi".into();
+        source.words.push(CaptionWord {
+            text: source.text.clone(),
+            start: source.start,
+            end: source.end,
+        });
+        p.timeline
+            .as_mut()
+            .unwrap()
+            .rebase_caption_text_timing(source, &[], true, &[10.]);
+        synchronize_captions(&mut p, &[10.]);
+        let tracks = &p.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (1., 3.5));
+        assert_eq!(tracks[1].start, 6.25);
     }
 
     #[test]
