@@ -9,6 +9,7 @@ import {
 	isRecordingStatusBroadcast,
 	isServiceWorkerRequest,
 } from "../shared/messages";
+import { mergeOptionsDraft } from "../shared/options-draft";
 import { rememberRecordingMode } from "../shared/preferences";
 import {
 	isRecorderHostPage,
@@ -1184,9 +1185,15 @@ const bindStoredAuth = async () => {
 	return bound;
 };
 
-const savePreferences = (settings: ExtensionSettings) =>
+const savePreferences = (
+	settings: ExtensionSettings,
+	optionsBase?: ExtensionSettings,
+) =>
 	queueAuthWrite(async () => {
-		const next = { ...settings, apiBaseUrl: await loadSavedServer() };
+		const next = optionsBase
+			? mergeOptionsDraft(await loadSettings(), optionsBase, settings)
+			: { ...settings };
+		next.apiBaseUrl = await loadSavedServer();
 		await saveSettings(next);
 		return next;
 	});
@@ -2206,12 +2213,15 @@ const handleRequest = async (
 		let signOutWarning: string | undefined;
 		const settings = fromOptions
 			? await queueAuthWrite(async () => {
+					const latest = await loadSettings();
 					const next = {
-						...message.settings,
+						...(message.optionsBase
+							? mergeOptionsDraft(latest, message.optionsBase, message.settings)
+							: message.settings),
 						apiBaseUrl: effectiveApiBaseUrl(message.settings.apiBaseUrl),
 					};
 					const origin = serverOrigin(next.apiBaseUrl);
-					const saved = (await loadSettings()).apiBaseUrl;
+					const saved = latest.apiBaseUrl;
 					let previousOrigin: string | null = null;
 					try {
 						previousOrigin = serverOrigin(saved);
@@ -2247,7 +2257,7 @@ const handleRequest = async (
 					await saveSettings(next);
 					return next;
 				})
-			: await savePreferences(message.settings);
+			: await savePreferences(message.settings, message.optionsBase);
 		if (isWebcamPreviewEnabled(settings)) {
 			await saveWebcamPreviewDismissed(false);
 			await showOverlayInActiveTab(

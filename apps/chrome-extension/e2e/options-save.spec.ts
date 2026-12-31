@@ -16,6 +16,9 @@ test("saving an options draft preserves changes saved in another tab", async () 
 		const url = `chrome-extension://${new URL(worker.url()).host}/options.html`;
 		const first = await extension.context.newPage();
 		await first.goto(url);
+		await expect(
+			first.getByLabel("Show countdown before recording"),
+		).toBeEnabled();
 		await first
 			.getByText("Show countdown before recording", { exact: true })
 			.click();
@@ -25,6 +28,9 @@ test("saving an options draft preserves changes saved in another tab", async () 
 
 		const second = await extension.context.newPage();
 		await second.goto(url);
+		await expect(
+			second.getByLabel("Enable microphone by default"),
+		).toBeEnabled();
 		await second
 			.getByText("Enable microphone by default", { exact: true })
 			.click();

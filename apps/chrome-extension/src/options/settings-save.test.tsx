@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mergeOptionsDraft } from "../shared/options-draft";
 import { defaultSettings, SETTINGS_KEY } from "../shared/storage";
 import type { ExtensionSettings } from "../shared/types";
 
@@ -22,7 +23,11 @@ let stored: Record<string, unknown>;
 let rejectWrite: boolean;
 let holdWrite: boolean;
 let pendingWrites: Array<() => void>;
-let messages: Array<{ type: string; settings?: ExtensionSettings }>;
+let messages: Array<{
+	type: string;
+	settings?: ExtensionSettings;
+	optionsBase?: ExtensionSettings;
+}>;
 
 const storedSettings = () => stored[SETTINGS_KEY] as ExtensionSettings;
 
@@ -51,7 +56,11 @@ beforeEach(() => {
 		},
 		runtime: {
 			sendMessage: (
-				message: { type: string; settings?: ExtensionSettings },
+				message: {
+					type: string;
+					settings?: ExtensionSettings;
+					optionsBase?: ExtensionSettings;
+				},
 				callback: (response: object) => void,
 			) => {
 				messages.push(message);
@@ -59,8 +68,19 @@ beforeEach(() => {
 				if (rejectWrite)
 					return callback({ ok: false, error: "Storage unavailable" });
 				const write = () => {
-					stored[SETTINGS_KEY] = message.settings;
-					callback({ ok: true, settings: message.settings });
+					try {
+						if (!message.settings || !message.optionsBase)
+							throw new Error("missing draft");
+						const settings = mergeOptionsDraft(
+							storedSettings(),
+							message.optionsBase,
+							message.settings,
+						);
+						stored[SETTINGS_KEY] = settings;
+						callback({ ok: true, settings });
+					} catch (err) {
+						callback({ ok: false, error: String(err) });
+					}
 				};
 				if (holdWrite) pendingWrites.push(write);
 				else write();
@@ -125,7 +145,10 @@ describe("options saves", () => {
 		expect(messages).toContainEqual({
 			target: "service-worker",
 			type: "settings-updated",
-			settings: expected,
+			settings: expect.objectContaining({
+				countdown: expect.objectContaining({ enabled: false }),
+			}),
+			optionsBase: defaultSettings,
 		});
 	});
 
@@ -173,6 +196,35 @@ describe("options saves", () => {
 			enabled: true,
 			deviceId: "mic-3",
 		});
+	});
+
+	it("merges a queued write against the latest settings and ignores reverted edits", async () => {
+		await openOptions();
+		await toggleCheckbox("Enable microphone by default");
+		await toggleCheckbox("Enable microphone by default");
+		await toggleCheckbox("Show countdown before recording");
+		holdWrite = true;
+		await clickButton("Save changes");
+		stored[SETTINGS_KEY] = {
+			...storedSettings(),
+			microphone: { enabled: false, deviceId: "changed" },
+			webcam: { ...storedSettings().webcam, size: 321 },
+		};
+		await act(async () => pendingWrites.shift()?.());
+		expect(storedSettings()).toMatchObject({
+			microphone: { enabled: false, deviceId: "changed" },
+			webcam: { size: 321 },
+			countdown: { enabled: false },
+		});
+	});
+
+	it("keeps the preview change unsaved when no camera is selected", async () => {
+		await openOptions();
+		await toggleCheckbox("Show camera preview by default");
+		await clickButton("Save changes");
+		expect(document.body.textContent).toContain("Select a camera");
+		expect(document.body.textContent).not.toContain("Saved");
+		expect(storedSettings().webcam.enabled).toBe(false);
 	});
 
 	it("keeps the draft after a failed save so it can be retried", async () => {

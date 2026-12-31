@@ -419,22 +419,17 @@ function App() {
 		setError(null);
 		setSaved(null);
 		try {
-			const latest = await loadSettings();
-			const next = applyOptionChanges(latest, changes);
-			if (changes.webcam?.enabled !== undefined) {
-				next.webcam.enabled =
-					changes.webcam.enabled && Boolean(latest.webcam.deviceId);
-			}
 			const result = await sendServiceWorkerMessage({
 				target: "service-worker",
 				type:
 					settings.apiBaseUrl === savedSettings.apiBaseUrl
 						? "settings-updated"
 						: "save-options",
-				settings: next,
+				settings,
+				optionsBase: savedSettings,
 			});
 			if (!result.ok) throw new Error(result.error);
-			setSavedSettings(result.settings ?? next);
+			setSavedSettings(result.settings ?? (await loadSettings()));
 			setChanges({});
 			const current = await loadAuth();
 			setAuth(current);
