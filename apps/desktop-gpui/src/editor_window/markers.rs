@@ -159,9 +159,13 @@ pub(super) fn marker_press(
                     }
                     let index =
                         timeline.marker_segment_index(marker.recording_clip, marker.time)?;
-                    continuous(index, segment).then_some((
+                    let target = &timeline.segments[segment];
+                    let delta = (marker.time - source.source_time).abs();
+                    let repeated = (target.start..target.end).contains(&marker.time)
+                        && delta < epsilon * target.timescale;
+                    (repeated || continuous(index, segment)).then_some((
                         (flag.time - at).abs(),
-                        (marker.time - source.source_time).abs(),
+                        delta,
                         flag.index,
                     ))
                 })
@@ -1892,6 +1896,27 @@ mod tests {
                 (true, Some(MarkerPress::Select(0))) | (false, Some(MarkerPress::Add(_)))
             ));
         }
+    }
+
+    #[test]
+    fn a_hold_selects_a_nearby_flag_drawn_on_an_overlapping_trim() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 2.0, "timescale": 1.0},
+                {"start": 1.997, "end": 4.0, "timescale": 1.0},
+                {"start": 0.0, "end": 4.0, "timescale": 1.0}
+            ],
+            "zoomSegments": [],
+            "textSegments": [{"start": 6.004, "end": 9.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 1.999)];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[0].time, 1.999);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 7.0),
+            Some(MarkerPress::Select(0))
+        ));
     }
 
     #[test]
