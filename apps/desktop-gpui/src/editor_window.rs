@@ -2773,6 +2773,7 @@ impl EditorWindow {
         crate::theme::bind_window(window, cx);
         cx.on_release(|this: &mut Self, cx| {
             crate::screenshot_card::evict_images(this.camera_pictures_drawn.take(), cx);
+            crate::recordings_overlay::editor_closed(cx);
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
@@ -15791,6 +15792,7 @@ impl Render for EditorWindow {
         self.prepare_frame_fields(window, cx);
         self.sync_crop_container(window);
         self.sidebar.release_retired_images(window);
+        self.release_stale_clip_thumbnails(window);
         let theme = self.theme;
         // The timeline's own bounds are what `secsPerPixel` divides by, and
         // this window is resizable, so read them off the viewport rather than

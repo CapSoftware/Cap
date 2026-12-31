@@ -1,7 +1,7 @@
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
@@ -48,8 +48,12 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	// after the blur.
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
+	const editStartRef = useRef(cap.name);
 
 	const setEditing = (value: boolean) => {
+		if (value && !editingRef.current) {
+			editStartRef.current = draftRef.current;
+		}
 		editingRef.current = value;
 		setIsEditing(value);
 	};
@@ -59,9 +63,19 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		setTitle(value);
 	};
 
+	useEffect(() => {
+		setSavedTitle(cap.name);
+		if (editingRef.current) return;
+		draftRef.current = cap.name;
+		setTitle(cap.name);
+	}, [cap.name]);
+
 	const handleTitleBlur = async () => {
 		const next = title.trim();
-		if (!next || next === savedTitle) {
+		const untouched =
+			next === editStartRef.current.trim() &&
+			savedTitle !== editStartRef.current;
+		if (!next || next === savedTitle || untouched) {
 			setDraft(savedTitle);
 			setEditing(false);
 			return;
@@ -70,6 +84,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		try {
 			await editTitle(cap.id, next);
 			setSavedTitle(next);
+			editStartRef.current = next;
 			toast.success("Video title updated");
 			if (!editingRef.current || draftRef.current.trim() === next) {
 				setDraft(next);
