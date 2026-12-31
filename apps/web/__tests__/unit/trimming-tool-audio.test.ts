@@ -100,11 +100,18 @@ beforeEach(() => {
 	vi.spyOn(document, "hidden", "get").mockReturnValue(false);
 	vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(2);
 	vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(6);
-	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "get").mockReturnValue(6);
-	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(
-		() => {},
+	let currentTime = 0;
+	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "get").mockImplementation(
+		() => currentTime,
 	);
-	vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(
+		(value) => {
+			currentTime = value;
+		},
+	);
+	vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async () => {
+		currentTime = 6;
+	});
 	vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 	vi.spyOn(toolAudio, "needsAudioTrack").mockResolvedValue(true);
 	vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(
@@ -490,6 +497,85 @@ it("remembers a hidden tab while waiting for the file", async () => {
 		"trimming_tool_trim_completed",
 		expect.objectContaining({ wasHidden: true }),
 	);
+});
+
+it("locks the preview and both cut controls until the trim finishes", async () => {
+	const { video, start, draw } = await prepareCut();
+	const controls = container.querySelectorAll(
+		"input[type=range], button[title]",
+	);
+	expect(controls).toHaveLength(6);
+	expect(video.controls).toBe(true);
+	await start();
+	expect(video.controls).toBe(false);
+	for (const control of controls)
+		expect(control.matches(":disabled")).toBe(true);
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(video.controls).toBe(true);
+});
+
+it("allows choosing another video during a trim", async () => {
+	const { start } = await prepareCut();
+	await start();
+	const choose = button("Choose Different Video");
+	expect(choose?.matches(":disabled")).toBe(false);
+	await act(async () => choose?.click());
+	expect(recorder.state).toBe("inactive");
+	expect(container.querySelector("input[type=file]")).not.toBeNull();
+	expect(button("Download Trimmed Video")).toBeUndefined();
+});
+
+it("returns to the chosen start if the preview moved during the seek", async () => {
+	const { video, start } = await prepareCut();
+	const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	await start();
+	video.currentTime = 12;
+	seeking.mockReturnValue(false);
+	await act(async () => video.dispatchEvent(new Event("seeked")));
+	expect(video.currentTime).toBe(5);
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("seeks to the chosen start and accepts a rounded playback time", async () => {
+	const { video, start } = await prepareCut();
+	video.currentTime = 4.9995;
+	const seek = vi
+		.spyOn(video, "currentTime", "set")
+		.mockImplementation((value) => {
+			vi.spyOn(video, "currentTime", "get").mockReturnValue(value - 0.03);
+		});
+	await start();
+	expect(seek).toHaveBeenCalledExactlyOnceWith(5);
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("stops if a second seek cannot reach the chosen start", async () => {
+	const { video, start } = await prepareCut();
+	const seek = vi
+		.spyOn(video, "currentTime", "set")
+		.mockImplementation(() => {});
+	await start();
+	expect(seek).toHaveBeenCalledTimes(2);
+	expect(video.play).not.toHaveBeenCalled();
+	expect(recordedStreams).toHaveLength(0);
+	expect(container.textContent).toContain(
+		"Could not reach the start of the trim.",
+	);
+});
+
+it("uses the same start deadline for a second seek", async () => {
+	const { video, start } = await prepareCut();
+	vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	await start();
+	await act(async () => vi.advanceTimersByTimeAsync(19000));
+	video.currentTime = 13;
+	await act(async () => video.dispatchEvent(new Event("seeked")));
+	await act(async () => vi.advanceTimersByTimeAsync(1000));
+	expect(video.play).not.toHaveBeenCalled();
+	expect(container.textContent).toContain("Trimming failed:");
+	expect(video.controls).toBe(true);
+	expect(container.querySelector(":disabled")).toBeNull();
 });
 
 it("allows a slow initial seek before recording", async () => {

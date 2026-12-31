@@ -785,7 +785,7 @@ export const TrimmingTool = () => {
 					key={previewKey}
 					ref={videoPreviewRef}
 					src={fileState.videoSrc || undefined}
-					controls
+					controls={!processingState.isProcessing}
 					className="w-full max-h-[500px]"
 					onTimeUpdate={handleTimeUpdate}
 					onLoadedMetadata={handleVideoLoaded}
@@ -879,7 +879,11 @@ export const TrimmingTool = () => {
 								</div>
 							</div>
 
-							<div className="flex items-center space-x-4 mb-4">
+							<fieldset
+								aria-label="Trim times"
+								disabled={processingState.isProcessing}
+								className="flex items-center space-x-4 mb-4 min-w-0 disabled:opacity-50"
+							>
 								<div className="flex-1">
 									<label className="block text-sm font-medium text-gray-700 mb-1">
 										Start Time: {formatClock(trimState.startTime)}
@@ -967,7 +971,7 @@ export const TrimmingTool = () => {
 										</button>
 									</div>
 								</div>
-							</div>
+							</fieldset>
 
 							<div className="text-sm text-gray-600">
 								<span className="font-medium">Selected segment:</span>{" "}

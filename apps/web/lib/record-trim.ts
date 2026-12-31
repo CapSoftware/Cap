@@ -140,12 +140,22 @@ export function recordTrim({
 			clearTimeout(timer);
 			timer = setTimeout(timedOut, recorder ? 4000 : 20000);
 			try {
-				if (
+				if (audio && audio.state !== "running") {
+					await startToolAudio(audio, signal);
+					if (turn !== generation) return;
+				}
+				let seeks = 0;
+				while (
 					!recorder &&
-					(video.currentTime !== startTime ||
+					(Math.abs(video.currentTime - startTime) > (seeks === 0 ? 0 : 0.1) ||
 						video.seeking ||
 						video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
 				) {
+					const seekError = new Error(
+						"Could not reach the start of the trim. Try again.",
+					);
+					if (seeks === 2) throw seekError;
+					seeks++;
 					await waitForVideoEvent(
 						video,
 						"seeked",
@@ -154,14 +164,8 @@ export function recordTrim({
 						},
 						signal,
 					).catch(() => {
-						throw new Error(
-							"Could not reach the start of the trim. Try again.",
-						);
+						throw seekError;
 					});
-					if (turn !== generation) return;
-				}
-				if (audio && audio.state !== "running") {
-					await startToolAudio(audio, signal);
 					if (turn !== generation) return;
 				}
 				draw();
