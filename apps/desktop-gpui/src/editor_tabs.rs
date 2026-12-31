@@ -2231,7 +2231,7 @@ impl EditorWindow {
                         ),
                 ),
             )
-            .child(self.render_green_screen(cx))
+            .when(recorded, |panel| panel.child(self.render_green_screen(cx)))
             // `<div class="w-full border-t border-dashed border-gray-5" />`
             .child(dashed_divider(Hsla::from(theme.editor.line)))
             .child(self.slider_field(

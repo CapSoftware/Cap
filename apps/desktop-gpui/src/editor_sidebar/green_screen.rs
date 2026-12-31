@@ -14,6 +14,13 @@ const KEY_PRESETS: [(Color, Label); 2] = [
     ),
 ];
 
+impl SidebarState {
+    pub(crate) fn cancel_key_pick(&mut self) {
+        self.key_pick_generation = self.key_pick_generation.wrapping_add(1);
+        self.key_color_not_found = false;
+    }
+}
+
 impl EditorWindow {
     pub(crate) fn prepare_green_screen_fields(
         &mut self,
@@ -50,7 +57,7 @@ impl EditorWindow {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let project = this.style_control_project();
                             let next = !project.camera.chroma_key.is_some_and(|key| key.enabled);
-                            this.sidebar.key_color_not_found = false;
+                            this.sidebar.cancel_key_pick();
                             this.edit_project_without_timeline(
                                 "camera-green-screen",
                                 window,
@@ -169,7 +176,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sidebar.key_color_not_found = false;
+        self.sidebar.cancel_key_pick();
         self.edit_project_without_timeline(
             "camera-green-screen-color",
             window,
@@ -192,7 +199,13 @@ impl EditorWindow {
             return;
         };
         let fps = f64::from(crate::editor_window::EDITOR_PREVIEW_FPS);
-        let time_secs = (self.preview_or_playhead() * fps).floor().max(0.) / fps;
+        let Some(last) = crate::editor_window::last_preview_frame(self.total_duration()) else {
+            return;
+        };
+        let frame = (self.preview_or_playhead() * fps).floor() as u32;
+        let time_secs = f64::from(frame.min(last)) / fps;
+        self.sidebar.cancel_key_pick();
+        let generation = self.sidebar.key_pick_generation;
         let project = self.project.clone();
         let target = self.sidebar.style_target;
 
@@ -211,7 +224,9 @@ impl EditorWindow {
                 None => None,
             };
             this.update_in(cx, |this: &mut Self, window, cx| {
-                this.finish_key_color_pick(target, color, window, cx);
+                if this.sidebar.key_pick_generation == generation {
+                    this.finish_key_color_pick(target, color, window, cx);
+                }
             })
             .ok();
         })

@@ -4880,7 +4880,7 @@ impl ProjectUniforms {
             return None;
         }
         blur_mode_from_config(&self.project.camera.background_blur).filter(|_| {
-            !self.project.camera.is_cutout()
+            !self.project.camera.background_blur.removes_background()
                 || (self.camera.is_some() && self.scene.regular_camera_transition_opacity() > 0.01)
         })
     }
@@ -6325,7 +6325,7 @@ impl ProjectUniforms {
             uniforms.border_enabled = 0.0;
             uniforms
         };
-        let camera = if project.camera.is_cutout() {
+        let camera = if camera_picture.is_none() && project.camera.is_cutout() {
             camera.map(cutout_uniforms)
         } else {
             camera
@@ -10758,7 +10758,9 @@ impl RendererLayers {
             camera_frame_data,
         );
 
-        if let Some(key) = uniforms.project.camera.active_chroma_key() {
+        if !uniforms.camera_is_picture
+            && let Some(key) = uniforms.project.camera.active_chroma_key()
+        {
             let mut encoder =
                 constants
                     .device
@@ -10775,7 +10777,7 @@ impl RendererLayers {
                 &constants.device,
                 &constants.queue,
                 mode,
-                uniforms.project.camera.is_cutout(),
+                uniforms.project.camera.background_blur.removes_background(),
             );
         }
 
@@ -10867,7 +10869,7 @@ impl RendererLayers {
                 &constants.queue,
                 encoder,
                 mode,
-                uniforms.project.camera.is_cutout(),
+                uniforms.project.camera.background_blur.removes_background(),
             );
         }
         timings.camera_blur_prepare_duration = start.elapsed();
@@ -11004,7 +11006,9 @@ impl RendererLayers {
         );
         timings.camera_only_prepare_duration = start.elapsed();
 
-        if let Some(key) = uniforms.project.camera.active_chroma_key() {
+        if !uniforms.camera_is_picture
+            && let Some(key) = uniforms.project.camera.active_chroma_key()
+        {
             self.camera
                 .apply_chroma_key(&constants.device, &constants.queue, encoder, &key);
         }

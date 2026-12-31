@@ -329,6 +329,7 @@ mod tests {
     ) -> Vec<u8> {
         let size = constants.options.screen_size;
         let frames = DecodedSegmentFrames {
+            display_placeholder: false,
             screen_size: size,
             screen_frame: Some(DecodedFrame::new(
                 [behind[0], behind[1], behind[2], 255].repeat((size.x * size.y) as usize),
@@ -745,6 +746,7 @@ mod tests {
         let size = XY::new(1920, 1080);
         let constants = constants(size).await;
         let frames = DecodedSegmentFrames {
+            display_placeholder: false,
             screen_size: size,
             screen_frame: Some(image(size, |_, _| BEHIND)),
             camera_frame: Some(image(size, |x, _| {

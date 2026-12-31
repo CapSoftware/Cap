@@ -865,6 +865,7 @@ pub struct SidebarState {
     pub cursor_ripple_open: CollapsibleState,
     pub green_screen_open: CollapsibleState,
     pub(crate) key_color_not_found: bool,
+    key_pick_generation: u64,
     /// The style picker's rasterised cursor art, keyed by shape and the device
     /// pixel box it was drawn for. A `BTreeMap` because `CursorShape` is `Ord`
     /// but not `Hash`.
@@ -970,6 +971,7 @@ impl SidebarState {
             cursor_ripple_open: CollapsibleState::new(config.cursor.ripple.enabled),
             green_screen_open: CollapsibleState::new(config.camera.active_chroma_key().is_some()),
             key_color_not_found: false,
+            key_pick_generation: 0,
             cursor_previews: std::cell::RefCell::new(BTreeMap::new()),
             cursor_scale: 2.,
             panel_sections: std::cell::RefCell::new(HashMap::new()),
@@ -1256,7 +1258,9 @@ impl EditorWindow {
         }
         // An edit lands on the real project, never on a look being previewed.
         self.end_look_preview(cx);
-        self.end_color_history();
+        if reason != "camera-green-screen-color" || self.sidebar.color_target != Some(ColorTarget::ChromaKey) {
+            self.end_color_history();
+        }
         if !self.apply_control_change(change) {
             return;
         }
@@ -5369,6 +5373,7 @@ impl EditorWindow {
         self.end_field_edit(cx);
         self.close_color_picker(cx);
         self.sidebar.menu = None;
+        self.sidebar.cancel_key_pick();
         self.sidebar.style_target = Some((index, group));
         self.sidebar.tab = match group {
             StyleGroup::Background => SidebarTab::Background,
@@ -5439,6 +5444,7 @@ impl EditorWindow {
                                 this.end_field_edit(cx);
                                 this.close_color_picker(cx);
                                 this.sidebar.menu = None;
+                                this.sidebar.cancel_key_pick();
                                 this.sidebar.style_target = None;
                                 this.ensure_preview(window, cx);
                                 cx.notify();
