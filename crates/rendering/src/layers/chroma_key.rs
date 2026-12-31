@@ -667,6 +667,20 @@ mod tests {
         }
 
         layers.reset_frame_state();
+        let frame = render(
+            &constants,
+            &mut layers,
+            &full_frame(Some(key([200, 208, 200], 0.5))),
+            image(size, |x, _| [140, 144, 136 + (x * 5 / WIDTH) as u8]),
+            BEHIND,
+            false,
+        )
+        .await;
+        for x in [32, 96, 160, 224, 288] {
+            assert_near(pixel(&frame, x, 90), BEHIND, 2, "noisy muted shadow");
+        }
+
+        layers.reset_frame_state();
         let fabric = [132, 146, 132];
         let frame = render(
             &constants,
@@ -700,6 +714,13 @@ mod tests {
                 [150, 174, 150],
             ),
             ([150, 160, 150], [150, 174, 150], 1.0, BEHIND),
+            (
+                [128, 132, 128],
+                [105, 146, 105],
+                ChromaKey::DEFAULT_TOLERANCE,
+                [105, 146, 105],
+            ),
+            ([128, 132, 128], [105, 146, 105], 1.0, BEHIND),
             ([216, 221, 216], lit([216, 221, 216], 0.8), 1.0, BEHIND),
             ([128, 132, 128], lit([128, 132, 128], 0.7), 1.0, BEHIND),
             ([150, 160, 150], [97, 114, 113], 1.0, BEHIND),

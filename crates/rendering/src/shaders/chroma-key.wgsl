@@ -61,11 +61,12 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let tint_gain = smoothstep(0.0, 0.025, -along) * (1.0 - confidence);
     let hue_weight = clamp(key_strength / 0.006, 1.0 / 3.0, 1.0);
     let chroma_change = length(delta) * hue_weight / max(key_strength, 0.04);
-    // A stronger tint at similar or lower luma can be a shaded patch of
-    // screen. Preserve the contrast of brighter fabric of the same hue.
+    // Protect brighter fabric at ordinary tolerances. At high tolerance,
+    // a small luma increase shouldn't prevent removing a stronger screen tint.
     let rgb_delta = uniforms.key_color.rgb - color.rgb;
     let dimming = dot(rgb_delta, LUMA);
-    let brighter = smoothstep(-0.02, 0.02, -dimming);
+    let luma_allowance = 0.02 * smoothstep(0.6, 1.0, tolerance);
+    let brighter = smoothstep(-0.02, 0.02, -dimming - luma_allowance);
     let chroma_distance = chroma_change - 0.6 * tint_gain * max(chroma_change - 0.6 * brighter, 0.0);
     let hue_distance = min(hue_change, 0.6 + hue_change / 3.0);
     let tint_distance = max(max(tint_loss, hue_distance), chroma_distance);
@@ -76,12 +77,14 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let relative_distance = rgb_distance / max(length(uniforms.key_color.rgb), 0.25);
     let neutral_distance = min(rgb_distance / 0.25, 0.6 + relative_distance);
     let shadow = smoothstep(0.0, 0.02, dimming) * confidence;
-    // A shadow can gain tint from sensor noise. Giving hue shifts or
-    // tint loss the same latitude would key out fabric of a different colour.
+    // A deeper shadow leaves less screen tint above the camera noise floor.
+    // Relax the hue and tint checks together to avoid flicker between frames.
     let shadow_loss = dot(delta - key * relative_distance, key_direction);
-    let shadow_tint = max(shadow_loss / 0.005, -shadow_loss / 0.015);
-    let shadow_error = max(shadow_tint, hue_error / 0.01);
-    let matched_shadow = max(relative_distance, shadow_error);
+    let shadow_depth = dimming / max(dot(uniforms.key_color.rgb, LUMA), 0.15);
+    let noise_allowance = 1.0 + smoothstep(0.24, 0.34, shadow_depth);
+    let shadow_error = max(shadow_loss / 0.005, hue_error / 0.01) / noise_allowance;
+    let shadow_tint = max(shadow_error, -shadow_loss / 0.015);
+    let matched_shadow = max(relative_distance, shadow_tint);
     let shadow_distance = min(neutral_distance, 3.25 * relative_distance);
     let chromatic = smoothstep(0.015, 0.035, key_strength);
     let saturated = smoothstep(0.05, 0.1, key_strength);
