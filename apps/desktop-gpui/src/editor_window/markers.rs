@@ -114,38 +114,59 @@ pub(super) enum MarkerPress {
     Add(TimelineMarker),
 }
 
-/// A held frame may also occur in an earlier clip, and a closing title
-/// freezes just before the exclusive clip end. Either position can have a
-/// marker, so an exact hit must beat a nearby one at the other position.
 pub(super) fn marker_press(
     timeline: &TimelineConfiguration,
+    markers: &[TimelineMarker],
     placed: &[PlacedMarker],
     time: f64,
 ) -> Option<MarkerPress> {
     let epsilon = 0.5 / EDITOR_PREVIEW_FPS as f64;
-    let hold = timeline
-        .hold_windows()
-        .into_iter()
-        .find(|&(start, end)| time >= start && time < end);
-    if hold.is_none()
-        && let Some(marker) = placed
+    if !timeline.text_segments.is_empty()
+        && let Some(cap_project::TimelineFrameMapping::Hold { source, output_end }) =
+            timeline.get_frame_mapping(time)
+    {
+        // The outgoing clip's end and the held frame can share an output
+        // position, and repeated footage can draw the held marker elsewhere.
+        let clip = source.segment;
+        let first = if timeline
+            .output_time_for_source(clip.recording_clip, source.source_time)
+            .is_some_and(|at| at < output_end)
+        {
+            clip.start
+        } else {
+            source.source_time
+        };
+        let closest = markers
             .iter()
-            .find(|marker| (marker.time - time).abs() < epsilon)
+            .enumerate()
+            .filter(|(_, marker)| {
+                marker.recording_clip == clip.recording_clip
+                    && (first..=clip.end).contains(&marker.time)
+            })
+            .map(|(index, marker)| ((marker.time - source.source_time).abs(), index))
+            .filter(|(distance, _)| *distance < epsilon * clip.timescale)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        return Some(match closest {
+            Some((_, index)) => MarkerPress::Select(index),
+            None => MarkerPress::Add(TimelineMarker::new(clip.recording_clip, source.source_time)),
+        });
+    }
+    if let Some(marker) = placed
+        .iter()
+        .find(|marker| (marker.time - time).abs() < epsilon)
     {
         return Some(MarkerPress::Select(marker.index));
     }
     let (recording_clip, source) = timeline.source_for_output_time(time)?;
-    let canonical = timeline.output_time_for_source(recording_clip, source);
-    let closest = canonical
-        .into_iter()
-        .chain(hold.map(|(_, end)| end))
-        .flat_map(|at| {
+    let closest = timeline
+        .output_time_for_source(recording_clip, source)
+        .and_then(|at| {
             placed
                 .iter()
-                .map(move |marker| ((marker.time - at).abs(), marker.index))
-        })
-        .filter(|(distance, _)| *distance < epsilon)
-        .min_by(|a, b| a.0.total_cmp(&b.0));
+                .map(|marker| ((marker.time - at).abs(), marker.index))
+                .filter(|(distance, _)| *distance < epsilon)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        });
     if let Some((_, index)) = closest {
         return Some(MarkerPress::Select(index));
     }
@@ -353,12 +374,9 @@ impl EditorWindow {
             return;
         }
         let time = time.clamp(0.0, self.total_duration());
-        let Some(press) = self
-            .project
-            .timeline
-            .as_ref()
-            .and_then(|timeline| marker_press(timeline, &self.markers.placed, time))
-        else {
+        let Some(press) = self.project.timeline.as_ref().and_then(|timeline| {
+            marker_press(timeline, &self.project.markers, &self.markers.placed, time)
+        }) else {
             return;
         };
         match press {
@@ -1606,9 +1624,10 @@ mod tests {
         }))
         .unwrap();
         for (source, press) in [(0.1, 4.2), (10., 10.005)] {
-            let placed = timeline.place_markers(&[TimelineMarker::new(0, source)]);
+            let markers = [TimelineMarker::new(0, source)];
+            let placed = timeline.place_markers(&markers);
             assert!(matches!(
-                marker_press(&timeline, &placed, press),
+                marker_press(&timeline, &markers, &placed, press),
                 Some(MarkerPress::Select(0))
             ));
             timeline.text_segments.clear();
@@ -1626,13 +1645,14 @@ mod tests {
         }))
         .unwrap();
         for expected_time in [2.0, 3.0] {
-            let Some(MarkerPress::Add(marker)) = marker_press(&timeline, &[], 3.0) else {
+            let Some(MarkerPress::Add(marker)) = marker_press(&timeline, &[], &[], 3.0) else {
                 panic!("the first press adds a marker");
             };
             assert_eq!((marker.recording_clip, marker.time), (0, expected_time));
-            let placed = timeline.place_markers(&[marker]);
+            let markers = [marker];
+            let placed = timeline.place_markers(&markers);
             assert!(matches!(
-                marker_press(&timeline, &placed, 3.0),
+                marker_press(&timeline, &markers, &placed, 3.0),
                 Some(MarkerPress::Select(0))
             ));
             timeline.text_segments.clear();
@@ -1647,12 +1667,12 @@ mod tests {
             "textSegments": [{ "start": 10.0, "end": 13.0, "layout": "fullscreen" }],
         }))
         .unwrap();
-        let placed =
-            timeline.place_markers(&[TimelineMarker::new(0, 9.995), TimelineMarker::new(0, 10.0)]);
+        let markers = [TimelineMarker::new(0, 9.995), TimelineMarker::new(0, 10.0)];
+        let placed = timeline.place_markers(&markers);
         assert_eq!(placed[1].time, 13.0);
         for press in [10.0, 11.0, 13.0] {
             assert!(matches!(
-                marker_press(&timeline, &placed, press),
+                marker_press(&timeline, &markers, &placed, press),
                 Some(MarkerPress::Select(1))
             ));
         }
@@ -1669,14 +1689,86 @@ mod tests {
             "textSegments": [{ "start": 3.99609375, "end": 7.0, "layout": "fullscreen" }],
         }))
         .unwrap();
-        let placed = timeline.place_markers(&[
+        let markers = [
             TimelineMarker::new(0, 2.0),
             TimelineMarker::new(0, 1.99609375),
-        ]);
+        ];
+        let placed = timeline.place_markers(&markers);
         assert!(matches!(
-            marker_press(&timeline, &placed, 5.0),
+            marker_press(&timeline, &markers, &placed, 5.0),
             Some(MarkerPress::Select(1))
         ));
+    }
+
+    #[test]
+    fn a_marker_before_a_title_does_not_claim_the_held_frame() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 2.0, "end": 5.0, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 1.995)];
+        let placed = timeline.place_markers(&markers);
+        let Some(MarkerPress::Add(marker)) = marker_press(&timeline, &markers, &placed, 2.0) else {
+            panic!("the earlier marker is on the other side of the title");
+        };
+        assert_eq!(marker.time, 2.0);
+    }
+
+    #[test]
+    fn a_hold_at_a_cut_ignores_the_previous_clips_end_marker() {
+        for (recording, start) in [(1, 0.0), (0, 8.0)] {
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 1.0 },
+                    { "recordingSegment": recording, "timescale": 1.0, "start": start, "end": start + 2.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 2.0 },
+                ],
+                "zoomSegments": [],
+                "textSegments": [{ "start": 3.0, "end": 7.0, "layout": "fullscreen" }],
+            }))
+            .unwrap();
+            let markers = [
+                TimelineMarker::new(recording, start + 2.0),
+                TimelineMarker::new(0, 0.005),
+            ];
+            let placed = timeline.place_markers(&markers);
+            assert_eq!(placed[1].time, 7.0);
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, 5.0),
+                Some(MarkerPress::Select(1))
+            ));
+            let previous = &markers[..1];
+            let Some(MarkerPress::Add(marker)) =
+                marker_press(&timeline, previous, &timeline.place_markers(previous), 5.0)
+            else {
+                panic!("the previous clip's end is not the held frame");
+            };
+            assert_eq!((marker.recording_clip, marker.time), (0, 0.0));
+        }
+    }
+
+    #[test]
+    fn a_hold_uses_the_playing_clips_speed_for_half_frame_hits() {
+        for (speed, offset, hit) in [(2.0, 0.012, true), (0.5, 0.005, false)] {
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 1.0 },
+                    { "recordingSegment": 0, "timescale": speed, "start": 0.0, "end": 2.0 },
+                ],
+                "zoomSegments": [],
+                "textSegments": [{ "start": 1.0, "end": 3.0, "layout": "fullscreen" }],
+            }))
+            .unwrap();
+            let markers = [TimelineMarker::new(0, offset)];
+            let placed = timeline.place_markers(&markers);
+            let press = marker_press(&timeline, &markers, &placed, 2.0);
+            assert!(matches!(
+                (hit, press),
+                (true, Some(MarkerPress::Select(0))) | (false, Some(MarkerPress::Add(_)))
+            ));
+        }
     }
 
     #[test]
@@ -1687,9 +1779,10 @@ mod tests {
             "textSegments": [{ "start": 0.3, "end": 4.205, "layout": "fullscreen" }],
         }))
         .unwrap();
-        let placed = timeline.place_markers(&[TimelineMarker::new(0, 2.301)]);
+        let markers = [TimelineMarker::new(0, 2.301)];
+        let placed = timeline.place_markers(&markers);
         assert!(matches!(
-            marker_press(&timeline, &placed, 4.2),
+            marker_press(&timeline, &markers, &placed, 4.2),
             Some(MarkerPress::Select(0))
         ));
     }
