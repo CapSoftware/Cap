@@ -147,21 +147,28 @@ pub fn caption_word_chunks(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
 }
 
 /// [`caption_word_chunks`] for an English transcript whose hesitation
-/// fillers are hidden from display: fillers do not count towards the sizes
-/// and open the segment after them, so the captions break exactly where a
-/// transcript without them would.
+/// fillers are hidden from display. Fillers do not count toward the target
+/// size. A filler carrying a closing quote stays with the preceding cue.
 pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
-    let spoken: Vec<usize> = words
-        .iter()
-        .enumerate()
-        .filter(|(_, word)| !is_hesitation_filler(&word.text))
-        .map(|(index, _)| index)
-        .collect();
+    let mut spoken: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut quotes = QuotePairs::default();
+    for (index, word) in words.iter().enumerate() {
+        let spoken_word = is_spoken_token(&word.text);
+        let mut closes = false;
+        quotes.scan(&word.text, |_, opening| closes |= !opening);
+        if spoken_word {
+            spoken.push(index..index + 1);
+        } else if closes && let Some(previous) = spoken.last_mut() {
+            // Display filters each cue independently. Keep a closing quote
+            // with the word that will inherit it when the filler disappears.
+            previous.end = index + 1;
+        }
+    }
     if spoken.is_empty() {
         return caption_word_chunks(words);
     }
     let spans = chunk_spans(spoken.len(), |index| {
-        caption_boundary_word_is_weak(&words[spoken[index]])
+        caption_boundary_word_is_weak(&words[spoken[index].start])
     });
     let last = spans.len() - 1;
     let mut start = 0;
@@ -172,7 +179,7 @@ pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[Capt
             let end = if chunk == last {
                 words.len()
             } else {
-                spoken[range.end - 1] + 1
+                spoken[range.end - 1].end
             };
             let slice = &words[start..end];
             start = end;
@@ -221,37 +228,70 @@ fn closing_quote(open: char) -> Option<char> {
     }
 }
 
+fn is_quote(c: char) -> bool {
+    closing_quote(c).is_some() || matches!(c, '”' | '’')
+}
+
+fn is_spoken_token(text: &str) -> bool {
+    !is_hesitation_filler(text) && !text.trim().chars().all(is_quote)
+}
+
+#[derive(Default)]
+struct QuotePairs {
+    ends: Vec<char>,
+}
+
+impl QuotePairs {
+    fn scan(&mut self, text: &str, mut visit: impl FnMut(char, bool)) {
+        // A standalone straight quote can open or close. For attached
+        // quotes, the side of the word disambiguates even across cues.
+        let mut suffix = false;
+        for c in text.chars() {
+            if c.is_alphanumeric() {
+                suffix = true;
+            } else if is_quote(c) {
+                if self.ends.last() == Some(&c) {
+                    self.ends.pop();
+                    visit(c, false);
+                } else if !suffix && let Some(end) = closing_quote(c) {
+                    self.ends.push(end);
+                    visit(c, true);
+                } else {
+                    visit(c, false);
+                }
+            }
+        }
+    }
+}
+
 fn without_fillers<'a>(tokens: impl Iterator<Item = &'a str>) -> Vec<(usize, String)> {
     let mut visible: Vec<(usize, String)> = Vec::new();
-    let mut pending = None;
-    for (index, token) in tokens.enumerate() {
-        if !is_hesitation_filler(token) {
+    let mut pending = String::new();
+    let mut quotes = QuotePairs::default();
+    let mut tokens = tokens.enumerate().peekable();
+    while let Some((index, token)) = tokens.next() {
+        if is_spoken_token(token) {
+            quotes.scan(token, |_, _| {});
             let mut text = token.to_owned();
-            if let Some(open) = pending.take() {
-                text.insert(text.len() - text.trim_start().len(), open);
+            if !pending.is_empty() {
+                text.insert_str(text.len() - text.trim_start().len(), &pending);
+                pending.clear();
             }
             visible.push((index, text));
             continue;
         }
 
-        // A quote can span caption segments. Keep its edge unless only fillers
-        // were inside it, in which case both delimiters disappear together.
-        if let Some(open) = token.trim_start().chars().next()
-            && closing_quote(open).is_some()
-        {
-            pending = Some(open);
-        }
-        if let Some((_, suffix)) = token.rsplit_once(char::is_alphanumeric)
-            && let Some(close) = suffix
-                .chars()
-                .find(|c| matches!(c, '"' | '”' | '“' | '»' | '«' | '’'))
-        {
-            if pending.and_then(closing_quote) == Some(close) {
-                pending = None;
+        // A final standalone delimiter can close speech from an earlier cue.
+        let trailing = tokens.peek().is_none() && matches!(token.trim(), "\"" | "“" | "«" | "»");
+        quotes.scan(token, |c, opening| {
+            if opening && !trailing {
+                pending.push(c);
+            } else if pending.chars().next_back().and_then(closing_quote) == Some(c) {
+                pending.pop();
             } else if let Some((_, previous)) = visible.last_mut() {
-                previous.insert(previous.trim_end().len(), close);
+                previous.insert(previous.trim_end().len(), c);
             }
-        }
+        });
     }
     visible
 }
@@ -272,7 +312,7 @@ pub fn caption_display_segment(
     {
         return Some(Cow::Borrowed(segment));
     }
-    let words: Vec<CaptionWord> =
+    let mut words: Vec<CaptionWord> =
         without_fillers(segment.words.iter().map(|word| word.text.as_str()))
             .into_iter()
             .map(|(index, text)| CaptionWord {
@@ -287,7 +327,19 @@ pub fn caption_display_segment(
     let text = if text_follows_words {
         caption_text_from_words(&words)
     } else {
-        without_fillers(segment.text.split_whitespace())
+        let edited = without_fillers(segment.text.split_whitespace());
+        // Both highlight styles locate the timed tokens in the displayed text.
+        // A punctuation edit should not restore quotes from the transcript.
+        if edited.len() == words.len() {
+            for (word, (_, text)) in words.iter_mut().zip(&edited) {
+                if word.text != *text
+                    && word.text.trim_matches(is_quote) == text.trim_matches(is_quote)
+                {
+                    word.text.clone_from(text);
+                }
+            }
+        }
+        edited
             .into_iter()
             .map(|(_, text)| text)
             .collect::<Vec<_>>()
@@ -302,14 +354,14 @@ pub fn caption_display_segment(
         if segment
             .words
             .first()
-            .is_some_and(|word| is_hesitation_filler(&word.text))
+            .is_some_and(|word| !is_spoken_token(&word.text))
         {
             start = start.max(f64::from(first.start));
         }
         if segment
             .words
             .last()
-            .is_some_and(|word| is_hesitation_filler(&word.text))
+            .is_some_and(|word| !is_spoken_token(&word.text))
         {
             end = end.min(f64::from(last.end)).max(start);
         }
@@ -363,8 +415,7 @@ impl GreetingQuotes {
             if c.is_ascii_alphabetic() {
                 match self {
                     Self::Start => *self = Self::Plain,
-                    Self::NeedsPause(_) => return false,
-                    Self::Closed if !hesitation => return false,
+                    Self::NeedsPause(_) | Self::Closed if !hesitation => return false,
                     _ => {}
                 }
                 continue;
@@ -750,6 +801,12 @@ mod tests {
             (&["Say", "«uh,", "hello!", "um»", "now"], "Say «hello!» now"),
             (&["\"Um,", "uh,", "hello!\""], "\"hello!\""),
             (&["Say", "“um”", "again"], "Say again"),
+            (&["Say", "um", "“”"], "Say"),
+            (&["Say", "(“um”)", "again"], "Say again"),
+            (&["Say", "“‘um’”", "again"], "Say again"),
+            (&["Say", "“", "um", "”", "again"], "Say again"),
+            (&["Say", "“um", "”", "again"], "Say again"),
+            (&["Say", "“", "um”", "again"], "Say again"),
             (&["Say", "“um", "uh”", "again"], "Say again"),
         ] {
             let text = tokens.join(" ");
@@ -763,6 +820,99 @@ mod tests {
             assert_eq!(caption_text_from_words(&shown.words), expected);
             assert_eq!(segment.text, text);
         }
+    }
+
+    #[test]
+    fn closing_fillers_stay_with_the_quoted_caption_at_a_chunk_boundary() {
+        for closing in [&["uh”"][..], &["uh", "”"]] {
+            let mut tokens = vec!["“Um,", "we", "should", "record", "a", "quick", "demo"];
+            tokens.extend_from_slice(closing);
+            tokens.extend(["Then", "continue", "with", "the", "next", "slide."]);
+            let source = normalize_caption_words(words(&tokens));
+            let chunks = caption_word_chunks_skipping_fillers(&source);
+            assert_eq!(
+                chunks
+                    .iter()
+                    .flat_map(|chunk| chunk.iter().map(|word| word.text.as_str()))
+                    .collect::<Vec<_>>(),
+                tokens
+            );
+            let shown: Vec<_> = chunks
+                .iter()
+                .map(|chunk| {
+                    let mut segment = track(&caption_text_from_words(*chunk), &[]);
+                    segment.words = chunk.to_vec();
+                    segment.end = f64::from(chunk.last().unwrap().end);
+                    let display = caption_display_segment(&segment, true).unwrap();
+                    assert_eq!(display.text, caption_text_from_words(&display.words));
+                    display.text.clone()
+                })
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    "“we should record a quick demo”",
+                    "Then continue with the next slide."
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_standalone_quote_can_close_speech_from_a_previous_cue() {
+        let segment = track(
+            "the demo uh \"",
+            &[
+                ("the", 0., 0.25),
+                ("demo", 0.25, 1.),
+                ("uh", 1., 1.25),
+                ("\"", 1.25, 1.5),
+            ],
+        );
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!(shown.text, "the demo\"");
+        assert_eq!(shown.words[1].text, "demo\"");
+        assert_eq!(shown.end, 1.);
+    }
+
+    #[test]
+    fn standalone_quotes_around_only_fillers_disappear() {
+        for tokens in [
+            &["“", "um", "”"][..],
+            &["“um", "”"],
+            &["“", "um”"],
+            &["\"", "uh", "um", "\""],
+        ] {
+            let mut segment = track(&tokens.join(" "), &[]);
+            assert!(
+                caption_display_segment(&segment, true).is_none(),
+                "{tokens:?}"
+            );
+            segment.words = normalize_caption_words(words(tokens));
+            assert!(
+                caption_display_segment(&segment, true).is_none(),
+                "{tokens:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn edited_quotes_do_not_break_word_highlights() {
+        let segment = track(
+            "Um, hello uh",
+            &[("“Um,", 1., 1.25), ("hello", 1.5, 2.), ("uh”", 2., 2.25)],
+        );
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!(shown.text, "hello");
+        assert_eq!(shown.words.len(), 1);
+        assert_eq!(shown.words[0].text, "hello");
+        assert_eq!((shown.start, shown.end), (1.5, 2.));
+    }
+
+    #[test]
+    fn a_second_hesitation_can_supply_the_pause_in_a_quoted_greeting() {
+        assert!(reads_as_english(&words(&["“Um", "uh,", "hello!”"])));
+        assert!(!reads_as_english(&words(&["“Um", "Hello", "World.”"])));
     }
 
     #[test]
