@@ -730,6 +730,8 @@ it.each([
 		expect(failures[0]?.[1]).toMatchObject({
 			stage: "record",
 			recorderErrorName: "EncodingError",
+			firstRecorderType: avc,
+			recorderType: "video/webm;codecs=vp9,opus",
 			retried: true,
 			retryErrorName: name,
 			wasHidden,

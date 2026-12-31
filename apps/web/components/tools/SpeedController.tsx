@@ -360,12 +360,12 @@ export const SpeedController = () => {
 				fileSize: file.size,
 				error: err instanceof Error ? err.message : "Unknown error",
 				retried: !!retry,
-				...retry,
-				retryErrorName,
 				wasHidden: tab.wasHidden,
 				...(err instanceof VideoLoadError || err instanceof RecordingFailure
 					? err.details
 					: {}),
+				...retry,
+				retryErrorName,
 				speedFactor: selectedSpeed,
 			});
 		} finally {
