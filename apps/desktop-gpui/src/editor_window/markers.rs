@@ -123,20 +123,23 @@ pub(super) fn marker_press(
     placed: &[PlacedMarker],
     time: f64,
 ) -> Option<MarkerPress> {
-    let (recording_clip, source) = timeline.source_for_output_time(time)?;
-    let drawn_at = timeline
-        .output_time_for_source(recording_clip, source)
-        .unwrap_or(time);
-    let epsilon = 0.5 / EDITOR_PREVIEW_FPS as f64;
-    Some(
-        match placed
+    let hit = |at: f64| {
+        placed
             .iter()
-            .find(|placed| (placed.time - drawn_at).abs() < epsilon)
-        {
-            Some(existing) => MarkerPress::Select(existing.index),
-            None => MarkerPress::Add(TimelineMarker::new(recording_clip, source)),
-        },
-    )
+            .find(|marker| (marker.time - at).abs() < 0.5 / EDITOR_PREVIEW_FPS as f64)
+            .map(|marker| MarkerPress::Select(marker.index))
+    };
+    if let Some(selection) = hit(time) {
+        return Some(selection);
+    }
+    let (recording_clip, source) = timeline.source_for_output_time(time)?;
+    if let Some(selection) = timeline
+        .output_time_for_source(recording_clip, source)
+        .and_then(hit)
+    {
+        return Some(selection);
+    }
+    Some(MarkerPress::Add(TimelineMarker::new(recording_clip, source)))
 }
 
 /// Splits the clip under each output time. Splits never move footage, so
@@ -1577,6 +1580,26 @@ mod tests {
         assert!((far - 7.0).abs() < secs_per_pixel * 2., "{far}");
         let near = marker_press_time(x_of(2.0) + 3., viewport, transform, 10., 2.0);
         assert_eq!(near, 2.0);
+    }
+
+    #[test]
+    fn drawn_markers_are_selectable_without_round_tripping_the_pointer() {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+            ],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 0.1, "end": 4.2, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        for (source, press) in [(0.1, 4.2), (10., 10.005)] {
+            let placed = timeline.place_markers(&[TimelineMarker::new(0, source)]);
+            assert!(matches!(
+                marker_press(&timeline, &placed, press),
+                Some(MarkerPress::Select(0))
+            ));
+            timeline.text_segments.clear();
+        }
     }
 
     #[test]
