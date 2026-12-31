@@ -64,8 +64,8 @@ function prepare(kind: string) {
 				payload: { organizationId: "org", domain: "videos.example.com" },
 			},
 		],
-		[{ userId: "owner", ownerId: "owner", customDomain: "videos.example.com" }],
 		...(kind === "set_organization_domain" ? [[]] : []),
+		[{ userId: "owner", ownerId: "owner", customDomain: "videos.example.com" }],
 		[{ customDomain: "videos.example.com" }],
 		[],
 	);
@@ -73,7 +73,7 @@ function prepare(kind: string) {
 
 it("rolls back a newly attached hostname if verification cannot finish", async () => {
 	prepare("set_organization_domain");
-	rows[1] = [
+	rows[2] = [
 		{ userId: "owner", ownerId: "owner", customDomain: "other.example.com" },
 	];
 	rows[3] = [];
@@ -137,7 +137,7 @@ describe.each(["set_organization_domain", "verify_organization_domain"])(
 
 it("does not reuse a hostname while its owner might roll it back", async () => {
 	prepare("set_organization_domain");
-	rows[2] = [{ id: "other" }];
+	rows[1] = [{ id: "other" }];
 	await expect(
 		agentCapOperationWorkflow({ operationId: "operation" }),
 	).rejects.toThrow("Another operation");
@@ -145,7 +145,7 @@ it("does not reuse a hostname while its owner might roll it back", async () => {
 });
 it("preserves the verification failure if rollback fails too", async () => {
 	prepare("set_organization_domain");
-	rows[1] = [{ userId: "owner", ownerId: "owner", customDomain: null }];
+	rows[2] = [{ userId: "owner", ownerId: "owner", customDomain: null }];
 	rows[3] = [];
 	mocks.checkDomainStatus.mockResolvedValue({
 		verified: false,

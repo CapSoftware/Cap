@@ -101,6 +101,26 @@ async function claimOperation(operationId: string) {
 			.for("update");
 		if (!operation) throw new FatalError("Agent operation not found");
 		if (operation.state !== "queued") return null;
+		if (operation.kind === "set_organization_domain") {
+			const { domain } = operation.payload as OrganizationOperationPayload;
+			if (!domain) throw new FatalError("Organization domain is missing");
+			const [other] = await tx
+				.select({ id: Db.agentApiOperations.id })
+				.from(Db.agentApiOperations)
+				.where(
+					and(
+						ne(Db.agentApiOperations.id, operationId),
+						eq(Db.agentApiOperations.kind, "set_organization_domain"),
+						eq(Db.agentApiOperations.state, "running"),
+						sql`${Db.agentApiOperations.updatedAt} > date_sub(now(), interval 30 minute)`,
+						sql`lower(json_unquote(json_extract(${Db.agentApiOperations.payload}, '$.domain'))) = lower(${domain})`,
+					),
+				)
+				.limit(1)
+				.for("update");
+			if (other)
+				throw new FatalError("Another operation is setting this domain");
+		}
 		await tx
 			.update(Db.agentApiOperations)
 			.set({ state: "running", updatedAt: new Date() })
@@ -415,22 +435,9 @@ async function getOrganizationDomainContext(
 	return row;
 }
 
-async function addOrganizationDomain(domain: string, operationId: string) {
+async function addOrganizationDomain(domain: string) {
 	"use step";
 
-	const [other] = await db()
-		.select({ id: Db.agentApiOperations.id })
-		.from(Db.agentApiOperations)
-		.where(
-			and(
-				ne(Db.agentApiOperations.id, operationId),
-				eq(Db.agentApiOperations.kind, "set_organization_domain"),
-				eq(Db.agentApiOperations.state, "running"),
-				sql`lower(json_unquote(json_extract(${Db.agentApiOperations.payload}, '$.domain'))) = lower(${domain})`,
-			),
-		)
-		.limit(1);
-	if (other) throw new FatalError("Another operation is setting this domain");
 	const response = await addDomain(domain);
 	if (response.error) {
 		const existing = await getDomainResponse(domain);
@@ -549,7 +556,7 @@ async function updateOrganizationDomain(
 		if (!isAiGenerationEnabledForUser(context)) {
 			throw new FatalError("Cap Pro is required for custom domains");
 		}
-		const created = await addOrganizationDomain(payload.domain, operationId);
+		const created = await addOrganizationDomain(payload.domain);
 		try {
 			const status = await verifyOrganizationDomainStatus(payload.domain);
 			await finishOrganizationDomain(operationId, payload, {
