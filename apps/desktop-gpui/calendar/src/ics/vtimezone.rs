@@ -117,7 +117,9 @@ pub(crate) fn resolve_vtimezone(
     if tzid.is_empty() {
         return None;
     }
-    if let Some(zone @ (Zone::Named(_) | Zone::Utc)) = resolve_tzid(&tzid) {
+    if !tzid.starts_with('(')
+        && let Some(zone @ (Zone::Named(_) | Zone::Utc)) = resolve_tzid(&tzid)
+    {
         return Some((tzid, zone, ZoneResolution::Named));
     }
     let obs = observances(comp);
@@ -187,6 +189,18 @@ mod tests {
         let mut budget = Budget::new(FEED_BUDGET);
         let (_, zone, how) = resolve_vtimezone(&lexed.root.children[0], &mut budget).unwrap();
         (zone, how)
+    }
+
+    #[test]
+    fn offset_label_does_not_override_embedded_standard_time() {
+        let (zone, _) = resolve(
+            "BEGIN:VTIMEZONE\nTZID:(UTC-08:00) Pacific Standard Time\nBEGIN:STANDARD\nDTSTART:19700101T000000\nTZOFFSETFROM:-0800\nTZOFFSETTO:-0800\nEND:STANDARD\nEND:VTIMEZONE\n",
+        );
+        let july = NaiveDate::from_ymd_opt(2026, 7, 1)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        assert_eq!(zone.offset_seconds_at(july.and_utc()), -8 * 3600);
     }
 
     #[test]
