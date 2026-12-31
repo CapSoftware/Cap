@@ -719,8 +719,14 @@ impl TimelineConfiguration {
                 && let Some(bounds) = base.projected_source
             {
                 // A temporary project boundary may hide part of the saved move.
-                let [from, to] =
-                    saved.trim_shifts(mapping, &holds, source, previous_words, duration);
+                let [from, to] = saved.trim_shifts(
+                    mapping,
+                    &holds,
+                    source,
+                    previous_words,
+                    &track.split_word_times,
+                    duration,
+                );
                 saved.trim_source = Some(bounds);
                 let rebase = |old: f64, new: f64, shift: f64| {
                     if old as f32 == new as f32 {
@@ -972,6 +978,7 @@ impl ProjectConfiguration {
         track.start = base.start;
         track.end = base.end;
         track.words = base.words;
+        track.split_word_times.clear();
         let editing_cleared_text = track.words.is_empty() || !track.cleared_word_times.is_empty();
         track.display_offsets = display_offsets(
             base.clip_index,
@@ -1122,6 +1129,7 @@ impl MappedCaption {
 struct SavedCaptionTiming<'a> {
     offset: crate::CaptionDisplayOffsets,
     cleared_word_times: &'a [[f32; 2]],
+    split_word_times: &'a [[f32; 2]],
 }
 
 fn caption_offsets(
@@ -1144,11 +1152,13 @@ fn caption_offsets(
                 SavedCaptionTiming {
                     offset,
                     cleared_word_times: &track.cleared_word_times,
+                    split_word_times: &track.split_word_times,
                 },
             ));
         let combined = &mut saved.offset;
         if combined.trim_source.is_none() && offset.trim_source.is_some() {
             combined.trim_source = offset.trim_source;
+            saved.split_word_times = &track.split_word_times;
             combined.split_word = offset.split_word;
             combined.split_visible_word = offset.split_visible_word;
             combined.trim_offsets = offset.trim_offsets;
@@ -1185,35 +1195,27 @@ fn caption_offsets(
         .collect()
 }
 
-impl crate::CaptionDisplayOffsets {
-    pub fn anchor_caption_split(&mut self, source: &CaptionSegment, origin: f64) {
-        if self.left == self.right || self.split_word.is_some() {
-            return;
-        }
-        let Some([from, to]) = self.trim_source.or(self.projected_source) else {
-            return;
+impl CaptionTrackSegment {
+    pub fn anchor_caption_split(&mut self, source: &CaptionSegment) -> bool {
+        let Some(offset) = &mut self.display_offsets else {
+            return false;
         };
-        self.trim_source = Some([from, to]);
-        let words = source.words.iter().filter_map(|word| {
-            let start = (f64::from(word.start) - origin).max(from);
-            let end =
-                (f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)) - origin).min(to);
-            (start < end).then_some([start, end])
-        });
-        self.split_word = words
-            .clone()
-            .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
-        if let Some([lo, hi]) = self.projected_source
-            && (lo > from || hi < to)
-        {
-            let visible = |word: &[f64; 2]| word[1].min(hi) - word[0].max(lo);
-            self.split_visible_word = words
-                .filter(|word| visible(word) > 0.)
-                .max_by(|a, b| visible(a).total_cmp(&visible(b)))
-                .filter(|word| Some(*word) != self.split_word);
+        if offset.left == offset.right || source.words.is_empty() {
+            return false;
         }
+        let Some(bounds) = offset.trim_source.or(offset.projected_source) else {
+            return false;
+        };
+        offset.trim_source = Some(bounds);
+        if self.split_word_times.is_empty() && offset.split_word.is_none() {
+            self.split_word_times
+                .extend(source.words.iter().map(|word| [word.start, word.end]));
+        }
+        true
     }
+}
 
+impl crate::CaptionDisplayOffsets {
     pub fn rebase_trim_anchors(&mut self, old_origin: f64, new_origin: f64) {
         if old_origin == new_origin {
             return;
@@ -1234,12 +1236,54 @@ impl crate::CaptionDisplayOffsets {
         }
     }
 
+    fn split_projection(
+        &self,
+        mapping: &SourceToEditedMapping,
+        holds: &[(f64, f64)],
+        split_word_times: &[[f32; 2]],
+    ) -> Option<(f64, f64, f32)> {
+        let mut projected = split_word_times.iter().filter_map(|&[a, b]| {
+            let (a, b) = map_word_range(a, b, mapping)?;
+            Some(mapping.output_range(holds, a, b))
+        });
+        if let Some((first, last)) = projected.next() {
+            let mut longest = last as f32 - first as f32;
+            let mut hi = last;
+            for (a, b) in projected {
+                longest = longest.max(b as f32 - a as f32);
+                hi = b;
+            }
+            Some((first, hi, longest))
+        } else {
+            let word = self.split_word?;
+            let [from, to] = self.trim_source?;
+            // Older projects only saved the longest source word and its trimmed counterpart.
+            let visible_range = |[a, b]: [f64; 2]| {
+                map_time_range_within_mapping(
+                    mapping.recording_offset + a,
+                    mapping.recording_offset + b,
+                    mapping,
+                )
+                .map(|(a, b)| mapping.output_range(holds, a, b))
+            };
+            visible_range([from, to]).map(|(lo, hi)| {
+                let longest = std::iter::once(word)
+                    .chain(self.split_visible_word)
+                    .filter_map(visible_range)
+                    .map(|(a, b)| b as f32 - a as f32)
+                    .fold(0., f32::max);
+                (lo, hi, longest)
+            })
+        }
+    }
+
     fn trim_shifts(
         &self,
         mapping: &SourceToEditedMapping,
         holds: &[(f64, f64)],
         source: &CaptionSegment,
         words: &[CaptionWord],
+        split_word_times: &[[f32; 2]],
         duration: f64,
     ) -> [f64; 2] {
         let outer = [self.left, self.right];
@@ -1255,46 +1299,42 @@ impl crate::CaptionDisplayOffsets {
         let [left, right] = self.trim_offsets.unwrap_or(outer);
         let mut bounds = [start, end];
         let mut offsets = [left, right];
-        let visible_range = |[a, b]: [f64; 2]| {
-            map_time_range_within_mapping(
-                mapping.recording_offset + a,
-                mapping.recording_offset + b,
-                mapping,
-            )
-            .map(|(a, b)| mapping.output_range(holds, a, b))
+        let shifts = |[lo, hi]: [f64; 2], [left, right]: [f64; 2], time: f64| {
+            // Converting a saved clip-local edge back to timeline time can miss by a few f64 ulps.
+            let tolerance = mapping.edge_tolerance(lo.abs().max(hi.abs()));
+            if (time - lo).abs() <= tolerance {
+                left
+            } else if (time - hi).abs() <= tolerance {
+                right
+            } else if time < lo {
+                self.left
+            } else if time > hi {
+                self.right
+            } else {
+                left + (right - left) * ((time - lo) / (hi - lo)).clamp(0., 1.)
+            }
         };
-        if self.split_word.is_some()
-            && let Some((lo, hi)) = visible_range([from, to])
-        {
-            let shift = |time| left + (right - left) * ((time - start) / (end - start));
+        let shared = self.split_projection(mapping, holds, split_word_times);
+        if let Some((lo, hi, longest)) = shared {
+            let visible_offsets = [lo, hi].map(|time| shifts(bounds, offsets, time));
             let window = if source.recording_clip.is_some() {
                 mapping.output_range(holds, mapping.edited_start, mapping.edited_end())
             } else {
                 (0., duration)
             };
-            let longest = || {
-                self.split_word
-                    .into_iter()
-                    .chain(self.split_visible_word)
-                    .filter_map(visible_range)
-                    .map(|(a, b)| b as f32 - a as f32)
-                    .fold(0., f32::max)
-            };
             // Clip the unsplit span before limiting it, then give both halves the same scale.
             bounds = [lo, hi];
             let Some([from, to]) = limited_display_range(
                 bounds,
-                [shift(lo), shift(hi)],
+                visible_offsets,
                 window,
-                longest,
+                || longest,
                 self.right == 0.,
             ) else {
                 return [0., 0.];
             };
             offsets = [from - lo, to - hi];
         }
-        let [start, end] = bounds;
-        let [left, right] = offsets;
         // After a long lead-in, distinct source edges can round to the same f32 word timestamp.
         let mut ranges = words
             .iter()
@@ -1309,21 +1349,7 @@ impl crate::CaptionDisplayOffsets {
             return outer;
         };
         let (first, last) = mapping.output_range(holds, first, last);
-        // Converting a saved clip-local edge back to timeline time can miss by a few f64 ulps.
-        let tolerance = mapping.edge_tolerance(start.abs().max(end.abs()));
-        [first, last].map(|time| {
-            if (time - start).abs() <= tolerance {
-                left
-            } else if (time - end).abs() <= tolerance {
-                right
-            } else if time < start {
-                self.left
-            } else if time > end {
-                self.right
-            } else {
-                left + (right - left) * ((time - start) / (end - start)).clamp(0., 1.)
-            }
-        })
+        [first, last].map(|time| shifts(bounds, offsets, time))
     }
 }
 
@@ -1361,11 +1387,25 @@ fn project_caption_edges(
             let edges = if !times.is_empty()
                 && let Some(mut reference) = map_caption(source, mapping, &holds, times, false)
             {
-                let shifts = head.trim_shifts(mapping, &holds, source, &[], duration);
+                let shifts = head.trim_shifts(
+                    mapping,
+                    &holds,
+                    source,
+                    &[],
+                    saved.split_word_times,
+                    duration,
+                );
                 reference.apply_display_offsets(shifts, duration, head.right == 0.);
                 [reference.start - first.start, reference.end - first.end]
             } else {
-                head.trim_shifts(mapping, &holds, source, &source.words, duration)
+                head.trim_shifts(
+                    mapping,
+                    &holds,
+                    source,
+                    &source.words,
+                    saved.split_word_times,
+                    duration,
+                )
             };
             head.applied = Some(edges);
             applied.insert(i, head);
@@ -1597,6 +1637,9 @@ pub fn derive_caption_track_segments(
                 .and_then(|by_id| by_id.get(source));
             let saved = offsets.get(&(source, segment.clip_index));
             let cleared_word_times = saved.map_or_else(Vec::new, |s| s.cleared_word_times.to_vec());
+            let split_word_times = saved
+                .filter(|s| s.offset.trim_source.is_some())
+                .map_or_else(Vec::new, |s| s.split_word_times.to_vec());
             let projected = applied.get(&index);
             let mut display_offsets = projected.copied().or_else(|| saved.map(|s| s.offset));
             if let (Some(offset), Some(duration)) = (&mut display_offsets, duration) {
@@ -1615,6 +1658,7 @@ pub fn derive_caption_track_segments(
                 projected_clip: Some(segment.clip_index),
                 display_offsets,
                 cleared_word_times,
+                split_word_times,
                 id: segment.id,
                 start: segment.start,
                 end: segment.end,

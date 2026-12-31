@@ -253,17 +253,19 @@ fn remap_captions<'a>(
     removed: &[usize],
 ) -> Vec<CaptionSegment> {
     let cuts = cuts(durations, removed);
-    let mut cleared = std::collections::HashMap::new();
+    let mut saved_times = std::collections::HashMap::new();
     for track in tracks {
-        if !track.cleared_word_times.is_empty() {
-            cleared
-                .entry(cap_project::source_caption_id(&track.id))
-                .or_insert_with(Vec::new)
-                .push(&mut track.cleared_word_times);
+        for times in [&mut track.cleared_word_times, &mut track.split_word_times] {
+            if !times.is_empty() {
+                saved_times
+                    .entry(cap_project::source_caption_id(&track.id))
+                    .or_insert_with(Vec::new)
+                    .push(times);
+            }
         }
     }
-    let mut remap_cleared = |id: &str, at: &dyn Fn(f32) -> f32| {
-        if let Some(pieces) = cleared.remove(id) {
+    let mut remap_saved_times = |id: &str, at: &dyn Fn(f32) -> f32| {
+        if let Some(pieces) = saved_times.remove(id) {
             for times in pieces {
                 times.retain_mut(|[start, end]| {
                     *start = at(*start);
@@ -285,7 +287,7 @@ fn remap_captions<'a>(
                     .map(|(_, duration)| duration)
                     .sum();
                 let at = |time: f32| (f64::from(time) - shift) as f32;
-                remap_cleared(&caption.id, &at);
+                remap_saved_times(&caption.id, &at);
                 return Some(CaptionSegment {
                     id: caption.id.clone(),
                     start: at(caption.start),
@@ -307,7 +309,7 @@ fn remap_captions<'a>(
                 return None;
             }
             let at = |time: f32| collapse(f64::from(time), &cuts) as f32;
-            remap_cleared(&caption.id, &at);
+            remap_saved_times(&caption.id, &at);
             let words: Vec<CaptionWord> = caption
                 .words
                 .iter()

@@ -5138,6 +5138,7 @@ impl EditorWindow {
                     projected_clip: None,
                     display_offsets: None,
                     cleared_word_times: Vec::new(),
+                    split_word_times: Vec::new(),
                     id: format!("bench-caption-{index}"),
                     start,
                     end: start + caption_step * 0.8,
@@ -7865,39 +7866,40 @@ fn split_caption_segment(
     else {
         return false;
     };
-    let tail_prefix = if project.captions.as_ref().is_some_and(|captions| {
-        crate::transcription::is_manual_caption(&captions.segments[source_index])
-    }) {
+    let Some(captions) = project.captions.as_ref() else {
+        return false;
+    };
+    let source = &captions.segments[source_index];
+    let tail_prefix = if crate::transcription::is_manual_caption(source) {
         crate::transcription::MANUAL_CAPTION_PREFIX.trim_end_matches('-')
     } else {
         "cap-split"
     };
-    let recording_origin = |clip: u32| recording_durations.iter().take(clip as usize).sum::<f64>();
-    let shared = track.display_offsets.and_then(|mut offset| {
-        let source = &project.captions.as_ref()?.segments[source_index];
-        let clip = project.timeline.as_ref()?.segments.get(offset.clip_index)?;
-        if offset.stretch.is_some() || offset.split_padding.is_some() {
-            return None;
-        }
-        offset.anchor_caption_split(source, recording_origin(clip.recording_clip));
-        offset.split_word.map(|_| offset)
-    });
-    let head_offsets =
-        shared.or_else(|| project.caption_cut_offsets(index, recording_durations, Some(&head)));
-    let tail_offsets =
-        shared.or_else(|| project.caption_cut_offsets(index, recording_durations, Some(&tail)));
-    let original = track.clone();
-    let original_clip = original
+    let original_clip = track
         .projected_clip
-        .or_else(|| original.display_offsets.map(|offset| offset.clip_index));
+        .or_else(|| track.display_offsets.map(|offset| offset.clip_index));
+    let mut first = track.clone();
+    let tail_offsets = if first
+        .display_offsets
+        .is_some_and(|offset| offset.stretch.is_none() && offset.split_padding.is_none())
+        && first.anchor_caption_split(source)
+    {
+        first.display_offsets
+    } else {
+        first.split_word_times.clear();
+        first.display_offsets =
+            project.caption_cut_offsets(index, recording_durations, Some(&head));
+        project.caption_cut_offsets(index, recording_durations, Some(&tail))
+    };
     let tail_id = fresh_caption_source_id(project, tail_prefix);
     let Some(timeline) = project.timeline.as_mut() else {
         return false;
     };
+    let original = std::mem::replace(&mut timeline.caption_segments[index], first);
     if !edits::split_segment(timeline, TrackKind::Caption, index, at) {
+        timeline.caption_segments[index] = original;
         return false;
     }
-    timeline.caption_segments[index].display_offsets = head_offsets;
     timeline.caption_segments[index + 1].display_offsets = tail_offsets;
     timeline.caption_segments[index + 1].id.clone_from(&tail_id);
 
@@ -7942,10 +7944,7 @@ fn split_caption_segment(
             continue;
         }
         if has_piece(&head.id) {
-            let mut edges = offset;
-            let clip = &timeline.segments[offset.clip_index];
-            edges.anchor_caption_split(source, recording_origin(clip.recording_clip));
-            track.display_offsets = Some(edges);
+            track.anchor_caption_split(source);
             let mut right = track.clone();
             right.id.clone_from(&tail.id);
             other_tails.push(right);
@@ -7959,15 +7958,16 @@ fn split_caption_segment(
         if cap_project::source_caption_id(&saved.track.id) != head.id {
             continue;
         }
-        let origin = recording_origin(saved.recording_clip);
+        let origin: f64 = recording_durations
+            .iter()
+            .take(saved.recording_clip as usize)
+            .sum();
         let cut = f64::from(head.end) - origin;
         let [start, end] = saved.piece_range.unwrap_or(saved.clip_range);
         if start >= cut {
             saved.track.id.clone_from(&tail.id);
         } else if end > cut {
-            if let Some(edges) = &mut saved.track.display_offsets {
-                edges.anchor_caption_split(source, origin);
-            }
+            saved.track.anchor_caption_split(source);
             let mut right = saved.clone();
             right.track.id.clone_from(&tail.id);
             right.piece_range = Some([cut, end]);
@@ -18320,6 +18320,7 @@ mod tests {
             projected_clip: None,
             display_offsets: None,
             cleared_word_times: Vec::new(),
+            split_word_times: Vec::new(),
             id: "spoken".into(),
             start: 1.0,
             end: 4.0,
@@ -18510,6 +18511,62 @@ mod tests {
         let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
         assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
         assert_eq!((tracks[1].start, tracks[1].end), (4., 6.));
+    }
+
+    #[test]
+    fn splitting_after_a_trim_in_silence_preserves_the_visible_span() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.recording_clip = Some(0);
+        source.start = 4.;
+        source.end = 10.;
+        (source.words[0].start, source.words[0].end) = (4., 5.);
+        (source.words[1].start, source.words[1].end) = (8., 10.);
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (2., 9.5);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        assert!(project.trim_clip_bounds(0, 6., 10.));
+        let mut project = reload_caption_project(&project);
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (1., 3.5));
+        assert!(split_caption_segment(&mut project, 0, 1.25, &[10.]));
+        let loaded = reload_caption_project(&project);
+        let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (1., 2.25));
+        assert_eq!((tracks[1].start, tracks[1].end), (2.25, 3.5));
+    }
+
+    #[test]
+    fn splitting_uses_the_longest_word_after_fullscreen_holds() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words[0].end = 3.;
+        source.words[1].start = 4.;
+        source.words[1].end = 5.;
+        source.end = 5.;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        project.timeline.as_mut().unwrap().caption_segments[0].end = 6.;
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        project.timeline.as_mut().unwrap().text_segments.push(
+            serde_json::from_value(
+                serde_json::json!({"start":4.5,"end":6.5,"layout":"fullscreen"}),
+            )
+            .unwrap(),
+        );
+        let mut project = reload_caption_project(&project);
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (1., 7.));
+        assert!(split_caption_segment(&mut project, 0, 3.25, &[10.]));
+        let mut loaded = reload_caption_project(&project);
+        let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (1., 4.25));
+        assert_eq!((tracks[1].start, tracks[1].end), (4.25, 7.));
+        loaded.timeline.as_mut().unwrap().text_segments.clear();
+        let restored = reload_caption_project(&loaded);
+        let tracks = &restored.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (1., 5.0625));
+        assert_eq!((tracks[1].start, tracks[1].end), (5.0625, 6.));
     }
 
     #[test]

@@ -2732,6 +2732,9 @@ pub struct CaptionTrackSegment {
     // A split can bisect the longest word. Its duration limit depends on playback speed even after clearing the text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleared_word_times: Vec<[f32; 2]>,
+    // Trims and fullscreen holds can change which unsplit word limits both halves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_word_times: Vec<[f32; 2]>,
     pub id: String,
     pub start: f64,
     pub end: f64,

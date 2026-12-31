@@ -395,6 +395,7 @@ fn baseline_derivation(
                 projected_clip: None,
                 display_offsets: None,
                 cleared_word_times: Vec::new(),
+                split_word_times: Vec::new(),
                 id: segment.id,
                 start: segment.start,
                 end: segment.end,
