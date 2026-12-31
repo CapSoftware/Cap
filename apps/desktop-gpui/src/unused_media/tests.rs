@@ -1438,3 +1438,29 @@ fn trash_labels_are_safe_file_names() {
     assert_eq!(trash_label("My/Recording"), "MyRecording (removed clips)");
     assert_eq!(trash_label("   "), "Cap (removed clips)");
 }
+
+#[test]
+fn removing_an_earlier_take_rebases_precise_caption_ends() {
+    let cut = 1025.00007;
+    for recording_clip in [Some(1), None] {
+        let segment = CaptionSegment {
+            recording_clip,
+            start: 1024.5,
+            end: cut as f32,
+            words: vec![CaptionWord {
+                start: 1024.5,
+                end: cut as f32,
+                text: "hello".into(),
+            }],
+            migrated_ends: Some(Box::new(cap_project::MigratedCaptionEnds {
+                end: cut,
+                words: vec![cut],
+            })),
+            ..Default::default()
+        };
+        let saved = remap_captions(&[segment], &[1024.0, 2.0], &[0]);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].source_end(), cut - 1024.0);
+        assert_eq!(saved[0].source_word_end(0), cut - 1024.0);
+    }
+}

@@ -617,6 +617,7 @@ mod tests {
         project.captions = Some(CaptionsData {
             source_timed: true,
             segments: vec![CaptionSegment {
+                migrated_ends: None,
                 id: "word".into(),
                 text: "Hello".into(),
                 start: 8.,

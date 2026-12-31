@@ -2142,6 +2142,7 @@ fn camera_blur_and_captions(config: &mut ProjectConfiguration) {
         segments: segments
             .iter()
             .map(|segment| cap_project::CaptionSegment {
+                migrated_ends: None,
                 id: segment.id.clone(),
                 start: segment.start as f32,
                 end: segment.end as f32,

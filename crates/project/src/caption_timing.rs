@@ -41,6 +41,31 @@ fn mapped_caption_segment_id(base_id: &str, index: usize, total: usize) -> Strin
     }
 }
 
+impl CaptionSegment {
+    pub fn source_end(&self) -> f64 {
+        self.migrated_ends
+            .as_ref()
+            .map(|ends| ends.end)
+            .filter(|&end| end as f32 == self.end)
+            .unwrap_or_else(|| f64::from(self.end))
+    }
+
+    pub fn source_word_end(&self, index: usize) -> f64 {
+        let word = &self.words[index];
+        self.migrated_ends
+            .as_ref()
+            .and_then(|ends| ends.words.get(index).copied())
+            .filter(|&end| end as f32 == word.end)
+            .unwrap_or_else(|| f64::from(word.end))
+    }
+
+    pub fn displayed_word_end(&self, index: usize) -> f64 {
+        let word = &self.words[index];
+        self.source_word_end(index)
+            .min(f64::from(word.start + MAX_CAPTION_WORD_DURATION))
+    }
+}
+
 fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
     if segment.words.is_empty() {
         return segment.clone();
@@ -59,6 +84,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
     let last_word_end = clamped_words.last().map_or(segment.end, |word| word.end);
 
     CaptionSegment {
+        migrated_ends: None,
         id: segment.id.clone(),
         start: segment.start,
         end: segment.end.min(last_word_end),
@@ -379,18 +405,6 @@ fn map_captions_to_edited_timeline(
     } else {
         Vec::new()
     };
-    // Only captions tied to a recording need to disambiguate a rounded cut.
-    // Applying this to all words would erase real overlaps shorter than one f32 step.
-    let mut cut_ends = HashMap::new();
-    if !clip_mappings.is_empty() {
-        for (bits, cut) in rounded_cuts(&mappings, timeline, recording_durations) {
-            let exact = f64::from_bits(bits);
-            cut_ends
-                .entry((cut.clip, (exact as f32).to_bits()))
-                .and_modify(|end: &mut f64| *end = end.min(exact))
-                .or_insert(exact);
-        }
-    }
     end_mappings_at_media(&mut mappings, timeline, recording_durations);
     let mappings_ordered = mappings
         .iter()
@@ -420,20 +434,14 @@ fn map_captions_to_edited_timeline(
 
     for caption in raw_segments {
         let first_mapped = result.len();
-        let source_end = |end: f32| {
-            caption
-                .recording_clip
-                .and_then(|clip| cut_ends.get(&(clip, end.to_bits())).copied())
-                .unwrap_or_else(|| f64::from(end))
-        };
         let word_bounds = if caption.words.is_empty() {
             None
         } else {
-            caption.words.iter().try_fold(
+            caption.words.iter().enumerate().try_fold(
                 (f64::INFINITY, f64::NEG_INFINITY),
-                |(start, end), word| {
+                |(start, end), (index, word)| {
                     let word_start = f64::from(word.start);
-                    let word_end = f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION));
+                    let word_end = caption.displayed_word_end(index);
                     if word_start.is_nan() || word_end.is_nan() {
                         None
                     } else {
@@ -444,7 +452,7 @@ fn map_captions_to_edited_timeline(
         };
 
         let bounds = if caption.words.is_empty() {
-            Some((f64::from(caption.start), f64::from(caption.end)))
+            Some((f64::from(caption.start), caption.source_end()))
         } else {
             word_bounds
         };
@@ -495,10 +503,10 @@ fn map_captions_to_edited_timeline(
                 }
 
                 let mut mapped_words = Vec::new();
-                for word in &caption.words {
+                for (index, word) in caption.words.iter().enumerate() {
                     let Some((start, end)) = map_time_range_within_mapping(
                         f64::from(word.start),
-                        source_end(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)),
+                        caption.displayed_word_end(index),
                         mapping,
                     ) else {
                         continue;
@@ -531,7 +539,7 @@ fn map_captions_to_edited_timeline(
             } else {
                 let Some((start, end)) = map_time_range_within_mapping(
                     f64::from(caption.start),
-                    source_end(caption.end),
+                    caption.source_end(),
                     mapping,
                 ) else {
                     continue;
@@ -700,30 +708,37 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                     }
                     words.push((word, word_start, word_end));
                 }
-                // A caption spanning recordings cannot be tied to just one of them.
-                // Only those ranges still need inward rounding to avoid a second piece.
                 let recording_clip = cut
                     .filter(|cut| first >= cut.start && last <= cut.end)
                     .map(|cut| cut.clip);
-                let save_end = |start: f64, end: f64| {
-                    if recording_clip.is_none() && start < end && cuts.contains_key(&end.to_bits())
-                    {
-                        (end as f32).next_down()
+                let precise_end = |start: f64, end: f64| {
+                    if start < end && cuts.contains_key(&end.to_bits()) {
+                        end
                     } else {
-                        end as f32
+                        f64::from(end as f32)
                     }
                 };
+                let migrated_ends = cut.map(|_| {
+                    Box::new(crate::MigratedCaptionEnds {
+                        end: precise_end(start, end),
+                        words: words
+                            .iter()
+                            .map(|&(_, start, end)| precise_end(start, end))
+                            .collect(),
+                    })
+                });
                 Some(CaptionSegment {
+                    migrated_ends,
                     id: caption.id.clone(),
                     start: start as f32,
-                    end: save_end(start, end),
+                    end: end as f32,
                     text: caption.text.clone(),
                     words: words
                         .into_iter()
                         .map(|(word, start, end)| CaptionWord {
                             text: word.text.clone(),
                             start: start as f32,
-                            end: save_end(start, end),
+                            end: end as f32,
                         })
                         .collect(),
                     recording_clip,
@@ -844,7 +859,7 @@ mod tests {
                 "segments":[{"start":0.0,"end":5.0,"timescale":1.0},{"start":6.0,"end":10.0,"timescale":1.0}],
                 "zoomSegments":[]
             })).unwrap()),
-            captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
+            captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { migrated_ends: None, id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
             ..Default::default()
         }
     }
@@ -1013,6 +1028,7 @@ mod tests {
     fn unsorted_words_outside_caption_bounds_keep_both_clip_projections() {
         let timeline = project(true, 0.0, 0.5).timeline.unwrap();
         let captions = [CaptionSegment {
+            migrated_ends: None,
             id: "unsorted".into(),
             start: 0.0,
             end: 0.5,
@@ -1069,6 +1085,7 @@ mod tests {
     fn nan_word_timestamp_keeps_the_existing_mapping_path() {
         let timeline = project(true, 0.0, 0.5).timeline.unwrap();
         let captions = [CaptionSegment {
+            migrated_ends: None,
             id: "nan".into(),
             start: 0.0,
             end: 0.5,

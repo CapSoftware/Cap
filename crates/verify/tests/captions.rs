@@ -184,9 +184,15 @@ fn model_project(
         let words: Vec<(String, f64, f64)> = caption
             .words
             .iter()
-            .map(|w| {
+            .enumerate()
+            .map(|(i, w)| {
                 let start = f64::from(w.start);
-                let end = f64::from(w.end).min(start + MAX_WORD_SECS);
+                let end = caption
+                    .migrated_ends
+                    .as_ref()
+                    .and_then(|ends| ends.words.get(i).copied())
+                    .unwrap_or_else(|| f64::from(w.end))
+                    .min(start + MAX_WORD_SECS);
                 (w.text.clone(), start, end)
             })
             .collect();
@@ -198,21 +204,7 @@ fn model_project(
             let lo = starts[s.clip as usize] + s.start;
             let hi = starts[s.clip as usize] + s.end;
             let place = |a: f64, b: f64| -> Option<(f64, f64)> {
-                let end = caption
-                    .recording_clip
-                    .and_then(|clip| {
-                        time.segments
-                            .iter()
-                            .filter(|other| other.clip == clip && other.start < other.end)
-                            .map(|other| starts[clip as usize] + other.end)
-                            .filter(|&end| {
-                                f64::from(end as f32) == b
-                                    && rounded_legacy_cut(&time, &starts, end)
-                            })
-                            .min_by(f64::total_cmp)
-                    })
-                    .unwrap_or(b);
-                let (a, b) = (a.max(lo), end.min(hi));
+                let (a, b) = (a.max(lo), b.min(hi));
                 (a < b).then(|| {
                     (
                         time.to_output(s.out_start + (a - lo) / s.timescale),
@@ -221,7 +213,10 @@ fn model_project(
                 })
             };
             if words.is_empty() {
-                let end = f64::from(caption.end);
+                let end = caption
+                    .migrated_ends
+                    .as_ref()
+                    .map_or(f64::from(caption.end), |ends| ends.end);
                 if let Some((a, b)) = place(f64::from(caption.start), end) {
                     pieces.push((a, b, caption.text.clone(), Vec::new()));
                 }
@@ -288,9 +283,8 @@ fn model_migrate(
                 })
                 .collect();
             let spills = |a: f64, b: f64| a < b && rounded_legacy_cut(&time, &starts, b);
-            let recording_clip = if spills(start, end)
-                || words.iter().any(|&(_, a, b)| spills(a, b))
-            {
+            let rounded = spills(start, end) || words.iter().any(|&(_, a, b)| spills(a, b));
+            let recording_clip = if rounded {
                 starts
                     .windows(2)
                     .position(|clip| {
@@ -301,24 +295,24 @@ fn model_migrate(
             } else {
                 None
             };
-            let store = |a: f64, b: f64| {
-                if recording_clip.is_none() && spills(a, b) {
-                    (b as f32).next_down()
-                } else {
-                    b as f32
-                }
-            };
+            let stored = |a: f64, b: f64| if spills(a, b) { b } else { f64::from(b as f32) };
             Some(CaptionSegment {
+                migrated_ends: rounded.then(|| {
+                    Box::new(cap_project::MigratedCaptionEnds {
+                        end: stored(start, end),
+                        words: words.iter().map(|&(_, a, b)| stored(a, b)).collect(),
+                    })
+                }),
                 id: c.id.clone(),
                 start: start as f32,
-                end: store(start, end),
+                end: end as f32,
                 text: c.text.clone(),
                 words: words
                     .into_iter()
                     .map(|(word, a, b)| CaptionWord {
                         text: word.text.clone(),
                         start: a as f32,
-                        end: store(a, b),
+                        end: b as f32,
                     })
                     .collect(),
                 recording_clip,
@@ -428,6 +422,7 @@ fn random_captions(rng: &mut Rng, total: f64) -> Vec<CaptionSegment> {
         if rng.range(0, 9) == 0 {
             let end = t + 0.2 + rng.f64() * 2.0;
             captions.push(CaptionSegment {
+                migrated_ends: None,
                 id,
                 start: t as f32,
                 end: end as f32,
@@ -471,6 +466,7 @@ fn random_captions(rng: &mut Rng, total: f64) -> Vec<CaptionSegment> {
             end += (rng.f64() * 1.0) as f32;
         }
         captions.push(CaptionSegment {
+            migrated_ends: None,
             id,
             start,
             end,
@@ -679,6 +675,7 @@ fn projection_hold_boundaries() {
     };
     let captions = vec![
         CaptionSegment {
+            migrated_ends: None,
             id: "ends-at-hold".into(),
             start: 1.0,
             end: 2.0,
@@ -687,6 +684,7 @@ fn projection_hold_boundaries() {
             recording_clip: None,
         },
         CaptionSegment {
+            migrated_ends: None,
             id: "starts-at-hold".into(),
             start: 2.0,
             end: 3.0,
@@ -695,6 +693,7 @@ fn projection_hold_boundaries() {
             recording_clip: None,
         },
         CaptionSegment {
+            migrated_ends: None,
             id: "text-only-ends-at-second-hold".into(),
             start: 3.5,
             end: 4.0,
@@ -736,6 +735,7 @@ fn track_as_captions(track: &[CaptionTrackSegment]) -> Vec<CaptionSegment> {
     track
         .iter()
         .map(|t| CaptionSegment {
+            migrated_ends: None,
             id: t.id.clone(),
             start: t.start as f32,
             end: t.end as f32,
@@ -850,6 +850,7 @@ fn legacy_migration_caption_at_timeline_end() {
     common::add_transition(&mut config, 1, 0.2);
     let end = edits::timeline(&config).duration() as f32;
     let legacy = vec![CaptionSegment {
+        migrated_ends: None,
         id: "last".into(),
         start: end - 2.2,
         end,
@@ -913,6 +914,7 @@ fn legacy_migration_caption_at_a_reordered_cut() {
     set_captions(
         &mut config,
         vec![CaptionSegment {
+            migrated_ends: None,
             id: "at-cut".into(),
             recording_clip: None,
             start: 4.0,
@@ -1428,6 +1430,7 @@ fn transcription_audio_words() {
         .chunks(3)
         .enumerate()
         .map(|(i, chunk)| CaptionSegment {
+            migrated_ends: None,
             id: format!("segment-{i}"),
             start: chunk[0].start,
             end: chunk[chunk.len() - 1].end,
@@ -1509,6 +1512,7 @@ fn scripted_captions(total: f64) -> Vec<CaptionSegment> {
             word += 1;
         }
         captions.push(CaptionSegment {
+            migrated_ends: None,
             id: format!("segment-{}", captions.len()),
             start: words[0].start,
             end: words[2].end,
@@ -1619,6 +1623,7 @@ fn templates(
         .iter()
         .enumerate()
         .map(|(i, text)| CaptionSegment {
+            migrated_ends: None,
             id: format!("t{i}"),
             start: (i as f64 * slot) as f32,
             end: (i as f64 * slot + slot - 0.05) as f32,
@@ -1870,6 +1875,7 @@ fn back_to_back_captions(total: f64) -> Vec<CaptionSegment> {
             })
             .collect();
         captions.push(CaptionSegment {
+            migrated_ends: None,
             id: format!("segment-{}", captions.len()),
             start: words[0].start,
             end: words[1].end,

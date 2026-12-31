@@ -487,6 +487,7 @@ fn split_at_clips(
     clip_start: &[f64],
 ) -> Vec<(Option<usize>, crate::CaptionSegment)> {
     let part = |start: f32, end: f32, words: Vec<crate::CaptionWord>| crate::CaptionSegment {
+        migrated_ends: None,
         id: segment.id.clone(),
         start,
         end,
@@ -746,6 +747,7 @@ mod tests {
     fn caption_words_on_the_late_clip_follow_the_audio() {
         let mut project = legacy_project();
         let caption = |id: &str, start: f32| CaptionSegment {
+            migrated_ends: None,
             id: id.into(),
             start,
             end: start + 1.0,
@@ -783,6 +785,7 @@ mod tests {
         inner.segments[0].mic.as_mut().unwrap().start_time = Some(4.05);
         let meta = StudioRecordingMeta::MultipleSegments { inner };
         let caption = |start: f32| CaptionSegment {
+            migrated_ends: None,
             id: format!("c{start}"),
             start,
             end: start + 1.0,
@@ -818,6 +821,7 @@ mod tests {
             end,
         };
         CaptionSegment {
+            migrated_ends: None,
             id: "span".into(),
             start: 5.0,
             end: 10.8,
@@ -976,6 +980,7 @@ mod tests {
         project.markers = vec![TimelineMarker::new(1, 2.5)];
         project.captions = Some(CaptionsData {
             segments: vec![CaptionSegment {
+                migrated_ends: None,
                 id: "c".into(),
                 start: 11.5,
                 end: 12.5,
@@ -1302,6 +1307,7 @@ mod tests {
             segments: track
                 .iter()
                 .map(|c| CaptionSegment {
+                    migrated_ends: None,
                     id: "legacy".into(),
                     start: c.start as f32,
                     end: c.end as f32,
@@ -1335,6 +1341,7 @@ mod tests {
 
     fn words_caption(id: &str, words: &[(&str, f32, f32)]) -> CaptionSegment {
         CaptionSegment {
+            migrated_ends: None,
             id: id.into(),
             start: words.first().unwrap().1,
             end: words.last().unwrap().2,
@@ -1649,6 +1656,7 @@ mod tests {
         }))
         .unwrap();
         let typed = |id: &str, start: f32, end: f32| CaptionSegment {
+            migrated_ends: None,
             id: id.into(),
             start,
             end,
@@ -1879,6 +1887,7 @@ mod tests {
         .unwrap();
         project.captions = Some(CaptionsData {
             segments: vec![CaptionSegment {
+                migrated_ends: None,
                 id: "next".into(),
                 start: 11.0,
                 end: 11.5,

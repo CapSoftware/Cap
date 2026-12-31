@@ -548,6 +548,7 @@ mod tests {
     #[test]
     fn captions_keep_their_ids_when_recovered_words_split_them() {
         let caption = |id: &str, words: Vec<CaptionWord>| CaptionSegment {
+            migrated_ends: None,
             id: id.to_string(),
             start: words[0].start,
             end: words[words.len() - 1].end,
@@ -583,6 +584,7 @@ mod tests {
     #[test]
     fn refining_split_captions_again_mints_no_duplicate_ids() {
         let caption = |id: &str, words: Vec<CaptionWord>| CaptionSegment {
+            migrated_ends: None,
             id: id.to_string(),
             start: words[0].start,
             end: words[words.len() - 1].end,
@@ -639,6 +641,7 @@ mod tests {
     #[test]
     fn retimes_follow_input_words_past_recovered_ones() {
         let segment = |words: Vec<CaptionWord>| CaptionSegment {
+            migrated_ends: None,
             id: "segment-0".to_string(),
             start: words.first().map_or(0.0, |word| word.start),
             end: words.last().map_or(0.0, |word| word.end),

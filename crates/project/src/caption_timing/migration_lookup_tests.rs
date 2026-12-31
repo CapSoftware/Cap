@@ -23,6 +23,7 @@ fn fixture(clips: usize, words_per_clip: usize) -> (ProjectConfiguration, Vec<f6
         .chunks(6)
         .enumerate()
         .map(|(index, words)| CaptionSegment {
+            migrated_ends: None,
             id: format!("caption-{index}"),
             start: words[0].start,
             end: words.last().unwrap().end,
@@ -308,6 +309,7 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
                     })
                     .collect();
                 Some(CaptionSegment {
+                    migrated_ends: None,
                     id: caption.id.clone(),
                     start,
                     end,
@@ -361,6 +363,7 @@ fn legacy_caption_ending_at_a_reordered_cut_keeps_its_source_end() {
                 ),
                 captions: Some(CaptionsData {
                     segments: vec![CaptionSegment {
+                        migrated_ends: None,
                         id: "at-cut".into(),
                         recording_clip: None,
                         start: end - 1.0,
@@ -459,6 +462,7 @@ fn migrated_ends_keep_holds_without_spilling_across_recordings() {
             ),
             captions: Some(CaptionsData {
                 segments: vec![CaptionSegment {
+                    migrated_ends: None,
                     id: "boundary".into(),
                     recording_clip: None,
                     start,
@@ -551,6 +555,7 @@ fn rounded_ends_survive_holds_empty_trims_and_extending_the_next_recording() {
                 ),
                 captions: Some(CaptionsData {
                     segments: vec![CaptionSegment {
+                        migrated_ends: None,
                         id: "legacy".into(),
                         start,
                         end,
@@ -615,4 +620,111 @@ fn a_point_at_project_end_uses_the_last_source_endpoint() {
     let point = &project.captions.unwrap().segments[0];
     assert_eq!((point.start, point.end), (1., 1.));
     assert_eq!((point.words[0].start, point.words[0].end), (1., 1.));
+}
+
+fn boundary_project(clips: serde_json::Value, start: f32, end: f32) -> ProjectConfiguration {
+    ProjectConfiguration {
+        timeline: Some(
+            serde_json::from_value(serde_json::json!({"segments":clips,"zoomSegments":[]}))
+                .unwrap(),
+        ),
+        captions: Some(CaptionsData {
+            segments: vec![CaptionSegment {
+                id: "caption-test".into(),
+                start,
+                end,
+                text: "hello".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_tied_caption_can_continue_past_a_cut_into_held_media() {
+    let mut project = boundary_project(
+        serde_json::json!([
+            {"start":1024.0,"end":1025.00007,"timescale":1.0},
+            {"start":1025.00007,"end":1026.0,"timescale":1.0}
+        ]),
+        1024.5,
+        1025.00007_f64 as f32,
+    );
+    let captions = project.captions.as_mut().unwrap();
+    captions.source_timed = true;
+    captions.segments[0].recording_clip = Some(0);
+    synchronize_captions(&mut project, &[1025.00007, 5.0]);
+    assert_eq!(project.timeline.unwrap().caption_segments.len(), 2);
+}
+
+#[test]
+fn the_migrated_end_survives_extending_the_first_trim() {
+    let mut project = boundary_project(
+        serde_json::json!([
+            {"start":1024.0,"end":1025.00007,"timescale":1.0},
+            {"start":0.0,"end":5.0,"timescale":1.0},
+            {"start":1025.00007,"end":1030.0,"timescale":1.0}
+        ]),
+        0.5,
+        1.00007,
+    );
+    synchronize_captions(&mut project, &[1030.0]);
+    let mut project: ProjectConfiguration =
+        serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+    project.timeline.as_mut().unwrap().segments[0].end = 1025.25;
+    synchronize_captions(&mut project, &[1030.0]);
+    let track = project.timeline.unwrap().caption_segments;
+    assert_eq!(track.len(), 1);
+    assert!((track[0].end - 1.00007).abs() < 1e-9);
+}
+
+#[test]
+fn separate_cuts_that_round_to_the_same_time_keep_the_second_piece() {
+    let mut project = boundary_project(
+        serde_json::json!([
+            {"start":1024.0,"end":1025.00007,"timescale":1.0},
+            {"start":1025.00007,"end":1025.00010,"timescale":1.0},
+            {"recordingSegment":1,"start":1.0,"end":5.0,"timescale":1.0}
+        ]),
+        0.5,
+        1.0001,
+    );
+    synchronize_captions(&mut project, &[1025.00010, 5.0]);
+    let track = project.timeline.unwrap().caption_segments;
+    assert_eq!(track.len(), 2);
+    assert!((track[1].end - 1.0001).abs() < 1e-9);
+}
+
+#[test]
+fn a_word_in_a_cross_recording_caption_keeps_the_full_hold() {
+    let mut project = boundary_project(
+        serde_json::json!([
+            {"recordingSegment":1,"start":1.0,"end":5.0,"timescale":1.0},
+            {"start":1024.0,"end":1025.00007,"timescale":1.0}
+        ]),
+        3.5,
+        6.00007,
+    );
+    project.timeline.as_mut().unwrap().text_segments = serde_json::from_value(serde_json::json!([
+        {"start":5.00005,"end":6.00005,"layout":"fullscreen"}
+    ]))
+    .unwrap();
+    project.captions.as_mut().unwrap().segments[0].words = vec![
+        CaptionWord {
+            text: "one".into(),
+            start: 3.5,
+            end: 3.9,
+        },
+        CaptionWord {
+            text: "two".into(),
+            start: 4.5,
+            end: 6.00007,
+        },
+    ];
+    synchronize_captions(&mut project, &[1025.00007, 5.0]);
+    let track = project.timeline.unwrap().caption_segments;
+    assert_eq!(track.len(), 2);
+    assert!((track[1].end - 6.00007).abs() < 1e-5);
 }

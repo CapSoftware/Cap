@@ -58,6 +58,7 @@ fn borrowed_caption_projection_matches_sanitized_copy() {
         .flat_map(|(index, start)| {
             times.iter().enumerate().flat_map(move |(other, end)| {
                 [false, true].map(|with_words| CaptionSegment {
+                    migrated_ends: None,
                     id: format!("caption-{index}-{other}-{with_words}"),
                     start: *start,
                     end: *end,
@@ -109,6 +110,7 @@ fn borrowed_projection_preserves_take_offsets_and_nonfinite_timestamps() {
         .map(|index| {
             let start = index as f32 * 0.5;
             CaptionSegment {
+                migrated_ends: None,
                 id: format!("caption-{index}"),
                 start,
                 end: start + 0.75,
@@ -145,6 +147,7 @@ fn benchmark_caption_projection_allocations() {
         .map(|index| {
             let start = index as f32 * 4.0;
             CaptionSegment {
+                migrated_ends: None,
                 id: format!("caption-{index}"),
                 start,
                 end: start + 4.0,
@@ -446,6 +449,7 @@ fn caption_overrides_match_owned_map_for_repeated_source_ids() {
     let captions: Vec<_> = ["shared", "plain", "", "shared::edlcustom"]
         .into_iter()
         .map(|id| CaptionSegment {
+            migrated_ends: None,
             id: id.into(),
             start: 0.0,
             end: 8.0,
@@ -504,6 +508,7 @@ fn caption_overrides_match_owned_map_for_repeated_source_ids() {
 #[test]
 fn caption_overrides_preserve_nonfinite_float_bits() {
     let captions = [CaptionSegment {
+        migrated_ends: None,
         id: "spoken".into(),
         start: 0.0,
         end: 4.0,
@@ -567,6 +572,7 @@ fn mapping_bounds_preserve_shared_edges_overlaps_duplicates_and_fallbacks() {
         .into_iter()
         .enumerate()
         .map(|(index, start)| CaptionSegment {
+            migrated_ends: None,
             id: format!("edge-{index}"),
             start: if with_words { -100.0 } else { start },
             end: if with_words { -99.0 } else { start + 2.5 },

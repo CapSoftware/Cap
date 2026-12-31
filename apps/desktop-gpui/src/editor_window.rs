@@ -7502,7 +7502,7 @@ fn caption_cut_parts(
         .iter()
         .enumerate()
         .find(|(_, segment)| segment.id == source_id)?;
-    let source_range = Some((f64::from(source.start), f64::from(source.end)));
+    let source_range = Some((f64::from(source.start), source.source_end()));
     let (split_source, _) = crate::transcription::map_edited_time_to_source(
         split_output,
         timeline,
@@ -7510,7 +7510,7 @@ fn caption_cut_parts(
         source_range,
         source.recording_clip,
     )?;
-    if split_source <= f64::from(source.start) || split_source >= f64::from(source.end) {
+    if split_source <= f64::from(source.start) || split_source >= source.source_end() {
         return None;
     }
     let split_source = split_source as f32;
@@ -7518,14 +7518,25 @@ fn caption_cut_parts(
     let mut tail = source.clone();
     head.end = split_source;
     tail.start = split_source;
+    if let Some(ends) = &mut head.migrated_ends {
+        ends.end = f64::from(split_source);
+        ends.words.clear();
+    }
+    if let Some(ends) = &mut tail.migrated_ends {
+        ends.words.clear();
+    }
     if !head.words.is_empty() {
         let words = std::mem::take(&mut head.words);
         tail.words.clear();
-        for word in words {
+        for (index, word) in words.into_iter().enumerate() {
             if word.start < split_source {
                 let mut value = word.clone();
                 value.end = value.end.min(split_source);
                 if value.end > value.start {
+                    if let Some(ends) = &mut head.migrated_ends {
+                        ends.words
+                            .push(source.source_word_end(index).min(f64::from(split_source)));
+                    }
                     head.words.push(value);
                 }
             }
@@ -7533,6 +7544,9 @@ fn caption_cut_parts(
                 let mut value = word;
                 value.start = value.start.max(split_source);
                 if value.end > value.start {
+                    if let Some(ends) = &mut tail.migrated_ends {
+                        ends.words.push(source.source_word_end(index));
+                    }
                     tail.words.push(value);
                 }
             }
@@ -7611,11 +7625,22 @@ fn prepare_caption_trim(
         match side {
             edits::TrimSide::Start if !prefix.words.is_empty() => {
                 source.start = prefix.start;
+                if let (Some(ends), Some(mut before)) =
+                    (&mut source.migrated_ends, prefix.migrated_ends)
+                {
+                    before.words.append(&mut ends.words);
+                    ends.words = before.words;
+                }
                 prefix.words.append(&mut source.words);
                 source.words = prefix.words;
             }
             edits::TrimSide::End if !suffix.words.is_empty() => {
                 source.end = suffix.end;
+                if let (Some(ends), Some(after)) = (&mut source.migrated_ends, suffix.migrated_ends)
+                {
+                    ends.end = after.end;
+                    ends.words.extend(after.words);
+                }
                 source.words.extend(suffix.words);
             }
             _ => {}
@@ -16340,6 +16365,7 @@ mod tests {
     fn a_tied_caption_drag_stops_at_its_clip_piece() {
         let durations = [10.0, 10.0];
         let caption = |recording_clip| cap_project::CaptionSegment {
+            migrated_ends: None,
             id: "caption-tied".into(),
             start: 12.0,
             end: 13.0,
@@ -18053,6 +18079,7 @@ mod tests {
             }),
             captions: Some(cap_project::CaptionsData {
                 segments: vec![cap_project::CaptionSegment {
+                    migrated_ends: None,
                     id: "spoken".into(),
                     start: 1.0,
                     end: 4.0,
@@ -18065,6 +18092,37 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn trimming_off_the_first_word_keeps_the_migrated_cut_on_the_second() {
+        let durations = &[1030.0];
+        let mut project = project_with_spoken_caption();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].start = 1024.0;
+        timeline.segments[0].end = 1025.00007;
+        let mut next = timeline.segments[0].clone();
+        next.start = 1025.00007;
+        next.end = 1030.0;
+        timeline.segments.push(next);
+        let captions = project.captions.as_mut().unwrap();
+        captions.source_timed = false;
+        let source = &mut captions.segments[0];
+        source.start = 0.0;
+        source.end = 1.00007;
+        source.words[0].start = 0.0;
+        source.words[0].end = 0.25;
+        source.words[1].start = 0.5;
+        source.words[1].end = source.end;
+        cap_project::synchronize_captions(&mut project, durations);
+        let trim =
+            prepare_caption_trim(&project, 0, 0.375, durations, edits::TrimSide::Start).unwrap();
+        trim.apply(&mut project).unwrap();
+        cap_project::synchronize_captions(&mut project, durations);
+        let track = project.timeline.unwrap().caption_segments;
+        assert_eq!(track.len(), 1);
+        assert_eq!(track[0].text, "world");
+        assert!((track[0].end - 1.00007).abs() < 1e-6);
     }
 
     #[test]
@@ -18417,6 +18475,7 @@ mod tests {
             }),
             captions: Some(cap_project::CaptionsData {
                 segments: vec![cap_project::CaptionSegment {
+                    migrated_ends: None,
                     id: "spoken".into(),
                     start: 1.0,
                     end: 4.0,
@@ -19569,6 +19628,7 @@ mod tests {
             editor.update(cx, |editor, cx| {
                 editor.project.captions = Some(cap_project::CaptionsData {
                     segments: vec![cap_project::CaptionSegment {
+                        migrated_ends: None,
                         id: "said".into(),
                         start: 6.0,
                         end: 7.0,
@@ -19645,6 +19705,7 @@ mod tests {
             editor.update(cx, |editor, _| {
                 editor.project.captions = Some(cap_project::CaptionsData {
                     segments: vec![cap_project::CaptionSegment {
+                        migrated_ends: None,
                         id: "said".into(),
                         start: 6.0,
                         end: 7.0,

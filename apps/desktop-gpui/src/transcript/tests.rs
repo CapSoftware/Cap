@@ -34,6 +34,7 @@ fn captions(words: &[(&str, f64, f64)]) -> CaptionsData {
         .chunks(6)
         .enumerate()
         .map(|(index, chunk)| CaptionSegment {
+            migrated_ends: None,
             id: format!("segment-{index}"),
             start: chunk[0].1 as f32,
             end: chunk[chunk.len() - 1].2 as f32,
