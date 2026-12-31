@@ -3171,10 +3171,6 @@ fn map_edited_time_to_piece(
         let edited_end =
             mapping.edited_start + (mapping.source_end - mapping.source_start) / mapping.timescale;
         if edited_time >= mapping.edited_start && edited_time <= edited_end {
-            let hit = (
-                mapping.source_start + (edited_time - mapping.edited_start) * mapping.timescale,
-                piece,
-            );
             let tied = recording_clip == Some(segment.recording_clip);
             // A tied caption lives in its clip's held tail; any other reaches
             // a clip only up to its media end.
@@ -3182,6 +3178,18 @@ fn map_edited_time_to_piece(
                 Some(end) if !tied => mapping.source_end.min(end),
                 _ => mapping.source_end,
             };
+            // Inverting a long output offset can push an exact media edge
+            // into the held tail and incorrectly tie the caption to this clip.
+            let source_time = if edited_time == edited_end {
+                mapping.source_end
+            } else if edited_time
+                == mapping.edited_start + (reach_end - mapping.source_start) / mapping.timescale
+            {
+                reach_end
+            } else {
+                mapping.source_start + (edited_time - mapping.edited_start) * mapping.timescale
+            };
+            let hit = (source_time, piece);
             let overlaps = source_range.is_some_and(|(range_start, range_end)| {
                 range_start < reach_end && range_end > mapping.source_start
             });
@@ -5182,6 +5190,35 @@ mod tests {
             (source[0].start, source[0].end, source[0].recording_clip),
             (9.0, 10.0, Some(0))
         );
+    }
+
+    #[test]
+    fn resizing_the_start_at_a_media_boundary_keeps_the_caption_untied() {
+        let end = 1.00007;
+        let durations = [end, 1000.];
+        for clip_end in [end, end + 0.5] {
+            let mut segment = caption("caption-test", 0.25, end as f32, &[]);
+            segment.migrated_ends = Some(Box::new(cap_project::MigratedCaptionEnds {
+                end,
+                words: vec![],
+            }));
+            let mut project = held_tail_project(
+                serde_json::json!({
+                    "segments":[
+                        {"recordingSegment":1,"start":0.,"end":1000.,"timescale":1.},
+                        {"recordingSegment":0,"start":0.,"end":clip_end,"timescale":1.}
+                    ], "zoomSegments":[]
+                }),
+                vec![segment],
+            );
+            cap_project::synchronize_captions(&mut project, &durations);
+            project.timeline.as_mut().unwrap().caption_segments[0].start = 1000.5;
+            write_caption_edit_to_source(&mut project, 0, &durations);
+            let saved = &project.captions.as_ref().unwrap().segments[0];
+            assert_eq!(saved.start, 0.5);
+            assert_eq!(saved.source_end(), end);
+            assert_eq!(saved.recording_clip, None);
+        }
     }
 
     #[test]

@@ -545,15 +545,27 @@ impl TranscriptEdl {
         if word.is_empty() {
             return self.source_to_output(word.end);
         }
-        let end = self.audible_part(word)?.end;
-        let mapping = self
-            .mappings
-            .iter()
-            .find(|mapping| mapping.source_start < end && end <= mapping.source_end)?;
-        Some(editor_edits::effective_to_output(
-            &self.holds,
-            mapping.effective_at(end),
-        ))
+        let heard = self.audible_part(word)?;
+        // An earlier trim can play just the tail. Follow the occurrence
+        // containing the audible start, including any later split pieces.
+        let mut reached = heard.start;
+        let mut output: Option<f64> = None;
+        for mapping in &self.mappings {
+            if output.is_none() && mapping.source_start > heard.start {
+                continue;
+            }
+            let end = heard.end.min(mapping.source_end);
+            if end <= reached || end <= mapping.source_start {
+                continue;
+            }
+            reached = end;
+            let until = mapping.effective_at(end);
+            output = Some(output.map_or(until, |previous| previous.max(until)));
+            if reached == heard.end {
+                break;
+            }
+        }
+        output.map(|time| editor_edits::effective_to_output(&self.holds, time))
     }
 
     pub fn source_pieces(&self, output: Range<f64>) -> Option<Vec<Range<f64>>> {

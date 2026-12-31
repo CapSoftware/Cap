@@ -1023,6 +1023,29 @@ fn a_restore_that_fails_part_way_changes_nothing() {
 }
 
 #[test]
+fn playback_skips_an_earlier_copy_of_the_word_tail() {
+    let doc = TranscriptDoc::build(&captions(&[("hello", 1., 4.)]));
+    for (last, expected) in [(8., 6.), (3., 5.)] {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments":[
+                {"start":2.,"end":4.,"timescale":1.},
+                {"start":0.,"end":last,"timescale":1.}
+            ], "zoomSegments":[]
+        }))
+        .unwrap();
+        let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
+        assert_eq!(edl.output_start_of(&doc.voiced[0]), Some(3.));
+        assert_eq!(edl.output_end_of(&doc.voiced[0]), Some(expected));
+        let mut tail = timeline.segments[0].clone();
+        tail.start = 3.;
+        tail.end = 8.;
+        timeline.segments.push(tail);
+        let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
+        assert_eq!(edl.output_end_of(&doc.voiced[0]), Some(6.));
+    }
+}
+
+#[test]
 fn partly_trimmed_words_map_to_their_surviving_part() {
     let words = [
         ("first", 0.5, 1.0),

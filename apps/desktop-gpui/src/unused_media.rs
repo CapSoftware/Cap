@@ -289,12 +289,13 @@ fn remap_captions(
             let at_start = |start: f32, end: f64| {
                 let time = f64::from(start);
                 let rounded = at(time) as f32;
-                if shift.is_some() || rounded >= end as f32 {
+                if shift.is_some() || f64::from(rounded) >= end {
                     return rounded;
                 }
                 let count = retained_starts.partition_point(|&(old, _)| old <= time);
                 retained_starts[..count]
                     .last()
+                    .filter(|&&(_, lower)| f64::from(lower) < end)
                     .map_or(rounded, |&(_, lower)| rounded.max(lower))
             };
             let removed_range =
