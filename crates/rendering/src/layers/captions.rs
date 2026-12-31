@@ -594,7 +594,6 @@ const CUSTOM_CAPTION_FAMILY: &str = "Cap Custom Caption Font";
 struct CustomCaptionFont {
     path: Option<PathBuf>,
     faces: Vec<fontdb::ID>,
-    weights: Vec<Weight>,
 }
 
 impl CustomCaptionFont {
@@ -604,7 +603,6 @@ impl CustomCaptionFont {
         if self.path.as_deref() == path {
             return false;
         }
-        self.weights.clear();
         for face in self.faces.drain(..) {
             font_system.db_mut().remove_face(face);
         }
@@ -622,14 +620,23 @@ impl CustomCaptionFont {
         let mut file_faces = fontdb::Database::new();
         file_faces.load_font_source(fontdb::Source::Binary(Arc::new(data)));
         let db = font_system.db_mut();
-        for face in file_faces.faces() {
-            self.weights.push(face.weight);
-            let mut face = face.clone();
-            face.families = vec![(
-                CUSTOM_CAPTION_FAMILY.to_string(),
-                fontdb::Language::English_UnitedStates,
-            )];
-            db.push_face_info(face);
+        for requested in [Weight::NORMAL, Weight::MEDIUM, Weight::BOLD] {
+            let Some(nearest) = file_faces
+                .faces()
+                .map(|face| face.weight)
+                .min_by_key(|available| available.0.abs_diff(requested.0))
+            else {
+                continue;
+            };
+            for face in file_faces.faces().filter(|face| face.weight == nearest) {
+                let mut face = face.clone();
+                face.weight = requested;
+                face.families = vec![(
+                    CUSTOM_CAPTION_FAMILY.to_string(),
+                    fontdb::Language::English_UnitedStates,
+                )];
+                db.push_face_info(face);
+            }
         }
         self.faces = db
             .faces()
@@ -651,12 +658,7 @@ impl CustomCaptionFont {
             let (family, weight) = overlay_face(fallback, weight);
             (FamilyOwned::new(family), weight)
         } else {
-            let weight = self
-                .weights
-                .iter()
-                .copied()
-                .min_by_key(|available| u32::from(available.0).abs_diff(weight))
-                .unwrap_or(Weight::NORMAL);
+            let (_, weight) = overlay_face("System Sans-Serif", weight);
             (FamilyOwned::Name(CUSTOM_CAPTION_FAMILY.into()), weight)
         }
     }
@@ -1964,7 +1966,9 @@ pub(super) mod custom_font_tests {
 
         assert!(font.sync(&mut font_system, Some(&path)));
         let (family, weight) = font.face("System Sans-Serif", 600);
-        assert_eq!(weight, Weight::BOLD);
+        assert_eq!(weight, Weight::MEDIUM);
+        assert_eq!(font.face("System Sans-Serif", 400).1, Weight::NORMAL);
+        assert_eq!(font.face("System Sans-Serif", 700).1, Weight::BOLD);
         assert_eq!(family, FamilyOwned::Name(CUSTOM_CAPTION_FAMILY.into()));
         assert!(font_system.db().len() > system_faces);
         assert!(
