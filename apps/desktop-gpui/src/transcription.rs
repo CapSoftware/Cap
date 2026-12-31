@@ -3574,6 +3574,7 @@ pub fn apply_caption_result(
         segments.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
 
+    project.trimmed_captions.clear();
     for track in &mut timeline.caption_segments {
         track.display_offsets = None;
     }

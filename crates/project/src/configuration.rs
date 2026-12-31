@@ -2701,6 +2701,14 @@ impl CaptionDisplayOffsets {
 
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct TrimmedCaption {
+    pub recording_clip: u32,
+    pub clip_range: [f64; 2],
+    pub track: CaptionTrackSegment,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
     // An untouched neighbour supplies the original outer edge when two clips merge.
     #[serde(skip)]
@@ -3944,6 +3952,8 @@ pub struct ProjectConfiguration {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlay_order_with_shapes: Vec<OverlayTrack>,
     pub captions: Option<CaptionsData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trimmed_captions: Vec<TrimmedCaption>,
     pub keyboard: Option<KeyboardData>,
     pub clips: Vec<ClipConfiguration>,
     pub annotations: Vec<Annotation>,
@@ -4068,6 +4078,7 @@ impl Default for ProjectConfiguration {
             overlay_order: Vec::new(),
             overlay_order_with_shapes: Vec::new(),
             captions: Default::default(),
+            trimmed_captions: Vec::new(),
             keyboard: Default::default(),
             clips: Default::default(),
             annotations: Default::default(),

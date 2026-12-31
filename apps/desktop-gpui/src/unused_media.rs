@@ -646,6 +646,43 @@ pub(crate) fn plan(snapshot: &Snapshot, probes: &[SegmentProbe]) -> Result<Plan,
             .as_mut()
             .ok_or(Skip::Invalid)?
             .caption_segments;
+        let rebase = |offset: &mut cap_project::CaptionDisplayOffsets, recording: u32| {
+            let Some(index) = remap_index(recording, &removed) else {
+                return;
+            };
+            let old_origin = old_durations.iter().take(recording as usize).sum();
+            let new_origin = new_durations.iter().take(index as usize).sum();
+            offset.rebase_trim_anchors(old_origin, new_origin);
+        };
+        if let Some(old) = config.timeline.as_ref() {
+            for track in tracks.iter_mut() {
+                if let Some(offset) = &mut track.display_offsets
+                    && let Some(clip) = old.segments.get(offset.clip_index)
+                {
+                    rebase(offset, clip.recording_clip);
+                }
+            }
+        }
+        new_config.trimmed_captions.retain_mut(|saved| {
+            let Some(index) = remap_index(saved.recording_clip, &removed) else {
+                return false;
+            };
+            if let Some(offset) = &mut saved.track.display_offsets {
+                rebase(offset, saved.recording_clip);
+            }
+            let shift: f64 = old_durations
+                .iter()
+                .take(saved.recording_clip as usize)
+                .enumerate()
+                .filter(|(i, _)| removed.contains(i))
+                .map(|(_, d)| d)
+                .sum();
+            for time in saved.track.cleared_word_times.iter_mut().flatten() {
+                *time = (f64::from(*time) - shift) as f32;
+            }
+            saved.recording_clip = index;
+            true
+        });
         captions.segments = remap_captions(&captions.segments, tracks, &old_durations, &removed);
     }
 

@@ -7524,18 +7524,8 @@ impl EditorWindow {
         let Some((from, _)) = self.ghost_clip_boxes_for(draft) else {
             return;
         };
-        let committed = self.edit(
-            |timeline| {
-                let Some(segment) = timeline.segments.get_mut(draft.index) else {
-                    return false;
-                };
-                if segment.start == draft.start && segment.end == draft.end {
-                    return false;
-                }
-                segment.start = draft.start;
-                segment.end = draft.end;
-                true
-            },
+        let committed = self.edit_timeline_project(
+            |project| project.trim_clip_bounds(draft.index, draft.start, draft.end),
             window,
             cx,
         );
@@ -7917,6 +7907,26 @@ fn split_caption_segment(
     let Some(captions) = project.captions.as_mut() else {
         return false;
     };
+    let [head, tail] = &parts;
+    for track in &mut timeline.caption_segments {
+        let Some(offset) = track.display_offsets else {
+            continue;
+        };
+        if cap_project::source_caption_id(&track.id) != head.id
+            || original.projected_clip == Some(offset.clip_index)
+        {
+            continue;
+        }
+        let has_piece = |id: &str| {
+            projected.iter().any(|piece| {
+                cap_project::source_caption_id(&piece.id) == id
+                    && piece.projected_clip == Some(offset.clip_index)
+            })
+        };
+        if has_piece(&tail.id) && !has_piece(&head.id) {
+            track.id.clone_from(&tail.id);
+        }
+    }
     captions.segments.splice(source_index..=source_index, parts);
     true
 }
@@ -9137,6 +9147,7 @@ impl EditorWindow {
                 }
                 if let Some(timeline) = self.project.timeline.as_mut() {
                     timeline.caption_segments.clear();
+                    self.project.trimmed_captions.clear();
                 }
                 self.tracks.caption = false;
             }
@@ -18431,6 +18442,30 @@ mod tests {
             assert_eq!((tracks[0].start, tracks[0].end), (5., middle));
             assert_eq!((tracks[1].start, tracks[1].end), (middle, end));
         }
+    }
+
+    #[test]
+    fn splitting_the_first_caption_keeps_a_later_clips_move() {
+        let mut project = project_with_spoken_caption();
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            2.5,
+            Some(0)
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let right = &mut project.timeline.as_mut().unwrap().caption_segments[1];
+        (right.start, right.end) = (4., 5.);
+        assert!(project.save_caption_display_timing(1, &[10.]));
+        assert!(split_caption_segment(&mut project, 0, 0.5, &[10.]));
+        let loaded = reload_caption_project(&project);
+        let right = loaded
+            .timeline
+            .as_ref()
+            .unwrap()
+            .caption_segments
+            .last()
+            .unwrap();
+        assert_eq!((right.start, right.end), (4., 5.));
     }
 
     fn stretched_caption_split_at_pause() -> ProjectConfiguration {
