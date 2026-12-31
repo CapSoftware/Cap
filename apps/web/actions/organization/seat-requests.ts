@@ -541,13 +541,24 @@ export async function approveSeatRequest(input: {
 
 				let seatAdded = false;
 				if (confirmedQuantity !== undefined) {
-					seatAdded = await buySeatForApproval(
+					// A seat freed since the confirmation is used instead. A plain
+					// read: the purchase writes the owner's row on another
+					// connection, which a lock taken here would block.
+					const before = await loadSeatPool(
 						tx,
 						organizationId,
-						access,
+						access.ownerId,
 						user.id,
-						confirmedQuantity,
+						false,
 					);
+					if (before.spareSeats <= 0)
+						seatAdded = await buySeatForApproval(
+							tx,
+							organizationId,
+							access,
+							user.id,
+							confirmedQuantity,
+						);
 				}
 
 				const pool = await loadSeatPool(
