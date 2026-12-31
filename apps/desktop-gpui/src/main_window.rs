@@ -1610,15 +1610,16 @@ fn matching_microphone_preview(
     ready.filter(|ready| !ready.peek().is_some_and(Result::is_err))
 }
 
-fn reuse_reopened_microphone(config: &mut recording::StartConfig, feeds: &Feeds) {
-    // A storage or upload prompt can reopen an exclusive device after the shortcut probe.
-    if config.mic_feed.is_none()
-        && let Some(ready) = matching_microphone_preview(
-            config.microphone.as_deref(),
-            feeds.microphone.as_deref(),
-            feeds.input_readiness().microphone,
-        )
-        && let Some(actor) = feeds.mic_actor()
+pub(crate) fn refresh_recording_microphone(config: &mut recording::StartConfig, feeds: &Feeds) {
+    // Prompts can reopen an exclusive mic, and Settings can park it again during Wayland preflight.
+    if feeds.mic_input_released() {
+        config.mic_feed = None;
+        config.input_readiness.microphone = None;
+    } else if let Some(ready) = matching_microphone_preview(
+        config.microphone.as_deref(),
+        feeds.microphone.as_deref(),
+        feeds.input_readiness().microphone,
+    ) && let Some(actor) = feeds.mic_actor()
     {
         config.mic_feed = Some(actor);
         config.input_readiness.microphone = Some(ready);
@@ -4104,7 +4105,6 @@ impl MainWindow {
                         if !allowed {
                             return;
                         }
-                        reuse_reopened_microphone(&mut config, Feeds::global(cx).read(cx));
                         app_windows::begin_recording(config, cx);
                     });
                 })
@@ -11271,6 +11271,28 @@ mod remembered_device_tests {
             panic!("the live probe should allow the selected microphone");
         };
         assert!(config.input_readiness.microphone.is_some());
+    }
+
+    #[gpui::test]
+    fn parking_a_preview_during_preflight_discards_its_pending_setup(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures_util::FutureExt as _;
+
+        cx.update(|cx| {
+            let feeds = Feeds::init(cx);
+            let mut config = start_config(Some("Desk"));
+            config.input_readiness.microphone = Some(std::future::pending().boxed().shared());
+            feeds.update(cx, |feeds, cx| {
+                feeds.microphone = config.microphone.clone();
+                feeds.release_inputs(cx);
+            });
+
+            refresh_recording_microphone(&mut config, feeds.read(cx));
+            assert_eq!(config.microphone.as_deref(), Some("Desk"));
+            assert!(config.input_readiness.microphone.is_none());
+            assert!(config.mic_feed.is_none());
+        });
     }
 
     #[test]
