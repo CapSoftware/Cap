@@ -112,7 +112,7 @@ const FolderPage = async (props: {
 		return (
 			<div>
 				<div className="flex flex-wrap gap-2 items-center mb-10">
-					{canManageCollection && (
+					{canManageCollection && orgId === user.activeOrganizationId && (
 						<NewSubfolderButton
 							parentFolderId={params.folderId}
 							spaceId={params.spaceId}

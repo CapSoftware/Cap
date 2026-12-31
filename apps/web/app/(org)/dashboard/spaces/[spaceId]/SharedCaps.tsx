@@ -192,6 +192,11 @@ export const SharedCaps = ({
 	const canManageCurrentSharedCollection = spaceData
 		? canManageCurrentSpace
 		: canManageCurrentOrganization;
+	const canCreateFolder =
+		canManageCurrentSharedCollection &&
+		activeOrganization != null &&
+		activeOrganization.organization.id ===
+			(spaceData?.organizationId ?? organizationData?.id);
 	const moveLocation = spaceData
 		? ({ type: "space", spaceId } as const)
 		: ({ type: "organization" } as const);
@@ -389,7 +394,7 @@ export const SharedCaps = ({
 		return (
 			<div className="flex relative flex-col w-full h-full">
 				{spaceSettingsDialog}
-				{canManageCurrentSharedCollection && (
+				{canCreateFolder && (
 					<NewFolderDialog
 						open={openNewFolderDialog}
 						spaceId={spaceId}
@@ -441,7 +446,7 @@ export const SharedCaps = ({
 							}
 						/>
 					)}
-					{canManageCurrentSharedCollection && (
+					{canCreateFolder && (
 						<Button
 							onClick={() => setOpenNewFolderDialog(true)}
 							size="sm"
@@ -501,7 +506,7 @@ export const SharedCaps = ({
 						: "Drop on a folder to move"
 				}
 			/>
-			{canManageCurrentSharedCollection && (
+			{canCreateFolder && (
 				<NewFolderDialog
 					open={openNewFolderDialog}
 					spaceId={spaceId}
@@ -572,7 +577,7 @@ export const SharedCaps = ({
 						spaceId={spaceId}
 					/>
 				)}
-				{canManageCurrentSharedCollection && (
+				{canCreateFolder && (
 					<Button
 						onClick={() => setOpenNewFolderDialog(true)}
 						size="sm"
