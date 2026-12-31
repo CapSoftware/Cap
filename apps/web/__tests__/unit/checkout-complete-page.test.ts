@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import CheckoutCompletePage from "@/app/(site)/checkout/complete/page";
 
 const retrieve = vi.hoisted(() => vi.fn());
@@ -11,13 +11,8 @@ vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" },
 	serverEnv: () => ({ VERCEL_ENV: "production" }),
 }));
-vi.mock("@cap/database/auth/session", () => ({
-	getCurrentUser: async () => ({
-		id: "user",
-		email: "guest@example.com",
-		stripeCustomerId: "cus_buyer",
-	}),
-}));
+const getCurrentUser = vi.hoisted(() => vi.fn());
+vi.mock("@cap/database/auth/session", () => ({ getCurrentUser }));
 vi.mock("next/navigation", () => ({
 	redirect: (url: string) => {
 		throw new Error(url);
@@ -41,6 +36,15 @@ vi.mock("@/components/pages/checkout/SwitchAccountButton", () => ({
 	SwitchAccountButton: () => "Switch account",
 }));
 vi.mock("@/components/pages/HomeTwo/theme", () => ({ BTN_PRIMARY: "" }));
+
+const buyer = {
+	id: "user",
+	email: "guest@example.com",
+	stripeCustomerId: "cus_buyer",
+};
+beforeEach(() => {
+	getCurrentUser.mockResolvedValue(buyer);
+});
 
 const session = {
 	id: "cs_test",
@@ -82,6 +86,34 @@ describe("checkout verification", () => {
 		expect(html).toContain("View invoice");
 		expect(html).not.toContain("Try again");
 	});
+	it.each([null, "cus_previous"])(
+		"keeps the same checkout available while the guest account links from %s",
+		async (stripeCustomerId) => {
+			const checkout = {
+				...session,
+				customer: "cus_buyer",
+				customer_details: { email: "Guest@example.com" },
+				invoice: {
+					status: "open",
+					hosted_invoice_url: "https://invoice.stripe.com/secret",
+				},
+			};
+			getCurrentUser.mockResolvedValueOnce({ ...buyer, stripeCustomerId });
+			retrieve.mockResolvedValueOnce(checkout).mockResolvedValueOnce(checkout);
+
+			const waiting = await render();
+			expect(waiting).toContain('href="/checkout/complete?session_id=cs_test"');
+			expect(waiting).toContain("Check payment status");
+			expect(waiting).toContain("Contact support");
+			expect(waiting).not.toContain("Switch account");
+			expect(waiting).not.toContain("Try again");
+			expect(waiting).not.toContain(checkout.invoice.hosted_invoice_url);
+
+			const linked = await render();
+			expect(linked).toContain("View invoice");
+			expect(linked).toContain(checkout.invoice.hosted_invoice_url);
+		},
+	);
 	it("recognizes a guest account linked by the webhook", async () => {
 		retrieve.mockResolvedValueOnce({
 			...session,
@@ -131,24 +163,32 @@ it.each(["open", "uncollectible"])(
 );
 
 it.each([
-	{ customer: "cus_buyer", subscription: { status: "canceled" } },
 	{
+		status: "open",
+		customer: "cus_buyer",
+		subscription: { status: "canceled" },
+	},
+	{ status: "uncollectible", customer: "cus_unlinked" },
+	{
+		status: "open",
 		customer: "cus_unlinked",
-		customer_details: { email: "Guest@example.com" },
+		subscription: { status: "incomplete_expired" },
 	},
 ])(
-	"routes unresolved balances to support without exposing the invoice",
-	async (details) => {
+	"keeps support available for a $status invoice with $customer",
+	async ({ status, ...details }) => {
 		retrieve.mockResolvedValueOnce({
 			...session,
 			...details,
+			customer_details: { email: "Guest@example.com" },
 			invoice: {
-				status: "open",
+				status,
 				hosted_invoice_url: "https://invoice.stripe.com/secret",
 			},
 		});
 		const html = await render();
 		expect(html).toContain("Contact support");
+		expect(html).not.toContain("Check payment status");
 		expect(html).not.toContain("Switch account");
 		expect(html).not.toContain("https://invoice.stripe.com/secret");
 	},

@@ -46,6 +46,8 @@ async function loadSession(sessionId: string | undefined) {
 	}
 }
 
+const supportHref = "mailto:hello@cap.so?subject=Checkout%20payment";
+
 const retryPath = (session: CheckoutSession) => {
 	const environment: CheckoutEnvironment =
 		serverEnv().VERCEL_ENV === "production" ? "production" : "development";
@@ -122,7 +124,7 @@ export default async function CheckoutCompletePage(props: {
 		user.email.toLowerCase() === session.customer_details?.email?.toLowerCase();
 	const needsHelp =
 		(payable && ended) ||
-		unlinkedGuest ||
+		(unlinkedGuest && invoice?.status === "uncollectible") ||
 		(invoice?.status === "void" && !!session.subscription && !ended);
 	const failed =
 		!payable &&
@@ -233,14 +235,12 @@ export default async function CheckoutCompletePage(props: {
 						<p className="mt-2.5 mb-4 text-[15px] leading-[1.5] text-[rgba(17,17,17,0.66)]">
 							{needsHelp
 								? "Contact support to check this invoice and restore access before paying or starting another subscription."
-								: "If the payment failed, use the invoice or the link in your payment email to retry it."}
+								: unlinkedGuest
+									? "Your invoice may take a moment to appear on your account. Check again shortly."
+									: "If the payment failed, use the invoice or the link in your payment email to retry it."}
 						</p>
 						<a
-							href={
-								needsHelp
-									? "mailto:hello@cap.so?subject=Checkout%20payment"
-									: paymentUrl || statusHref
-							}
+							href={needsHelp ? supportHref : paymentUrl || statusHref}
 							className={classNames(BTN_PRIMARY, "w-full")}
 						>
 							{needsHelp
@@ -252,7 +252,11 @@ export default async function CheckoutCompletePage(props: {
 						{payable &&
 							!needsHelp &&
 							!ownsSession &&
-							(user ? (
+							(unlinkedGuest ? (
+								<a href={supportHref} className="mt-4 block text-center">
+									Contact support
+								</a>
+							) : user ? (
 								<SwitchAccountButton
 									loginHref={invoiceLogin}
 									className="mt-4 w-full"
