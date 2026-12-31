@@ -47,6 +47,8 @@ function recorderErrorName(event: Event) {
 }
 
 type RecordingStage =
+	| "hidden"
+	| "resume"
 	| "no_type"
 	| "record"
 	| "ended"
@@ -69,7 +71,13 @@ class RecordingFailure extends Error {
 		},
 		readonly mimeType = details.recorderType,
 	) {
-		super(recordingError);
+		super(
+			details.stage === "hidden"
+				? "The video stopped because you left this tab. Keep it open and try again."
+				: details.stage === "resume"
+					? "This browser couldn't resume the video. Keep this tab visible and try again."
+					: recordingError,
+		);
 	}
 }
 
@@ -386,9 +394,11 @@ export const SpeedController = () => {
 			videoRef.current = video;
 			let wasHidden = document.hidden;
 			tab.wasHidden ||= wasHidden;
+			let onVisibilityChange: (() => void) | undefined;
 			const rememberHidden = () => {
 				wasHidden ||= document.hidden;
 				tab.wasHidden ||= document.hidden;
+				onVisibilityChange?.();
 			};
 			document.addEventListener("visibilitychange", rememberHidden);
 			video.src = videoUrl;
@@ -504,14 +514,16 @@ export const SpeedController = () => {
 						}
 					}
 
-					const recorder = new MediaRecorder(stream, {
-						mimeType: selectedMimeType,
-						videoBitsPerSecond: 5000000,
-					});
-					mediaRecorderRef.current = recorder;
-
+					const createRecorder = () =>
+						new MediaRecorder(stream, {
+							mimeType: selectedMimeType,
+							videoBitsPerSecond: 5000000,
+						});
+					let recorder = createRecorder();
+					let recorderStarted = false;
 					let activeMimeType = "";
-					recorder.onstart = () => {
+					const onStart = () => {
+						recorderStarted = true;
 						activeMimeType = recorder.mimeType;
 					};
 					const recordingFailure = (stage: RecordingStage, event?: Event) =>
@@ -534,9 +546,9 @@ export const SpeedController = () => {
 						if (animationFrameId !== undefined)
 							cancelAnimationFrame(animationFrameId);
 						if (endDelayTimeout !== undefined) clearTimeout(endDelayTimeout);
-						if (recorder.state === "recording") recorder.stop();
+						if (recorder.state !== "inactive") recorder.stop();
 					};
-					recorder.ondataavailable = (e) => {
+					const onData = (e: BlobEvent) => {
 						if (settled) return;
 						if (e.data.size > 0) {
 							recordedChunksRef.current.push(e.data);
@@ -546,14 +558,23 @@ export const SpeedController = () => {
 						else if (flushing) stopAfterChunk();
 					};
 
-					recorder.onstop = () => {
+					const onStop = () => {
 						if (settled) return;
+						if (
+							!stopping &&
+							recorder.state === "inactive" &&
+							!video.ended &&
+							wasHidden &&
+							!flushing
+						) {
+							discardRecording(recordingFailure("resume"));
+							return;
+						}
 						recorder.onerror = null;
 						if (
 							emptyFinalChunk &&
 							flushedBytes === 0 &&
 							isSafari &&
-							!wasHidden &&
 							!document.hidden
 						) {
 							discardRecording(
@@ -597,6 +618,7 @@ export const SpeedController = () => {
 							fileSize: file?.size,
 							outputSize: blob.size,
 							retried: !!retryType,
+							wasHidden: tab.wasHidden,
 							recorderType: selectedMimeType,
 							speedFactor: selectedSpeed,
 						});
@@ -610,6 +632,14 @@ export const SpeedController = () => {
 
 					const finishProcessing = () => {
 						if (settled || flushing) return;
+						if (recorder.state === "paused") {
+							try {
+								recorder.resume();
+							} catch {
+								resumeFailed();
+								return;
+							}
+						}
 						flushing = true;
 						video.onended = null;
 						if (safetyTimeout !== undefined) clearTimeout(safetyTimeout);
@@ -638,7 +668,7 @@ export const SpeedController = () => {
 					let lastFrameTime = 0;
 
 					const renderFrame = () => {
-						if (settled || flushing) return;
+						if (settled || flushing || recorder.state === "paused") return;
 						if (video.readyState >= 2) {
 							const currentTime = video.currentTime;
 							const currentProgress = (currentTime / duration) * 100;
@@ -668,6 +698,13 @@ export const SpeedController = () => {
 						}
 					};
 
+					const stopRecorder = () => {
+						recorder.onstart = null;
+						recorder.onerror = null;
+						recorder.ondataavailable = null;
+						recorder.onstop = null;
+						if (recorder.state !== "inactive") recorder.stop();
+					};
 					const discardRecording = (err: unknown) => {
 						if (settled) return;
 						if (safetyTimeout !== undefined) {
@@ -679,10 +716,7 @@ export const SpeedController = () => {
 						if (animationFrameId !== undefined) {
 							cancelAnimationFrame(animationFrameId);
 						}
-						recorder.onerror = null;
-						recorder.ondataavailable = null;
-						recorder.onstop = null;
-						if (recorder.state === "recording") recorder.stop();
+						stopRecorder();
 						for (const track of stream.getTracks?.() ?? []) {
 							track.stop?.();
 						}
@@ -695,7 +729,7 @@ export const SpeedController = () => {
 						discardRecording(
 							new DOMException("Processing cancelled", "AbortError"),
 						);
-					recorder.onerror = (event) => {
+					const onError = (event: Event) => {
 						const stage = stopping
 							? "stop"
 							: flushing
@@ -707,37 +741,109 @@ export const SpeedController = () => {
 					};
 					video.onerror = () => discardRecording(new VideoLoadError(video));
 
-					recorder.start(1000);
-					video
-						.play()
-						.then(() => {
-							if (!settled && !flushing) {
-								animationFrameId = requestAnimationFrame(renderFrame);
-							}
-						})
-						.catch((err) => {
-							console.error("Error playing video:", err);
-							discardRecording(err);
-						});
-
-					safetyTimeout = setTimeout(
-						() => {
-							if (recorder.state === "recording") {
-								console.log("Safety timeout reached, forcing completion");
-								finishProcessing();
-							}
-						},
-						totalDuration * 1000 + 5000,
-					);
-
-					video.onended = () => {
-						if (safetyTimeout !== undefined) {
-							clearTimeout(safetyTimeout);
-						}
-						endDelayTimeout = setTimeout(() => {
-							finishProcessing();
-						}, 500);
+					let remaining = totalDuration * 1000 + 5000;
+					let deadline = 0;
+					let generation = 0;
+					const resumeFailed = () =>
+						discardRecording(recordingFailure("resume"));
+					const onEnded = () => {
+						if (settled || flushing || endDelayTimeout !== undefined) return;
+						generation++;
+						clearTimeout(safetyTimeout);
+						endDelayTimeout = setTimeout(finishProcessing, 500);
 					};
+					video.onended = onEnded;
+					const runTimer = () => {
+						deadline = performance.now() + remaining;
+						safetyTimeout = setTimeout(() => {
+							if (recorder.state === "recording") finishProcessing();
+						}, remaining);
+					};
+
+					const startRecording = () => {
+						mediaRecorderRef.current = recorder;
+						recorder.onstart = onStart;
+						recorder.ondataavailable = onData;
+						recorder.onstop = onStop;
+						recorder.onerror = onError;
+						recorder.start(1000);
+					};
+					const play = async (resuming: boolean) => {
+						const current = ++generation;
+						const stale = () => settled || flushing || current !== generation;
+						try {
+							if (resuming) {
+								clearTimeout(safetyTimeout);
+								safetyTimeout = setTimeout(resumeFailed, 4000);
+								if (audioContext && audioContext.state !== "running")
+									await startToolAudio(audioContext, signal);
+								if (stale()) return;
+							}
+							const continuing = recorder.state === "paused";
+							if (!continuing) startRecording();
+							await video.play();
+							if (stale()) return;
+							if (resuming) {
+								if (video.readyState >= 2)
+									ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+								if (continuing) recorder.resume();
+								clearTimeout(safetyTimeout);
+								runTimer();
+							}
+							animationFrameId = requestAnimationFrame(renderFrame);
+						} catch (error) {
+							if (stale()) return;
+							if (resuming) resumeFailed();
+							else discardRecording(error);
+						}
+					};
+
+					onVisibilityChange = () => {
+						if (
+							settled ||
+							flushing ||
+							(recorder.state === "inactive" && recorderStarted)
+						)
+							return;
+						if (video.ended) {
+							if (!document.hidden) onEnded();
+							return;
+						}
+						if (!document.hidden) {
+							if (recorder.state !== "recording") void play(true);
+							return;
+						}
+						if (isSafari && hasAudio) {
+							discardRecording(recordingFailure("hidden"));
+							return;
+						}
+						generation++;
+						clearTimeout(safetyTimeout);
+						if (deadline) remaining = Math.max(0, deadline - performance.now());
+						deadline = 0;
+						if (animationFrameId !== undefined)
+							cancelAnimationFrame(animationFrameId);
+						try {
+							if (recorder.state === "recording") {
+								if (recorderStarted) {
+									recorder.pause();
+								} else {
+									// Pausing before the start event can produce a corrupt MP4 in Chrome.
+									stopRecorder();
+									recorder = createRecorder();
+									video.currentTime = start;
+								}
+							}
+							video.pause();
+						} catch {
+							resumeFailed();
+						}
+					};
+					if (document.hidden) onVisibilityChange();
+					else {
+						runTimer();
+						void play(false);
+					}
 				} catch (err) {
 					if (settled) return;
 					const recorder = mediaRecorderRef.current;
@@ -745,7 +851,7 @@ export const SpeedController = () => {
 						recorder.ondataavailable = null;
 						recorder.onstop = null;
 						recorder.onerror = null;
-						if (recorder.state === "recording") recorder.stop();
+						if (recorder.state !== "inactive") recorder.stop();
 						mediaRecorderRef.current = null;
 					}
 					if (activeStream) {
@@ -996,6 +1102,9 @@ export const SpeedController = () => {
 							style={{ width: `${progress}%` }}
 						></div>
 					</div>
+					<p className="mt-2 text-center text-sm text-gray-500">
+						Keep this tab open until it's done.
+					</p>
 				</div>
 			)}
 
