@@ -694,7 +694,17 @@ impl Global for TargetSelectGlobal {}
 
 impl TargetSelect {
     pub fn init(cx: &mut App) -> Entity<Self> {
-        let select = cx.new(|_| Self {
+        let select = Self::new_select(cx);
+        cx.set_global(TargetSelectGlobal(select.clone()));
+        #[cfg(target_os = "macos")]
+        cx.background_executor()
+            .spawn(async { import_legacy_area_selection() })
+            .detach();
+        select
+    }
+
+    fn new_select(cx: &mut App) -> Entity<Self> {
+        cx.new(|_| Self {
             mode: None,
             recording_mode: Mode::Instant,
             cursor_display: None,
@@ -707,13 +717,7 @@ impl TargetSelect {
             focus_window: saved_focus(),
             focus_center: crate::store::GeneralSettings::load().focus_center,
             _poll: None,
-        });
-        cx.set_global(TargetSelectGlobal(select.clone()));
-        #[cfg(target_os = "macos")]
-        cx.background_executor()
-            .spawn(async { import_legacy_area_selection() })
-            .detach();
-        select
+        })
     }
 
     pub fn global(cx: &App) -> Entity<Self> {
@@ -864,6 +868,10 @@ impl TargetSelect {
                                 scap_targets::Window::from_id_direct(id).map_or(
                                     PinnedWindowProbe::Closed,
                                     |window| {
+                                        #[cfg(target_os = "macos")]
+                                        if window.raw_handle().owner_pid().is_none() {
+                                            return PinnedWindowProbe::Closed;
+                                        }
                                         PinnedWindowProbe::Present(HoveredWindow::from_window(
                                             &window,
                                         ))
@@ -2274,6 +2282,9 @@ impl OverlayWindow {
             }
         }
         if let ScreenCaptureTarget::Window { id } = &target {
+            #[cfg(windows)]
+            let window = scap_targets::Window::from_id_direct(id);
+            #[cfg(not(windows))]
             let window = scap_targets::Window::from_id(id);
             let expected_title = crate::main_window::auto_window_title();
             let actual_title = window.as_ref().and_then(scap_targets::Window::name);
@@ -7509,7 +7520,7 @@ mod tests {
 
     #[gpui::test]
     fn closing_the_pinned_window_returns_to_the_hovered_window(cx: &mut gpui::TestAppContext) {
-        let select = cx.update(TargetSelect::init);
+        let select = cx.update(TargetSelect::new_select);
         select.update(cx, |select, _| {
             let pinned = hovered_window("1");
             let hovered = hovered_window("2");
@@ -7526,7 +7537,7 @@ mod tests {
 
     #[gpui::test]
     fn a_live_pinned_window_without_metadata_keeps_its_selection(cx: &mut gpui::TestAppContext) {
-        let select = cx.update(TargetSelect::init);
+        let select = cx.update(TargetSelect::new_select);
         select.update(cx, |select, _| {
             let pinned = hovered_window("1");
             select.pinned_window = Some(pinned.clone());
@@ -7551,7 +7562,7 @@ mod tests {
     fn the_pinned_window_follows_moves_without_repainting_unchanged_probes(
         cx: &mut gpui::TestAppContext,
     ) {
-        let select = cx.update(TargetSelect::init);
+        let select = cx.update(TargetSelect::new_select);
         select.update(cx, |select, _| {
             let pinned = hovered_window("1");
             select.pinned_window = Some(pinned.clone());
@@ -7575,7 +7586,7 @@ mod tests {
 
     #[gpui::test]
     fn late_window_probes_do_not_replace_a_newer_selection(cx: &mut gpui::TestAppContext) {
-        let select = cx.update(TargetSelect::init);
+        let select = cx.update(TargetSelect::new_select);
         select.update(cx, |select, _| {
             let old = hovered_window("1");
             let new = hovered_window("2");

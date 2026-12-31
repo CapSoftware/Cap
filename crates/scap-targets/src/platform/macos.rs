@@ -349,11 +349,8 @@ impl WindowImpl {
         windows_with_level.first().map(|(window, _)| *window)
     }
 
-    /// The window `id`, without enumerating every window. Whether it still
-    /// exists is checked through its owner metadata.
     pub fn from_id_direct(id: &WindowIdImpl) -> Option<Self> {
-        let window = Self(id.0);
-        window.owner_pid().map(|_| window)
+        Some(Self(id.0))
     }
 
     pub fn id(&self) -> WindowIdImpl {
