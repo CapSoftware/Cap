@@ -474,7 +474,9 @@ describe("recoverStalledVideoPipeline", () => {
 				metadata: expect.objectContaining({
 					strings: expect.arrayContaining([
 						expect.stringContaining("replacementTranscriptionPending"),
+						expect.stringContaining("$.adminReplacementId"),
 					]),
+					values: ["videos.metadata", expect.stringMatching(/^[a-f0-9-]{36}$/)],
 				}),
 			});
 			expect(claim.where.mock.calls[0]?.[0].and).toContainEqual(

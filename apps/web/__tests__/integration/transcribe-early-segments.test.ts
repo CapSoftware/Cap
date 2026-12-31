@@ -425,6 +425,57 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		expect(mocks.updates).toContainEqual({ transcriptionStatus: "COMPLETE" });
 	});
 
+	it.each(["success", "failure"])(
+		"ignores a delayed replacement %s after recovery reclaims the same MP4",
+		async (outcome) => {
+			const { transcribeVideoWorkflow } = await import(
+				"@/workflows/transcribe"
+			);
+			videoRow.source = { type: "desktopMP4" };
+			videoRow.metadata = { adminReplacementId: "stalled" };
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => new Response("mp4")),
+			);
+			state.current = {
+				...videoRow,
+				metadata: { adminReplacementId: "retry" },
+			};
+			if (outcome === "failure") {
+				mocks.transcribe.mockResolvedValueOnce({
+					id: "stalled",
+					status: "error",
+					error: "Audio could not be decoded",
+				});
+			}
+			const payload = {
+				videoId: videoRow.id,
+				userId: videoRow.ownerId,
+				aiGenerationEnabled: false,
+			};
+			const delayed = transcribeVideoWorkflow({
+				...payload,
+				adminReplacementId: "stalled",
+			});
+			if (outcome === "failure") await expect(delayed).rejects.toThrow();
+			else
+				await expect(delayed).resolves.toMatchObject({
+					message: "Transcription superseded",
+				});
+			expect(mocks.updates).toEqual([]);
+			expect(mocks.putObject.mock.calls.map(([key]) => key)).toEqual([
+				expect.stringMatching(/audio-temp-.*[.]mp3$/),
+			]);
+
+			videoRow.metadata = { adminReplacementId: "retry" };
+			await transcribeVideoWorkflow({
+				...payload,
+				adminReplacementId: "retry",
+			});
+			expect(mocks.updates).toEqual([{ transcriptionStatus: "COMPLETE" }]);
+		},
+	);
+
 	it("keeps both Drive file mappings independent of the video transaction", async () => {
 		const { DrivePublicationStorage } = await import(
 			"@cap/web-backend/src/Storage/publication"

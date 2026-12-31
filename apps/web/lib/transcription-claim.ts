@@ -12,11 +12,13 @@ export function pendingReplacementTranscription() {
 export function releaseTranscriptionClaim(
 	adminReplacementId: string | null | undefined,
 ) {
+	// A delayed worker can see PROCESSING again after a retry. Invalidate its
+	// token in the same update that makes the replacement claimable.
 	return {
 		transcriptionStatus: null,
 		...(adminReplacementId
 			? {
-					metadata: sql`JSON_SET(JSON_REMOVE(${videos.metadata}, '$.transcriptionQueuedAt'), '$.replacementTranscriptionPending', CAST('true' AS JSON))`,
+					metadata: sql`JSON_SET(JSON_REMOVE(${videos.metadata}, '$.transcriptionQueuedAt'), '$.replacementTranscriptionPending', CAST('true' AS JSON), '$.adminReplacementId', ${crypto.randomUUID()})`,
 				}
 			: {}),
 	};

@@ -456,18 +456,13 @@ describe("transcribeVideo", () => {
 		});
 
 		it("releases a failed replacement start for immediate retry while preserving recovery", async () => {
+			const metadata = {
+				adminReplacementId: "new",
+				transcribeOnView: true,
+				replacementTranscriptionPending: true,
+			};
 			mockQueryResult = [
-				{
-					video: {
-						id: "video-123",
-						transcriptionStatus: null,
-						metadata: {
-							adminReplacementId: "new",
-							transcribeOnView: true,
-							replacementTranscriptionPending: true,
-						},
-					},
-				},
+				{ video: { id: "video-123", transcriptionStatus: null, metadata } },
 			];
 			mockStart.mockRejectedValueOnce(new Error("offline"));
 			const result = await transcribeVideo(
@@ -475,10 +470,15 @@ describe("transcribeVideo", () => {
 				"user-456",
 			);
 			expect(result.success).toBe(false);
-			expect(mockSet.mock.calls[1]?.[0].metadata.strings.join("?")).toContain(
+			const released = mockSet.mock.calls[1]?.[0];
+			expect(released.transcriptionStatus).toBeNull();
+			expect(released.metadata.strings.join("?")).toContain(
 				"'$.replacementTranscriptionPending'",
 			);
-			expect(mockSet.mock.calls[1]?.[0].transcriptionStatus).toBeNull();
+			const retryId = released.metadata.values[1];
+			expect(retryId).toEqual(expect.any(String));
+			expect(retryId).not.toBe("new");
+			metadata.adminReplacementId = retryId;
 			await transcribeVideo("video-123" as Video.VideoId, "user-456");
 			expect(mockStart).toHaveBeenCalledTimes(2);
 			expect(
@@ -486,7 +486,7 @@ describe("transcribeVideo", () => {
 			).toContain("JSON_REMOVE(?, '$.replacementTranscriptionPending')");
 			expect(mockStart).toHaveBeenLastCalledWith(transcribeVideoWorkflow, [
 				expect.objectContaining({
-					adminReplacementId: "new",
+					adminReplacementId: retryId,
 					queuedAt: expect.any(String),
 				}),
 			]);
