@@ -9,11 +9,11 @@ export const screenRecordWindowsContent: SeoPageContent = {
 	title:
 		"Free Screen Recorder for Windows 10 & 11 — Record Your Screen Instantly",
 	description:
-		"Cap is an open source screen recorder with instant share links. Cap Desktop runs on 64-bit Windows 10 version 1903 or later, including Windows 11.",
+		"Cap is the best free screen recorder for Windows. Record your screen in HD with audio, webcam overlay, and instant sharing on Windows 10 and Windows 11. No watermarks, and no time limit in Studio Mode.",
 
 	featuresTitle: "Why Cap Is the Best Screen Recorder for Windows",
 	featuresDescription:
-		"Instant Mode uploads while you record, so the share link is ready the moment you stop.",
+		"Everything Windows users need to record, edit, and share screen recordings, without the bloat of traditional screen recording software for PC",
 
 	features: [
 		{
@@ -126,7 +126,7 @@ export const screenRecordWindowsContent: SeoPageContent = {
 		{
 			question: "How do I screen record on Windows 10?",
 			answer:
-				"Download Cap from cap.so/download, install it on your Windows 10 PC, and click the record button.",
+				"Download Cap from cap.so/download, install it on your Windows 10 PC, and click the record button. Choose full screen, a single window, or a custom region, toggle your microphone and system audio on or off, and hit start. When you are done, Cap gives you a shareable link instantly. It is the easiest way to screen record on Windows 10.",
 		},
 		{
 			question: "How do I screen record on Windows 11?",
@@ -152,6 +152,11 @@ export const screenRecordWindowsContent: SeoPageContent = {
 			question: "Does Cap add a watermark to recordings?",
 			answer:
 				"No. Cap never adds watermarks to your recordings, even on the free plan. Your screen recordings are clean and professional, ready to share with clients, teammates, or your audience.",
+		},
+		{
+			question: "What is the best free screen recording software for Windows?",
+			answer:
+				"Cap is the best free screen recording software for Windows if you want a balance of simplicity, quality, and sharing speed. Cap can record your full desktop, a single window, or a custom region, add a webcam overlay, and keep recordings local and shareable in a single click.",
 		},
 	],
 

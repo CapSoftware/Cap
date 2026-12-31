@@ -39,6 +39,7 @@ export const RecordingButton = ({
 		<div className="flex items-center space-x-1 w-full">
 			<Button
 				variant="blue"
+				aria-keyshortcuts={isRecording ? undefined : "Enter"}
 				size="md"
 				disabled={disabled}
 				onClick={isRecording ? onStop : onStart}

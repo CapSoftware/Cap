@@ -16,11 +16,11 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { toast } from "sonner";
 import { deleteComment } from "@/actions/videos/delete-comment";
 import { newComment } from "@/actions/videos/new-comment";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import type { CommentType } from "../../../Share";
 import { ActivityComposer } from "./ActivityComposer";
 import CommentComponent from "./Comment";
@@ -57,6 +57,8 @@ export const Comments = Object.assign(
 		const commentParams = useSearchParams().get("comment");
 		const replyParams = useSearchParams().get("reply");
 		const user = useCurrentUser();
+		// A screenshot share has no video to seek, so its comments carry no time.
+		const canSeek = Boolean(onSeek);
 
 		const [replyingTo, setReplyingTo] = useState<Comment.CommentId | null>(
 			null,
@@ -109,9 +111,8 @@ export const Comments = Object.assign(
 		const handleNewComment = async (content: string) => {
 			if (!user) return;
 
-			// Get current video time from the video element
 			const videoElement = document.querySelector("video") as HTMLVideoElement;
-			const currentTime = videoElement?.currentTime || 0;
+			const currentTime = canSeek ? videoElement?.currentTime || 0 : null;
 
 			const optimisticComment: CommentType = {
 				id: `temp-${Date.now()}` as Comment.CommentId,
@@ -153,7 +154,7 @@ export const Comments = Object.assign(
 				const videoElement = document.querySelector(
 					"video",
 				) as HTMLVideoElement;
-				const currentTime = videoElement?.currentTime || 0;
+				const currentTime = canSeek ? videoElement?.currentTime || 0 : null;
 
 				const parentComment = optimisticComments.find(
 					(c) => c.id === replyingTo,
@@ -206,6 +207,7 @@ export const Comments = Object.assign(
 			},
 			[
 				user,
+				canSeek,
 				optimisticComments,
 				videoId,
 				setOptimisticComments,

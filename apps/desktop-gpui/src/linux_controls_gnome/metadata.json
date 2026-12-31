@@ -1,0 +1,8 @@
+{
+	"uuid": "recording-controls@cap.so",
+	"name": "Cap Recording Controls",
+	"description": "Show Pause, Resume and Stop during Cap display recordings.",
+	"shell-version": ["46", "47", "48", "49", "50"],
+	"version": 1,
+	"url": "https://cap.so"
+}

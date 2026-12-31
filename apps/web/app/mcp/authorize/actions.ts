@@ -8,6 +8,7 @@ import {
 	mcpIssuer,
 	validateMcpAuthorizationRequest,
 } from "@/lib/mcp-auth";
+import { grantedMcpScopes } from "@/lib/mcp-scopes";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { shouldRefuseTorExit } from "@/lib/tor-exit-gate";
 
@@ -35,7 +36,16 @@ export async function authorizeMcpClient(formData: FormData) {
 	if (approved) {
 		callback.searchParams.set(
 			"code",
-			await createMcpAuthorizationCode(user, request),
+			await createMcpAuthorizationCode(
+				user,
+				request,
+				grantedMcpScopes(
+					request.scopes,
+					formData
+						.getAll("grant")
+						.filter((value): value is string => typeof value === "string"),
+				),
+			),
 		);
 	} else {
 		callback.searchParams.set("error", "access_denied");

@@ -474,13 +474,13 @@ impl WindowsOOPFragmentedM4SMuxer {
                             last_timestamp = Some(ts);
                             match frame.as_ffmpeg() {
                                 Ok(f) => {
-                                    last_ffmpeg_frame = Some(reference_video_frame(&f));
+                                    last_ffmpeg_frame = reference_video_frame(&f);
                                     (Some(f), ts)
                                 }
                                 Err(e) => {
                                     warn!("Windows OOP failed to convert D3D11 frame: {e:?}");
                                     duplicated_frames += 1;
-                                    (last_ffmpeg_frame.as_ref().map(reference_video_frame), ts)
+                                    (last_ffmpeg_frame.as_ref().and_then(reference_video_frame), ts)
                                 }
                             }
                         }
@@ -490,7 +490,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                             };
                             last_timestamp = Some(ts);
                             duplicated_frames += 1;
-                            (Some(reference_video_frame(f)), ts)
+                            (reference_video_frame(f), ts)
                         }
                         Paced::End => {
                             let drain_start = std::time::Instant::now();
@@ -716,8 +716,8 @@ mod tests {
         let mut original = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 16, 12);
         original.set_pts(Some(173));
         original.data_mut(0)[0] = 84;
-        let retained = reference_video_frame(&original);
-        let replay = reference_video_frame(&retained);
+        let retained = reference_video_frame(&original).unwrap();
+        let replay = reference_video_frame(&retained).unwrap();
 
         assert_eq!(retained.data(0).as_ptr(), original.data(0).as_ptr());
         assert_eq!(replay.data(0).as_ptr(), original.data(0).as_ptr());

@@ -5,7 +5,8 @@ import type { ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, useReducedMotion } from "motion/react";
+import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -32,11 +33,13 @@ import {
 import { CaptionProvider } from "./_components/CaptionContext";
 import { DashboardBackLink } from "./_components/DashboardBackLink";
 import { seekLength } from "./_components/early-length";
+import { entering } from "./_components/MotionFeatures";
 import { PlaybackProvider } from "./_components/playback/PlaybackContext";
 import { RelativeTime } from "./_components/RelativeTime";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
+import type { RenderedSummary } from "./_components/SummaryText";
 import { Toolbar } from "./_components/Toolbar";
 import { formatTimeAgo } from "./_components/tabs/Activity/utils";
 import { TimelineSkeleton } from "./_components/timeline/TimelineSkeleton";
@@ -46,9 +49,8 @@ import type { VideoData } from "./types";
 const importTimelineView = () => import("./_components/timeline/TimelineView");
 const TimelineView = dynamic(importTimelineView, { ssr: false });
 
-// Carries react-markdown; split out and only rendered once AI data actually
-// exists, so videos without a summary never download it. SSR still renders
-// the summary into the initial HTML when the data is already there.
+// Only rendered once AI data exists, so videos without any never download it.
+// SSR still renders it into the initial HTML when the data is already there.
 const SummaryChapters = dynamic(() => import("./_components/SummaryChapters"));
 
 /**
@@ -208,6 +210,7 @@ interface ShareProps {
 		chapters?: { title: string; start: number }[] | null;
 		aiGenerationStatus?: AiGenerationStatus | null;
 	} | null;
+	renderedSummary?: RenderedSummary | null;
 	aiGenerationAvailable: boolean;
 	transcriptionGenerationAvailable: boolean;
 	/** Server-resolved `?view=` so the first paint already has the right layout. */
@@ -331,6 +334,7 @@ export const Share = ({
 	views,
 	screenshotImageUrl,
 	initialAiData,
+	renderedSummary,
 	videoSettings,
 	viewerId,
 	isEditProcessing,
@@ -1026,7 +1030,7 @@ export const Share = ({
 											<motion.div
 												key="toolbar"
 												className="lg:col-span-full lg:row-start-2"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
@@ -1106,7 +1110,7 @@ export const Share = ({
 											<motion.div
 												key="summary"
 												className="hidden lg:block lg:col-span-full lg:row-start-3"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
@@ -1157,6 +1161,7 @@ export const Share = ({
 															handleSeek={handleSeek}
 															aiData={aiData}
 															aiLoading={aiLoading}
+															renderedSummary={renderedSummary}
 														/>
 													)}
 											</motion.div>
@@ -1205,6 +1210,7 @@ export const Share = ({
 									isScreenshot={isScreenshot}
 									videoId={data.id}
 									aiData={aiData}
+									renderedSummary={renderedSummary}
 									aiGenerationEnabled={aiGenerationAvailable}
 									recordingStopped={recordingStopped}
 									canRecordMedia={canRecordMedia}

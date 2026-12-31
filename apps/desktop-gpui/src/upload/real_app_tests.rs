@@ -109,6 +109,31 @@ impl Sandbox {
         std::fs::read_to_string(self.root.path().join(format!("{name}.log"))).unwrap_or_default()
     }
 
+    /// Every line in this sandbox's launch logs, Cap logs and crash record
+    /// that says the app panicked or crashed. Cap writes a panic to its crash
+    /// record first and moves its stderr, where Rust prints "panicked at",
+    /// into its log directory, so a launch's own log can miss it.
+    fn panics(&self) -> Vec<String> {
+        let mut text = String::new();
+        for directory in [
+            self.root.path().to_path_buf(),
+            self.root.path().join("logs"),
+        ] {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".log") || name.starts_with("cap-gpui.log") {
+                    let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                    text.push_str(&String::from_utf8_lossy(&bytes));
+                    text.push('\n');
+                }
+            }
+        }
+        panic_lines(&text)
+    }
+
     fn recordings(&self) -> PathBuf {
         self.root.path().join("recordings")
     }
@@ -270,6 +295,57 @@ fn kill(app: App) {
     drop(app);
 }
 
+/// The lines that say Cap panicked or crashed, in any form it writes: its
+/// crash record and log ("panic thread="), Rust's stderr ("panicked at") and
+/// the fault handler ("native crash:").
+fn panic_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(without_ansi)
+        .filter(|line| {
+            ["panicked at", "panic thread=", "native crash:"]
+                .iter()
+                .any(|form| line.contains(form))
+        })
+        .collect()
+}
+
+#[test]
+fn panic_lines_sees_every_form_cap_writes() {
+    let unclean =
+        "2026-12-08T17:18:51.000Z previous session ended without a clean quit: pid=7 version=0.7.0";
+    assert!(panic_lines(&format!("INFO cap_gpui: main window opened\n{unclean}\n")).is_empty());
+    for text in [
+        "ERROR cap_gpui::crash_capture: panic thread=main location=x.rs:1:1 message=boom",
+        "\u{1b}[31mERROR\u{1b}[0m \u{1b}[2mcap_gpui::crash_capture\u{1b}[0m\u{1b}[2m:\u{1b}[0m panic \u{1b}[3mthread\u{1b}[0m\u{1b}[2m=\u{1b}[0mmain",
+        "2026-12-08T17:18:51.000Z panic thread=main at x.rs:1:1: boom\n   0: backtrace",
+        "thread 'main' panicked at x.rs:1:1:\nboom",
+        "native crash: signal 11 (SIGSEGV) fault address 0x0000000000000000 pid 7",
+        "native crash: unhandled exception 0xc0000005 at 0x0000000000000010\r",
+    ] {
+        assert_eq!(panic_lines(text).len(), 1, "{text:?}");
+    }
+}
+
+/// A panic only in the crash record, as when stderr went to the log
+/// directory and the log queue never drained, still fails the run.
+#[test]
+fn a_panic_in_the_crash_record_is_seen() {
+    let sandbox = Sandbox::new("http://127.0.0.1:9", 0);
+    std::fs::write(
+        sandbox.path("record.log"),
+        "INFO cap_gpui: main window opened\n",
+    )
+    .unwrap();
+    assert!(sandbox.panics().is_empty());
+    std::fs::write(
+        sandbox.path("logs").join(crate::crash_capture::CRASH_FILE),
+        "2026-12-08T17:18:51.000Z panic thread=main at x.rs:1:1: boom\n",
+    )
+    .unwrap();
+    let panics = sandbox.panics();
+    assert_eq!(panics.len(), 1, "{panics:?}");
+}
+
 fn without_ansi(line: &str) -> String {
     let mut plain = String::with_capacity(line.len());
     let mut chars = line.chars();
@@ -319,6 +395,8 @@ async fn real_app_instant_recording_uploads_and_verifies() {
     );
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
     assert!(sandbox.journal().is_empty(), "{:?}", sandbox.journal());
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// An Instant recording with the camera on uploads and verifies. On Linux the
@@ -406,7 +484,8 @@ async fn real_app_instant_recording_with_camera_uploads_and_verifies() {
     assert!(finished_segments(&project) >= 3, "{}", project.display());
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
     assert!(sandbox.journal().is_empty(), "{:?}", sandbox.journal());
-    assert!(!log.contains("panicked at"), "the app panicked");
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// A Camera Only Instant recording uploads its MP4 once and verifies. The
@@ -464,7 +543,8 @@ async fn real_app_camera_only_instant_recording_uploads_once_and_verifies() {
     assert_eq!(mock.confirmations().len(), 1, "{}", mock.timeline());
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
     assert!(sandbox.journal().is_empty(), "{:?}", sandbox.journal());
-    assert!(!log.contains("panicked at"), "the app panicked");
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// The owner deletes a camera-only Instant cap on the web while its upload
@@ -524,7 +604,6 @@ async fn real_app_camera_only_upload_deleted_during_retry_is_not_recreated() {
     )
     .await;
     kill(app);
-    let log = sandbox.log("camera-only");
     let state = state(&project).unwrap();
     assert!(mock.recreated().is_empty(), "{}", mock.timeline());
     assert_eq!(state["kind"], "Mp4", "{state}");
@@ -538,7 +617,8 @@ async fn real_app_camera_only_upload_deleted_during_retry_is_not_recreated() {
     let output = std::fs::metadata(project.join("content/output.mp4")).unwrap();
     assert!(output.len() > 0);
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
-    assert!(!log.contains("panicked at"), "the app panicked");
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// The owner replaces the cap's video on the web, for example with a web
@@ -586,7 +666,6 @@ async fn real_app_instant_upload_replaced_on_the_web_stops_quietly() {
     )
     .await;
     kill(app);
-    let log = sandbox.log("record");
     let state = state(&project).unwrap();
     assert_eq!(state["phase"], "Failed", "{state}");
     assert_eq!(
@@ -604,7 +683,8 @@ async fn real_app_instant_upload_replaced_on_the_web_stops_quietly() {
     );
     assert!(media_files(&project) > 0);
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
-    assert!(!log.contains("panicked at"), "the app panicked");
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// Main window when recording starts: Close hides the main window and
@@ -661,6 +741,147 @@ async fn real_app_recording_start_behaviour_minimises_or_hides_main_window() {
             "{behaviour}: {log}"
         );
     }
+}
+
+/// After an Instant recording or a deletion, the main window stays away only
+/// when the person picked that outcome in Settings; the defaults keep
+/// showing it, since Linux has no Dock to bring it back. Read from the X
+/// server: the main window is the one titled "Cap", and it is back when it
+/// is mapped. Runs on Xvfb with `CAP_GPUI_AUTO_OVERLAY=window`, like the
+/// Instant cases.
+#[cfg(target_os = "linux")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_linux_main_window_follows_the_after_recording_settings() {
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, Value)], bool, bool);
+    let cases: &[Case] = &[
+        ("instant-default", "instant:3", &[], false, true),
+        (
+            "instant-open-link-chosen",
+            "instant:3",
+            &[
+                ("disableAutoOpenLinks", json!(false)),
+                ("showMainWindowAfterInstantRecording", json!(false)),
+            ],
+            false,
+            false,
+        ),
+        (
+            "instant-show-cap",
+            "instant:3",
+            &[
+                ("disableAutoOpenLinks", json!(true)),
+                ("showMainWindowAfterInstantRecording", json!(true)),
+            ],
+            false,
+            true,
+        ),
+        ("delete-default", "studio:3", &[], true, true),
+        (
+            "delete-do-nothing-chosen",
+            "studio:3",
+            &[("postDeletionBehaviour", json!("doNothing"))],
+            true,
+            false,
+        ),
+        (
+            "delete-reopen",
+            "studio:3",
+            &[("postDeletionBehaviour", json!("reopenRecordingWindow"))],
+            true,
+            true,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for &(name, record, settings, delete, shown) in cases {
+        let mock = MockCap::start(Vec::new()).await;
+        let sandbox = Sandbox::new(&mock.url, 0);
+        sandbox.set_general("hasCompletedStartup", json!(true));
+        for (key, value) in settings {
+            sandbox.set_general(key, value.clone());
+        }
+        let mut env = vec![("CAP_GPUI_AUTO_RECORD", record), ("BROWSER", "true")];
+        if delete {
+            env.push(("CAP_GPUI_AUTO_DELETE", "1"));
+        }
+        let app = sandbox.launch(name, &env);
+        wait_for_app(
+            &sandbox,
+            &app,
+            "the main window after the recording",
+            Duration::from_secs(120),
+            || {
+                sandbox
+                    .log(name)
+                    .contains("auto-record main window after the recording")
+            },
+        )
+        .await;
+        let mapped = x11_window_mapped("Cap");
+        kill(app);
+        eprintln!("{name}: main window mapped {mapped:?}, expected {shown}");
+        if mapped != Some(shown) {
+            wrong.push((name, mapped, sandbox.log(name)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whether a window with this exact title is mapped, searching the whole
+/// tree so a window manager's frames are looked through. `None` when no
+/// window has the title.
+#[cfg(target_os = "linux")]
+fn x11_window_mapped(title: &str) -> Option<bool> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, MapState, Window};
+    let (connection, screen) = x11rb::connect(None).ok()?;
+    let root = connection.setup().roots[screen].root;
+    let utf8 = connection
+        .intern_atom(false, b"UTF8_STRING")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let net_name = connection
+        .intern_atom(false, b"_NET_WM_NAME")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let mut found = None;
+    let mut pending: Vec<Window> = vec![root];
+    while let Some(window) = pending.pop() {
+        if let Some(tree) = connection
+            .query_tree(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            pending.extend(tree.children);
+        }
+        let name = [
+            (net_name, utf8),
+            (AtomEnum::WM_NAME.into(), AtomEnum::STRING.into()),
+        ]
+        .into_iter()
+        .find_map(|(property, kind)| {
+            let reply = connection
+                .get_property(false, window, property, kind, 0, 256)
+                .ok()?
+                .reply()
+                .ok()?;
+            (!reply.value.is_empty()).then_some(reply.value)
+        });
+        if name.as_deref() != Some(title.as_bytes()) {
+            continue;
+        }
+        let viewable = connection
+            .get_window_attributes(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE);
+        found = Some(found.unwrap_or(false) || viewable);
+    }
+    found
 }
 
 /// "Show in overlay" (`showOverlay`, as 0.6.0 stored it) puts the finished
@@ -1050,6 +1271,8 @@ async fn real_app_recovered_recording_uploads() {
         );
     }
     assert!(!mock.deleted().contains(&video));
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// Stops the recording while its start is still in flight: the server video
@@ -1090,6 +1313,8 @@ async fn real_app_cancelled_start_deletes_its_video() {
             "{:?}",
             sandbox.journal()
         );
+        let panics = sandbox.panics();
+        assert!(panics.is_empty(), "the app panicked: {panics:?}");
         return;
     }
     panic!("no stop landed while the start was in flight");
@@ -1158,6 +1383,8 @@ async fn real_app_start_cue_waits_for_a_slow_server_video() {
         "capture was not running when the start cue ended: {first_frame}"
     );
     assert_eq!(mock.created().len(), 1);
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// Records in both modes, takes the capture source away with `lose`, and
@@ -1536,6 +1763,20 @@ async fn real_app_automation_keeps_the_recording_when_the_copy_is_not_safe() {
         || last.exists(),
     )
     .await;
+    // Each rule's outcome is logged only after every rule has run, so the
+    // last rule's file can appear before the refusals reach the log.
+    wait_for_app(
+        &sandbox,
+        &app,
+        "both refusals in the log",
+        Duration::from_secs(30),
+        || {
+            let log = without_ansi(&sandbox.log("unsafe"));
+            log.contains("inside the folder that would be deleted")
+                && log.contains("export did not succeed")
+        },
+    )
+    .await;
     kill(app);
     let log = without_ansi(&sandbox.log("unsafe"));
     let projects = sandbox.projects();
@@ -1757,4 +1998,91 @@ async fn real_app_automation_preset_is_saved_before_the_next_action() {
         log.contains("automation: applying preset"),
         "the preset never ran:\n{log}"
     );
+}
+
+/// A finished MP4 has its `moov`; a capture cut off mid-write has none.
+#[cfg(target_os = "linux")]
+fn finished_mp4s(project: &Path) -> Vec<PathBuf> {
+    fn has_moov(path: &Path) -> bool {
+        let Ok(data) = std::fs::read(path) else {
+            return false;
+        };
+        let mut at = 0;
+        while at + 8 <= data.len() {
+            let mut size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+            if &data[at + 4..at + 8] == b"moov" {
+                return true;
+            }
+            if size == 1 && at + 16 <= data.len() {
+                size = u64::from_be_bytes(data[at + 8..at + 16].try_into().unwrap()) as usize;
+            }
+            if size < 8 {
+                return false;
+            }
+            at += size;
+        }
+        false
+    }
+    fn walk(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "mp4")
+                && !entry.file_name().to_string_lossy().starts_with("init")
+                && has_moov(&path)
+            {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&project.join("content"), &mut found);
+    found
+}
+
+/// SIGTERM, as logout and shutdown send it, stops and saves a running
+/// recording before the app ends, in both modes.
+#[cfg(target_os = "linux")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_sigterm_saves_the_recording() {
+    for mode in ["studio", "instant"] {
+        let mock = MockCap::start(Vec::new()).await;
+        let sandbox = Sandbox::new(&mock.url, 0);
+        let name = format!("sigterm-{mode}");
+        let auto = format!("{mode}:120");
+        let mut app = sandbox.launch(&name, &[("CAP_GPUI_AUTO_RECORD", auto.as_str())]);
+        wait_for_app(
+            &sandbox,
+            &app,
+            "the recording to start",
+            Duration::from_secs(120),
+            || sandbox.log(&name).contains("recording started"),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(unsafe { libc::kill(app.id() as i32, libc::SIGTERM) }, 0);
+        let child = app.0.as_mut().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "{mode}: the app did not end after SIGTERM"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let log = without_ansi(&sandbox.log(&name));
+        assert!(
+            log.contains("recording finished"),
+            "{mode}: SIGTERM did not finish the recording:\n{log}"
+        );
+        let projects = sandbox.projects();
+        assert_eq!(projects.len(), 1, "{mode}: {projects:?}");
+        assert!(
+            !finished_mp4s(&projects[0]).is_empty(),
+            "{mode}: no finished MP4 in {}",
+            projects[0].display()
+        );
+    }
 }

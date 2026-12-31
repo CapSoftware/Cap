@@ -81,10 +81,20 @@ fn first_packet_color_space(
 ) -> Option<ffmpeg::util::color::Space> {
     const MAX_PACKETS: usize = 64;
 
-    let packet = input
-        .packets()
-        .take(MAX_PACKETS)
-        .find_map(|(stream, packet)| (stream.index() == stream_index).then_some(packet))?;
+    // `packets()` repeats a failed read for as long as it fails.
+    let mut first = None;
+    for _ in 0..MAX_PACKETS {
+        let mut packet = ffmpeg::Packet::empty();
+        match packet.read(input) {
+            Ok(()) if packet.stream() == stream_index => {
+                first = Some(packet);
+                break;
+            }
+            Err(ffmpeg::Error::Eof) => return None,
+            _ => {}
+        }
+    }
+    let packet = first?;
     decoder.send_packet(&packet).ok()?;
     let space = decoder.color_space();
     if space != ffmpeg::util::color::Space::Unspecified {
@@ -964,6 +974,60 @@ mod ordinary_media_access_tests {
             );
             assert_eq!(video.chroma_is_420, Some(true), "{name}");
         }
+    }
+
+    #[test]
+    fn header_video_metadata_returns_when_every_read_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("untagged.mp4");
+        write_test_video_with_color(
+            &source,
+            ffmpeg::codec::Id::H264,
+            ffmpeg::util::color::Space::Unspecified,
+            false,
+        );
+        let path = directory.path().join("fragments.mp4");
+        {
+            let mut input = ffmpeg::format::input(&source).unwrap();
+            let stream = input.stream(0).unwrap();
+            let time_base = stream.time_base();
+            let mut output = ffmpeg::format::output_as(&path, "mp4").unwrap();
+            output
+                .add_stream(None::<ffmpeg::Codec>)
+                .unwrap()
+                .set_parameters(stream.parameters());
+            let mut options = ffmpeg::Dictionary::new();
+            options.set("movflags", "frag_keyframe+empty_moov");
+            output.write_header_with(options).unwrap();
+            let output_time_base = output.stream(0).unwrap().time_base();
+            for (_, mut packet) in input.packets() {
+                packet.rescale_ts(time_base, output_time_base);
+                packet.write_interleaved(&mut output).unwrap();
+            }
+            // For a film in fragments this gives the size of its last box, which reads as an error.
+            let _ = output.write_trailer();
+        }
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        let run = bytes.windows(4).position(|name| name == b"trun").unwrap() + 4;
+        let flags = u32::from_be_bytes(bytes[run..run + 4].try_into().unwrap());
+        assert_ne!(flags & 0x200, 0, "each sample has its own size");
+        let first_size = run
+            + 8
+            + 4 * (flags & 0x1).count_ones() as usize
+            + 4 * (flags & 0x4).count_ones() as usize
+            + 4 * (flags & 0x100).count_ones() as usize;
+        bytes[first_size] = 0xff;
+        std::fs::write(&path, bytes).unwrap();
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(header_video_metadata(&path)));
+        let video = receiver
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("a film whose packets cannot be read still gets an answer")
+            .unwrap();
+        assert_eq!((video.width, video.height), (64, 48));
+        assert_eq!(video.matrix, crate::cpu_yuv::YuvMatrix::Bt601);
     }
 
     #[test]

@@ -23,7 +23,7 @@ const LIBRARY_CARD = `{
   "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
   "name": "so.cap/cap",
   "title": "Cap",
-  "description": "Read-only access to your Cap screen recordings: find recordings by title, get status and share links, and read summaries and timestamped transcripts.",
+  "description": "Manage your Cap screen recordings: search and read transcripts, summaries and comments, upload and import videos, edit, organize, process, and manage your organization, with the permissions you choose.",
   "version": "1.0.0",
   "websiteUrl": "https://cap.so/agents",
   "repository": {
@@ -39,7 +39,7 @@ const LIBRARY_CARD = `{
 }`;
 
 const LIBRARY_PROTECTED_RESOURCE =
-	'{"resource":"https://cap.so/api/mcp","authorization_servers":["https://cap.so"],"scopes_supported":["caps:read"],"bearer_methods_supported":["header"]}';
+	'{"resource":"https://cap.so/api/mcp","authorization_servers":["https://cap.so"],"scopes_supported":["caps:read","library:read","organizations:read","profile:read","caps:comment","caps:write","caps:upload","library:write","caps:process","analytics:read","notifications:read","notifications:write","caps:delete","organizations:manage","organizations:members"],"bearer_methods_supported":["header"]}';
 
 const headersOf = (response: Response) =>
 	Object.fromEntries(response.headers.entries());

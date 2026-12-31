@@ -22,6 +22,9 @@ const mocks = vi.hoisted(() => ({
 	beforeMarkerRead: null as (() => void) | null,
 	claimWrites: 0,
 	storageReads: 0,
+	source: { type: "webMP4" } as { type: string; outputKey?: string },
+	uploadedAt: new Date("2026-12-01T10:00:00Z"),
+	writtenAt: new Date("2026-12-01T09:59:00Z"),
 	generateText: vi.fn(),
 	isRateLimited: vi.fn(async () => false),
 }));
@@ -60,9 +63,20 @@ vi.mock("@cap/database", () => ({
 	db: () => ({
 		select: () => ({
 			from: () => ({
-				where: async () => [
-					{ video: { id: videoId, ownerId, bucketId: null } },
-				],
+				where: () =>
+					Object.assign(
+						Promise.resolve([
+							{
+								video: {
+									id: videoId,
+									ownerId,
+									bucketId: null,
+									source: mocks.source,
+								},
+							},
+						]),
+						{ limit: async () => [{ updatedAt: mocks.uploadedAt }] },
+					),
 			}),
 		}),
 	}),
@@ -78,6 +92,7 @@ vi.mock("@cap/web-backend", () => ({
 			Effect.succeed([
 				{
 					provider: mocks.provider,
+					headObject: () => Effect.succeed({ LastModified: mocks.writtenAt }),
 					getObject: (key: string) =>
 						afterStorageRoundTrip(key, () =>
 							Option.fromNullable(mocks.objects.get(key)?.body),
@@ -223,6 +238,7 @@ beforeEach(() => {
 	mocks.beforeMarkerRead = null;
 	store(sourceKey, source);
 	mocks.provider = "s3";
+	mocks.source = { type: "webMP4" };
 	mocks.conditionalWritesSupported = true;
 	mocks.generateText.mockReset();
 	mocks.isRateLimited.mockClear();
@@ -247,6 +263,27 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(new Set(results.map((result) => result.translatedVtt)).size).toBe(1);
 		expect(results[0]?.translatedVtt).toContain("ja Original line 0");
 		expect(mocks.isRateLimited).toHaveBeenCalledTimes(20);
+	});
+
+	it("translates the captions of a new upload once they are new", async () => {
+		succeed();
+		mocks.source = {
+			type: "desktopMP4",
+			outputKey: `${ownerId}/${videoId}/.recording/outputs/reupload-1/result.mp4`,
+		};
+		const translateTranscript = await loadAction();
+
+		mocks.writtenAt = new Date("2026-12-01T09:59:00Z");
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: false,
+		});
+		expect(mocks.generateText).not.toHaveBeenCalled();
+		expect([...mocks.objects.keys()]).toEqual([sourceKey]);
+
+		mocks.writtenAt = new Date("2026-12-01T10:01:00Z");
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: true,
+		});
 	});
 
 	it("lets only one instance claim a pair when several start together", async () => {

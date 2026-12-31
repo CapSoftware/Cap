@@ -493,7 +493,10 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> OutputProducer<T> {
                         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, AudioData::SAMPLE_RATE, 2);
                     let frame =
                         info.wrap_frame(unsafe { cap_audio::cast_f32_slice_to_bytes(&samples) });
-                    let bytes = self.resampler.queue_and_process_frame(&frame);
+                    let bytes = self
+                        .resampler
+                        .queue_and_process_frame(&frame)
+                        .map_err(|error| format!("Preparing audio resampling failed: {error}"))?;
                     if bytes.len() > self.scratch_bytes {
                         return Err("Preparing audio resampler exceeded its scratch bound".into());
                     }
@@ -517,7 +520,9 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> OutputProducer<T> {
                     })?;
                 }
                 PreparingAudioRead::Eof => {
-                    while let Some(bytes) = self.resampler.flush_frame() {
+                    while let Some(bytes) = self.resampler.flush_frame().map_err(|error| {
+                        format!("Preparing audio resampler flush failed: {error}")
+                    })? {
                         if bytes.len() > self.scratch_bytes {
                             return Err(
                                 "Preparing audio resampler exceeded its scratch bound".into()

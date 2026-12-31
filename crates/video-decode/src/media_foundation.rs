@@ -37,9 +37,9 @@ use windows::{
             MF_API_VERSION, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
             MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_D3D_MANAGER,
             MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-            MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType,
-            MFCreateSourceReaderFromURL, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFShutdown,
-            MFStartup, MFVideoFormat_NV12,
+            MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MFCreateAttributes,
+            MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateSourceReaderFromURL,
+            MFMediaType_Video, MFSTARTUP_NOSOCKET, MFShutdown, MFStartup, MFVideoFormat_NV12,
         },
         System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
     },
@@ -141,6 +141,7 @@ pub struct MFDecodedFrame {
     pub width: u32,
     pub height: u32,
     pub pts: i64,
+    pub duration_100ns: i64,
     pub plane_time: Duration,
 }
 
@@ -152,10 +153,13 @@ struct DecoderSurface {
     texture: ID3D11Texture2D,
     subresource: u32,
     pts: i64,
+    duration_100ns: i64,
 }
 
+#[derive(Clone)]
 pub struct NV12Sample {
     pub pts: i64,
+    pub duration_100ns: i64,
     pub data: NV12Data,
 }
 
@@ -638,8 +642,54 @@ impl CpuReadbackPool {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum ReaderState {
+    Reading,
+    Ended,
+    Failed,
+}
+
+impl ReaderState {
+    fn read<T>(
+        &mut self,
+        mut read_sample: impl FnMut(&mut u32) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        loop {
+            match self {
+                Self::Failed => return Err("Stream error".to_owned()),
+                Self::Ended => return Ok(None),
+                Self::Reading => {}
+            }
+
+            let mut flags = 0;
+            let result = read_sample(&mut flags);
+            if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                *self = Self::Failed;
+                return Err("Stream error".to_owned());
+            }
+            let sample = result?;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                *self = Self::Ended;
+            }
+            if sample.is_some() {
+                return Ok(sample);
+            }
+        }
+    }
+
+    fn seek(&mut self, seek: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        if *self == Self::Failed {
+            return Err("Stream error".to_owned());
+        }
+        seek()?;
+        *self = Self::Reading;
+        Ok(())
+    }
+}
+
 pub struct MediaFoundationDecoder {
     source_reader: IMFSourceReader,
+    reader_state: ReaderState,
     d3d11_device: ID3D11Device,
     d3d11_context: ID3D11DeviceContext,
     _device_manager: IMFDXGIDeviceManager,
@@ -648,7 +698,7 @@ pub struct MediaFoundationDecoder {
     frame_rate_num: u32,
     frame_rate_den: u32,
     readback_free: Vec<ID3D11Texture2D>,
-    readback_queue: VecDeque<(i64, ID3D11Texture2D)>,
+    readback_queue: VecDeque<(i64, i64, ID3D11Texture2D)>,
     cpu_readback_pool: CpuReadbackPool,
     // How the stream stopped, reported once the queued readbacks are drained.
     readback_end: Option<Result<(), String>>,
@@ -734,6 +784,7 @@ impl MediaFoundationDecoder {
 
         Ok(Self {
             source_reader,
+            reader_state: ReaderState::Reading,
             d3d11_device,
             d3d11_context,
             _device_manager: device_manager,
@@ -792,7 +843,8 @@ impl MediaFoundationDecoder {
                             None,
                         );
                     }
-                    self.readback_queue.push_back((surface.pts, staging));
+                    self.readback_queue
+                        .push_back((surface.pts, surface.duration_100ns, staging));
                 }
                 end => {
                     self.readback_free.push(staging);
@@ -801,7 +853,7 @@ impl MediaFoundationDecoder {
             }
         }
 
-        let Some((pts, staging)) = self.readback_queue.pop_front() else {
+        let Some((pts, duration_100ns, staging)) = self.readback_queue.pop_front() else {
             return self
                 .readback_end
                 .take()
@@ -810,7 +862,11 @@ impl MediaFoundationDecoder {
         };
         let data = unsafe { self.map_staging(&staging) };
         self.readback_free.push(staging);
-        Ok(Some(NV12Sample { pts, data: data? }))
+        Ok(Some(NV12Sample {
+            pts,
+            duration_100ns,
+            data: data?,
+        }))
     }
 
     unsafe fn map_staging(&mut self, staging: &ID3D11Texture2D) -> Result<NV12Data, String> {
@@ -862,41 +918,25 @@ impl MediaFoundationDecoder {
     }
 
     unsafe fn read_decoder_surface(&mut self) -> Result<Option<DecoderSurface>, String> {
-        let mut stream_index = 0u32;
-        let mut flags = 0u32;
         let mut timestamp = 0i64;
-        let mut sample: Option<IMFSample> = None;
-
-        const MF_SOURCE_READERF_ENDOFSTREAM: u32 = 0x00000001;
-        const MF_SOURCE_READERF_ERROR: u32 = 0x00000002;
-
-        // A stream tick (a gap in the stream) comes without a sample; only the end-of-stream
-        // flag means no samples follow.
-        let sample = loop {
+        let Some(sample) = self.reader_state.read(|flags| {
+            let mut sample: Option<IMFSample> = None;
             unsafe {
                 self.source_reader
                     .ReadSample(
                         MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
                         0,
-                        Some(&mut stream_index),
-                        Some(&mut flags),
+                        None,
+                        Some(flags),
                         Some(&mut timestamp),
                         Some(&mut sample),
                     )
                     .map_err(|e| format!("ReadSample failed: {e:?}"))?;
             }
-
-            if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
-                return Ok(None);
-            }
-
-            if flags & MF_SOURCE_READERF_ERROR != 0 {
-                return Err("Stream error".to_string());
-            }
-
-            if let Some(sample) = sample.take() {
-                break sample;
-            }
+            Ok(sample)
+        })?
+        else {
+            return Ok(None);
         };
 
         let buffer = unsafe {
@@ -923,11 +963,13 @@ impl MediaFoundationDecoder {
                 .map_err(|e| format!("GetSubresourceIndex failed: {e:?}"))?
         };
 
+        let duration_100ns = unsafe { sample.GetSampleDuration() }.unwrap_or_default();
         Ok(Some(DecoderSurface {
             _sample: sample,
             texture,
             subresource: subresource_index,
             pts: timestamp,
+            duration_100ns,
         }))
     }
 
@@ -971,6 +1013,7 @@ impl MediaFoundationDecoder {
             width: self.width,
             height: self.height,
             pts: surface.pts,
+            duration_100ns: surface.duration_100ns,
             plane_time,
         }))
     }
@@ -988,13 +1031,15 @@ impl MediaFoundationDecoder {
             inner.Anonymous.hVal = time_100ns;
 
             let prop = prop.assume_init();
-            self.source_reader
-                .SetCurrentPosition(&windows::core::GUID::zeroed(), &prop)
-                .map_err(|e| format!("Seek failed: {e:?}"))?;
+            self.reader_state.seek(|| {
+                self.source_reader
+                    .SetCurrentPosition(&windows::core::GUID::zeroed(), &prop)
+                    .map_err(|e| format!("Seek failed: {e:?}"))
+            })?;
         }
 
         self.readback_free
-            .extend(self.readback_queue.drain(..).map(|(_, staging)| staging));
+            .extend(self.readback_queue.drain(..).map(|(_, _, staging)| staging));
         self.readback_end = None;
         Ok(())
     }
@@ -1243,6 +1288,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reader_ends_cleanly_until_a_successful_seek() {
+        let mut state = ReaderState::Reading;
+        let mut events = [(0x100, None), (0, Some(7)), (0x2, None)].into_iter();
+        let mut read = |flags: &mut u32| {
+            let (value, sample) = events.next().unwrap();
+            *flags = value;
+            Ok(sample)
+        };
+        assert_eq!(state.read(&mut read), Ok(Some(7)));
+        assert_eq!(state.read(&mut read), Ok(None));
+        assert_eq!(state.read(&mut read), Ok(None));
+        assert!(state.seek(|| Err("seek failed".to_owned())).is_err());
+        assert_eq!(state.read(&mut read), Ok(None));
+        state.seek(|| Ok(())).unwrap();
+        assert_eq!(state.read(|_| Ok(Some(8))), Ok(Some(8)));
+    }
+
+    #[test]
+    fn reader_returns_a_final_sample_once() {
+        let mut state = ReaderState::Reading;
+        let last = state.read(|flags| {
+            *flags = 0x2;
+            Ok(Some(9))
+        });
+        assert_eq!(last, Ok(Some(9)));
+        assert_eq!(state.read::<i32>(|_| panic!()), Ok(None));
+    }
+
+    #[test]
+    fn reader_rejects_all_calls_after_a_fatal_error() {
+        for error in [0x1, 0x3, 0x101] {
+            let mut state = ReaderState::Reading;
+            assert!(
+                state
+                    .read(|flags| {
+                        *flags = error;
+                        Ok(Some(10))
+                    })
+                    .is_err()
+            );
+            assert!(state.read::<i32>(|_| panic!()).is_err());
+            assert!(state.seek(|| panic!()).is_err());
+        }
+    }
+
+    #[test]
     fn cpu_readback_pool_reuses_recycled_buffers() {
         let mut pool = CpuReadbackPool::default();
         let mut buffer = pool.acquire(16);
@@ -1311,46 +1402,43 @@ mod tests {
     fn pipelined_readback_returns_every_sample_in_order() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
-        // This file, like the reference recording, ends with a stream error rather than an
-        // end-of-stream flag, so both readers stop at whichever comes first.
         let mut expected = Vec::new();
         let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
         let staging = decoder.readback_free[0].clone();
-        let expected_end = loop {
-            match unsafe { decoder.read_decoder_surface() } {
-                Ok(Some(surface)) => unsafe {
-                    decoder.d3d11_context.CopySubresourceRegion(
-                        &staging,
-                        0,
-                        0,
-                        0,
-                        0,
-                        &surface.texture,
-                        surface.subresource,
-                        None,
-                    );
-                    expected.push((surface.pts, decoder.map_staging(&staging).unwrap().data));
-                },
-                end => break end.is_err(),
+        while let Some(surface) = unsafe { decoder.read_decoder_surface() }.unwrap() {
+            unsafe {
+                decoder.d3d11_context.CopySubresourceRegion(
+                    &staging,
+                    0,
+                    0,
+                    0,
+                    0,
+                    &surface.texture,
+                    surface.subresource,
+                    None,
+                );
+                expected.push((
+                    surface.pts,
+                    surface.duration_100ns,
+                    decoder.map_staging(&staging).unwrap().data,
+                ));
             }
-        };
+        }
+        assert_eq!(expected.len(), 60);
+        assert!(decoder.read_sample().unwrap().is_none());
         drop(decoder);
 
         let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
         let mut read = Vec::new();
-        let end = loop {
-            match decoder.read_nv12() {
-                Ok(Some(sample)) => read.push((sample.pts, sample.data.data)),
-                end => break end.is_err(),
-            }
-        };
-        assert!(expected.len() > READBACK_DEPTH);
+        while let Some(sample) = decoder.read_nv12().unwrap() {
+            read.push((sample.pts, sample.duration_100ns, sample.data.data));
+        }
+        assert!(decoder.read_nv12().unwrap().is_none());
         assert!(read == expected);
-        assert_eq!(end, expected_end);
 
         let first = |decoder: &mut MediaFoundationDecoder| {
             let sample = decoder.read_nv12().unwrap().unwrap();
-            (sample.pts, sample.data.data)
+            (sample.pts, sample.duration_100ns, sample.data.data)
         };
         decoder.seek(0).unwrap();
         assert!(first(&mut decoder) == expected[0]);

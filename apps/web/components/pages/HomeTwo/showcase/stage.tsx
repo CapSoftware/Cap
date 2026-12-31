@@ -18,6 +18,7 @@ type StageName =
 	| "studio"
 	| "screenshot"
 	| "ai"
+	| "notes"
 	| "ownership"
 	| "agents";
 
@@ -32,6 +33,7 @@ const STAGES: Record<StageName, ComponentType> = {
 		import("./screenshot").then((m) => ({ default: m.ScreenshotStage })),
 	),
 	ai: lazy(() => import("./ai").then((m) => ({ default: m.AiStage }))),
+	notes: lazy(() => import("./notes").then((m) => ({ default: m.NotesStage }))),
 	ownership: lazy(() =>
 		import("./ownership").then((m) => ({ default: m.OwnershipStage })),
 	),

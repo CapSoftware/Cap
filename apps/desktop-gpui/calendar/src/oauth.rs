@@ -136,6 +136,7 @@ pub fn authorize_url(
     challenge: &str,
     login_hint: Option<&str>,
 ) -> String {
+    let hint = login_hint.map(str::trim).filter(|h| !h.is_empty());
     let mut pairs: Vec<(&str, &str)> = vec![
         ("client_id", client.client_id.as_str()),
         ("redirect_uri", redirect_uri),
@@ -148,14 +149,21 @@ pub fn authorize_url(
     match client.provider {
         OAuthProvider::Google => {
             pairs.push(("access_type", "offline"));
-            pairs.push(("prompt", "consent"));
-            pairs.push(("include_granted_scopes", "true"));
+            let prompt = if hint.is_some() {
+                "consent"
+            } else {
+                "select_account consent"
+            };
+            pairs.push(("prompt", prompt));
         }
         OAuthProvider::Microsoft => {
             pairs.push(("response_mode", "query"));
+            if hint.is_none() {
+                pairs.push(("prompt", "select_account"));
+            }
         }
     }
-    if let Some(hint) = login_hint.map(str::trim).filter(|h| !h.is_empty()) {
+    if let Some(hint) = hint {
         pairs.push(("login_hint", hint));
     }
     let query = url::form_urlencoded::Serializer::new(String::new())
