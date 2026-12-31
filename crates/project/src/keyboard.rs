@@ -969,7 +969,9 @@ pub fn synchronize_legacy_keyboard(
         };
         if let [key] = segment.keys.as_slice()
             && matches!(key.key.as_str(), "Space" | "Backspace")
-            && !(source.keys.is_empty() && is_manual_shortcut_text(&source.display_text))
+            && !(source.keys.is_empty()
+                && is_manual_shortcut_text(&source.display_text)
+                && segment.display_text.contains(&source.display_text))
             && !source
                 .keys
                 .iter()
@@ -1685,7 +1687,7 @@ fn take_group_keys(keys: &mut Vec<KeyPressDisplay>) -> Vec<KeyPressDisplay> {
 mod tests {
     use super::*;
 
-    fn key_down(key: &str, time_ms: f64) -> KeyPressEvent {
+    pub(super) fn key_down(key: &str, time_ms: f64) -> KeyPressEvent {
         KeyPressEvent {
             key: key.to_string(),
             key_code: key.to_string(),
@@ -1694,7 +1696,7 @@ mod tests {
         }
     }
 
-    fn key_up(key: &str, time_ms: f64) -> KeyPressEvent {
+    pub(super) fn key_up(key: &str, time_ms: f64) -> KeyPressEvent {
         KeyPressEvent {
             key: key.to_string(),
             key_code: key.to_string(),
@@ -2675,8 +2677,11 @@ mod timing_tests {
     }
 
     fn migrated_editing_shortcut(keys: &[(&str, f64)]) -> Vec<KeyboardTrackSegment> {
+        migrate_captured_shortcuts(events(keys))
+    }
+
+    fn migrate_captured_shortcuts(captured: KeyboardEvents) -> Vec<KeyboardTrackSegment> {
         let directory = tempfile::tempdir().unwrap();
-        let captured = events(keys);
         captured
             .write_to_file(&directory.path().join("keyboard.bin"))
             .unwrap();
@@ -2717,6 +2722,26 @@ mod timing_tests {
         let shortcut = segments.last().unwrap();
         assert_eq!(shortcut.display_text, "⌃⇧⌫");
         assert_eq!(shortcut.color_override.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn a_lingering_alt_label_does_not_style_control_backspace() {
+        use super::tests::{key_down, key_up};
+        let segments = migrate_captured_shortcuts(KeyboardEvents {
+            presses: vec![
+                key_down("LShift", 1000.),
+                key_down("LAlt", 1050.),
+                key_down("Backspace", 1100.),
+                key_up("Backspace", 1150.),
+                key_up("LAlt", 1200.),
+                key_up("LShift", 1250.),
+                key_down("LControl", 1300.),
+                key_down("Backspace", 1350.),
+            ],
+        });
+        let shortcut = segments.last().unwrap();
+        assert_eq!(shortcut.display_text, "⌃⌫");
+        assert_eq!(shortcut.color_override, None);
     }
 
     #[test]
