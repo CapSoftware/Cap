@@ -1256,6 +1256,21 @@ it("starts cleanly after hiding twice before the recorder sends start", async ()
 	);
 });
 
+it("resumes recording before playback can advance on return", async () => {
+	const recorder = await startVisible();
+	switchTab(true);
+	const playing = Promise.withResolvers<void>();
+	vi.mocked(processingVideo.play)
+		.mockClear()
+		.mockReturnValueOnce(playing.promise);
+	switchTab(false);
+	expect(recorder?.state).toBe("recording");
+	expect(recorder?.resume).toHaveBeenCalledBefore(
+		vi.mocked(processingVideo.play),
+	);
+	playing.resolve();
+});
+
 it("ignores a late play promise after switching away again", async () => {
 	const recorder = await startVisible();
 	const pending = Promise.withResolvers<void>();
@@ -1269,7 +1284,7 @@ it("ignores a late play promise after switching away again", async () => {
 	expect(recorder?.state).toBe("paused");
 	await act(async () => switchTab(false));
 	expect(recorder?.state).toBe("recording");
-	expect(recorder?.resume).toHaveBeenCalledOnce();
+	expect(recorder?.resume).toHaveBeenCalledTimes(2);
 });
 
 it.each(["blocked", "timed out", "missing recorder"] as const)(

@@ -779,14 +779,16 @@ export const SpeedController = () => {
 									await startToolAudio(audioContext, signal);
 								if (stale()) return;
 							}
-							const continuing = recorder.state === "paused";
-							if (!continuing) startRecording();
+							if (recorder.state === "paused") {
+								if (video.readyState >= 2)
+									ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+								recorder.resume();
+							} else {
+								startRecording();
+							}
 							await video.play();
 							if (stale()) return;
 							if (resuming) {
-								if (video.readyState >= 2)
-									ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-								if (continuing) recorder.resume();
 								clearTimeout(safetyTimeout);
 								runTimer();
 							}
