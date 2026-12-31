@@ -20,6 +20,16 @@ pub struct CursorMoveEvent {
     pub y: f64,
 }
 
+impl CursorMoveEvent {
+    // Only this exact pair marks a break. Other off-screen coordinates describe
+    // real motion and can still leave part of the cursor visible at an edge.
+    pub const HIDDEN_POSITION: (f64, f64) = (-1.0, -1.0);
+
+    pub fn is_visibility_break(&self) -> bool {
+        (self.x, self.y) == Self::HIDDEN_POSITION
+    }
+}
+
 impl PartialOrd for CursorMoveEvent {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         self.time_ms.partial_cmp(&other.time_ms)
@@ -102,38 +112,20 @@ impl CursorEvents {
         let Some(mut segments) = self.shape_segments() else {
             return;
         };
-        let rest_id = rest_cursor_id(&segments, pointer_ids);
-
-        for i in 0..segments.len() {
-            let segment_id = segments[i].id.clone();
-            let is_pointer_segment = pointer_ids
-                .map(|set| set.contains(&segment_id))
-                .unwrap_or(false);
-
-            if segments[i].duration >= threshold_ms || is_pointer_segment {
+        let Some(rest_id) = rest_cursor_id(&segments, pointer_ids) else {
+            return;
+        };
+        for segment in &mut segments {
+            if segment.duration >= threshold_ms
+                || segment.id == rest_id
+                || pointer_ids.is_some_and(|ids| ids.contains(&segment.id))
+            {
                 continue;
             }
-
-            let replacement = rest_id
-                .clone()
-                .or_else(|| {
-                    if i > 0 {
-                        Some(segments[i - 1].id.clone())
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| segments.get(i + 1).map(|segment| segment.id.clone()))
-                .unwrap_or_else(|| segment_id.clone());
-
-            if replacement == segment_id {
-                continue;
+            for event in &mut self.moves[segment.range.clone()] {
+                event.cursor_id.clone_from(&rest_id);
             }
-
-            for event in &mut self.moves[segments[i].range.clone()] {
-                event.cursor_id.clone_from(&replacement);
-            }
-            segments[i].id = replacement;
+            segment.id.clone_from(&rest_id);
         }
 
         self.assign_click_shapes(&segments);
@@ -164,34 +156,23 @@ impl CursorEvents {
             }
         }
 
-        let mut runs: Vec<ShapeRun> = Vec::new();
-        for (index, segment) in segments.iter().enumerate() {
-            match runs.last_mut() {
-                Some(run) if segments[run.first].id == segment.id => {
-                    run.end = index + 1;
-                    run.duration += segment.duration;
-                }
-                _ => runs.push(ShapeRun {
-                    first: index,
-                    end: index + 1,
-                    duration: segment.duration,
-                    pointer: is_pointer(&segment.id),
-                }),
+        let mut runs = segments.chunk_by_mut(|a, b| a.id == b.id).peekable();
+        let mut previous_shape = None;
+        while let Some(run) = runs.next() {
+            if !is_pointer(&run[0].id) {
+                previous_shape = Some(&run[0].id);
+                continue;
             }
-        }
-
-        for r in 1..runs.len().saturating_sub(1) {
-            let run = &runs[r];
-            if !run.pointer
-                || run.duration >= min_visible_ms
-                || runs[r - 1].pointer
-                || runs[r + 1].pointer
+            let Some(held) = previous_shape.take() else {
+                continue;
+            };
+            if run.iter().map(|segment| segment.duration).sum::<f64>() >= min_visible_ms
+                || runs.peek().is_none_or(|next| is_pointer(&next[0].id))
             {
                 continue;
             }
-            let held = segments[runs[r - 1].first].id.clone();
-            for segment in &mut segments[run.first..run.end] {
-                segment.id.clone_from(&held);
+            for segment in run {
+                segment.id.clone_from(held);
             }
         }
 
@@ -218,24 +199,26 @@ impl CursorEvents {
         while idx < self.moves.len() {
             let start_index = idx;
             let start_time = self.moves[idx].time_ms;
-            let id = self.moves[idx].cursor_id.clone();
-
-            idx += 1;
-            while idx < self.moves.len() && self.moves[idx].cursor_id == id {
-                idx += 1;
+            let id = &self.moves[idx].cursor_id;
+            let rest = &self.moves[idx + 1..];
+            let next = match id.as_bytes() {
+                &[byte] => rest
+                    .iter()
+                    .position(|event| event.cursor_id.as_bytes() != [byte]),
+                _ => rest.iter().position(|event| event.cursor_id != *id),
+            };
+            if start_index == 0 && next.is_none() {
+                return None;
             }
+            idx += 1 + next.unwrap_or(rest.len());
 
             segments.push(CursorSegment {
                 range: start_index..idx,
                 start_time,
                 end_time: 0.0,
                 duration: 0.0,
-                id,
+                id: id.clone(),
             });
-        }
-
-        if segments.len() < 2 {
-            return None;
         }
 
         let last_move_time = self.moves.last().map(|event| event.time_ms).unwrap_or(0.0);
@@ -319,7 +302,7 @@ impl CursorEvents {
                 closest.time_ms, closest.x, closest.y
             );
 
-            return Some(XY::new(closest.x, closest.y));
+            return (!closest.is_visibility_break()).then(|| XY::new(closest.x, closest.y));
         }
 
         // If no events happened before, find the earliest one
@@ -334,7 +317,7 @@ impl CursorEvents {
                 "No events before requested time, using earliest at {} with pos ({}, {})",
                 event.time_ms, event.x, event.y
             );
-            return Some(XY::new(event.x, event.y));
+            return (!event.is_visibility_break()).then(|| XY::new(event.x, event.y));
         }
 
         println!("Could not find any usable cursor position");
@@ -392,13 +375,6 @@ struct CursorSegment {
     id: String,
 }
 
-struct ShapeRun {
-    first: usize,
-    end: usize,
-    duration: f64,
-    pointer: bool,
-}
-
 fn rest_cursor_id(
     segments: &[CursorSegment],
     pointer_ids: Option<&HashSet<String>>,
@@ -413,14 +389,14 @@ fn rest_cursor_id(
         return preferred_pointer;
     }
 
-    let mut duration_by_id = HashMap::<String, f64>::new();
+    let mut duration_by_id = HashMap::<&str, f64>::new();
     for segment in segments {
-        *duration_by_id.entry(segment.id.clone()).or_default() += segment.duration;
+        *duration_by_id.entry(&segment.id).or_default() += segment.duration;
     }
     duration_by_id
-        .iter()
-        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(id, _)| id.clone())
+        .into_iter()
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(id, _)| id.to_owned())
 }
 
 #[cfg(test)]
@@ -848,6 +824,32 @@ mod tests {
     fn hold(events: &mut CursorEvents) {
         let pointers = HashSet::from(["arrow".to_string()]);
         events.hold_brief_cursor_shapes(Some(&pointers), MIN_VISIBLE_CURSOR_SHAPE_MS);
+    }
+
+    #[test]
+    fn holding_uses_adjacent_runs_before_replacing_pointer_gaps() {
+        let pointers = HashSet::from(["arrow".to_string(), "arrow2".to_string()]);
+        let mut events = timeline(&[
+            (0.0, "hand"),
+            (400.0, "arrow"),
+            (430.0, "arrow2"),
+            (480.0, "ibeam"),
+            (790.0, "arrow"),
+            (830.0, "resize"),
+            (870.0, "arrow"),
+            (900.0, "hand"),
+            (1300.0, "arrow"),
+        ]);
+        events.clicks = vec![click_event(430.0, "hand"), click_event(870.0, "resize")];
+        events.hold_brief_cursor_shapes(Some(&pointers), 150.0);
+        assert_eq!(
+            shapes(&events),
+            [
+                "hand", "arrow", "arrow2", "ibeam", "ibeam", "ibeam", "ibeam", "hand", "arrow"
+            ]
+        );
+        assert_eq!(events.clicks[0].cursor_id, "arrow2");
+        assert_eq!(events.clicks[1].cursor_id, "ibeam");
     }
 
     #[test]

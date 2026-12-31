@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useId } from "react";
 import { toast } from "sonner";
 import { FileInput } from "@/components/FileInput";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useDashboardContext } from "../../../Contexts";
 import { SettingsRow } from "../_components/settings-ui";
@@ -43,9 +44,7 @@ export const OrganizationIcon = () => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to upload icon",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to upload icon"));
 		},
 	});
 
@@ -61,9 +60,7 @@ export const OrganizationIcon = () => {
 		},
 		onError: (error) => {
 			console.error("Error removing organization icon:", error);
-			toast.error(
-				error instanceof Error ? error.message : "Failed to remove icon",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to remove icon"));
 		},
 	});
 

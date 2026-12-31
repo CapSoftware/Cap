@@ -105,6 +105,25 @@ fn google_authorize_and_token_requests() {
 }
 
 #[test]
+fn connecting_a_calendar_always_offers_an_account_choice_without_a_hint() {
+    for (client, prompt) in [
+        (
+            OAuthClient::google("desktop", None),
+            "select_account consent",
+        ),
+        (OAuthClient::microsoft("desktop"), "select_account"),
+    ] {
+        for hint in [None, Some("  ")] {
+            let url = authorize_url(&client, "http://localhost:53682", "s", "c", hint);
+            let q = query_of(&url);
+            assert_eq!(get(&q, "prompt"), Some(prompt));
+            assert_eq!(get(&q, "include_granted_scopes"), None);
+            assert_eq!(get(&q, "login_hint"), None);
+        }
+    }
+}
+
+#[test]
 fn microsoft_authorize_and_token_requests() {
     let client = OAuthClient::microsoft("00000000-1111-2222-3333-444444444444");
     let url = authorize_url(&client, "http://localhost:53682/callback", "s", "c", None);

@@ -86,6 +86,27 @@ export const AI_COPY: StageCopy[] = [
 	},
 ];
 
+export const NOTES_COPY: StageCopy[] = [
+	{
+		key: "transcript",
+		label: "Transcript",
+		lead: "A live transcript, with no bot.",
+		body: "Cap notices the call and records your mic and your computer's audio. Words appear as they're spoken, with every speaker labelled.",
+	},
+	{
+		key: "summary",
+		label: "Summary",
+		lead: "The notes, written for you.",
+		body: "When the call ends, Cap writes up the decisions and action items. Every point links to its moment in the transcript.",
+	},
+	{
+		key: "ask",
+		label: "Ask",
+		lead: "Ask about any meeting.",
+		body: "Get answers linked to the moment they came up, or have Cap draft the follow-up email.",
+	},
+];
+
 export const STORAGE_COPY: StageCopy[] = [
 	{
 		key: "cloud",

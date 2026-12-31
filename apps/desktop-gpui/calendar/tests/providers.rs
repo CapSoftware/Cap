@@ -83,6 +83,13 @@ fn google_events_request_shape() {
         list.url,
         "https://www.googleapis.com/calendar/v3/users/me/calendarList"
     );
+    for list in [list, google_calendar_list_request(Some("next"))] {
+        assert!(
+            list.query
+                .contains(&("minAccessRole".into(), "reader".into()))
+        );
+        assert!(list.query.contains(&("showHidden".into(), "true".into())));
+    }
 }
 
 #[test]

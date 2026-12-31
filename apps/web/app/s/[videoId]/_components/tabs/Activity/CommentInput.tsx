@@ -7,7 +7,7 @@ import {
 	useState,
 	useTransition,
 } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/lazy-toast";
 
 interface CommentInputProps {
 	onSubmit?: (content: string) => void | Promise<void>;

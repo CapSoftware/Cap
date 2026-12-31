@@ -242,9 +242,9 @@ const NOT_NAMES: &[&str] = &[
 
 fn fold(word: &str) -> String {
     word.chars()
-        .filter_map(|c| {
+        .map(|c| {
             let c = c.to_lowercase().next().unwrap_or(c);
-            Some(match c {
+            match c {
                 'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
                 'é' | 'è' | 'ê' | 'ë' => 'e',
                 'í' | 'ì' | 'î' | 'ï' => 'i',
@@ -254,7 +254,7 @@ fn fold(word: &str) -> String {
                 'ç' => 'c',
                 '’' => '\'',
                 other => other,
-            })
+            }
         })
         .collect()
 }
@@ -446,6 +446,60 @@ fn attendee_for<'a>(spoken: &str, attendees: &'a [String]) -> Option<&'a String>
     }
 }
 
+fn greeted_and_thanked<'a>(
+    turns: &[Turn<'a>],
+    parsed: &[Vec<Word<'a>>],
+    user: &str,
+) -> Option<(&'a str, &'a str)> {
+    let other = turns.iter().find(|t| t.speaker != user)?.speaker;
+    if turns
+        .iter()
+        .any(|t| t.speaker != user && t.speaker != other)
+    {
+        return None;
+    }
+    let mut greeting: Option<&str> = None;
+    let mut answered = false;
+    let mut thanked = false;
+    for (turn, words) in turns.iter().zip(parsed) {
+        if turn.speaker != user {
+            answered |= greeting.is_some();
+            continue;
+        }
+        for (i, word) in words.iter().enumerate() {
+            if i > 0 && !matches!(words[i - 1].after, Some('.' | '!' | '?')) {
+                continue;
+            }
+            let (offset, hello) = match fold(word.bare).as_str() {
+                "hi" | "hello" | "hey" => (1, true),
+                "thanks" => (1, false),
+                "thank" if words.get(i + 1).is_some_and(|w| fold(w.bare) == "you") => (2, false),
+                _ => continue,
+            };
+            let Some(name) = words.get(i + offset) else {
+                continue;
+            };
+            if words[i..i + offset]
+                .iter()
+                .any(|part| matches!(part.after, Some('.' | '!' | '?')))
+                || !name_like(name.bare)
+                || !matches!(name.after, Some(',' | '.' | '!' | '?'))
+            {
+                continue;
+            }
+            if greeting.is_some_and(|first| fold(first) != fold(name.bare)) {
+                return None;
+            }
+            if hello {
+                greeting = Some(name.bare);
+            } else if answered {
+                thanked = true;
+            }
+        }
+    }
+    thanked.then_some((other, greeting?))
+}
+
 /// Names for the meeting's speakers. `user` is the speaker who is the person
 /// using Cap (never renamed here). `attendees` are the calendar's names, if
 /// the meeting has an event.
@@ -467,6 +521,9 @@ pub fn guess(turns: &[Turn<'_>], user: Option<&str>, attendees: &[String]) -> Ve
             .or_default() += weight;
     };
     let parsed: Vec<Vec<Word<'_>>> = turns.iter().map(|t| words(t.text)).collect();
+    let repeated = user
+        .filter(|_| attendees.is_empty())
+        .and_then(|user| greeted_and_thanked(turns, &parsed, user));
     for (index, turn) in turns.iter().enumerate() {
         if let Some(name) = self_introduction(&parsed[index]) {
             vote(&name, turn.speaker, SELF_WEIGHT);
@@ -479,6 +536,9 @@ pub fn guess(turns: &[Turn<'_>], user: Option<&str>, attendees: &[String]) -> Ve
             // Spoken to by this speaker, so not them; whoever answers next.
             vote(&name, next.speaker, ADDRESS_WEIGHT);
         }
+    }
+    if let Some((speaker, name)) = repeated {
+        vote(name, speaker, ADDRESS_WEIGHT);
     }
     let mut candidates: Vec<(u32, Guess)> = Vec::new();
     for (key, by_speaker) in &votes {
@@ -500,9 +560,12 @@ pub fn guess(turns: &[Turn<'_>], user: Option<&str>, attendees: &[String]) -> Ve
         if user.is_some_and(|u| u == speaker) {
             continue;
         }
-        let certainty = if attendee && top >= 2 && runner_up == 0 {
-            Certainty::Confident
-        } else if top >= SELF_WEIGHT + ADDRESS_WEIGHT && runner_up == 0 && total == top {
+        let direct = repeated.is_some_and(|(other, name)| other == speaker && fold(name) == *key);
+        let certainty = if runner_up == 0
+            && ((attendee && top >= 2)
+                || (top >= SELF_WEIGHT + ADDRESS_WEIGHT && total == top)
+                || direct)
+        {
             Certainty::Confident
         } else if top >= 2 || attendee {
             Certainty::Suggestion
@@ -550,6 +613,67 @@ mod tests {
 
     fn t<'a>(speaker: &'a str, text: &'a str) -> Turn<'a> {
         Turn { speaker, text }
+    }
+
+    #[test]
+    fn greeting_and_later_thanks_identify_a_single_guest_without_a_calendar() {
+        let turns = [
+            t("guest", "Hi."),
+            t("me", "Hey Sam, sorry about the delay."),
+            t("guest", "No problem. I'll try that."),
+            t("me", "Great to meet you. Thank you, Sam. Bye."),
+        ];
+        assert_eq!(
+            guess(&turns, Some("me"), &[]),
+            vec![Guess {
+                speaker: "guest".into(),
+                name: "Sam".into(),
+                certainty: Certainty::Confident,
+            }]
+        );
+        for extra in [
+            t("third", "Hello."),
+            t("guest", "I'm Charlie."),
+            t("me", "Thanks, Charlie."),
+        ] {
+            let mut ambiguous = turns.to_vec();
+            ambiguous.push(extra);
+            assert!(
+                guess(&ambiguous, Some("me"), &[])
+                    .iter()
+                    .all(|g| g.certainty != Certainty::Confident)
+            );
+        }
+        assert!(guess(&turns, Some("me"), &["Jordan".into()]).is_empty());
+    }
+
+    #[test]
+    fn greetings_need_a_reply_and_a_separate_direct_thank_you() {
+        for closing in [
+            "I should thank Sam.",
+            "Thanks Sam for the link.",
+            "Thank you, Sam's team.",
+            "Hey Sam!",
+        ] {
+            let turns = [t("me", "Hi Sam!"), t("guest", "Hello."), t("me", closing)];
+            assert!(
+                guess(&turns, Some("me"), &[])
+                    .iter()
+                    .all(|g| g.certainty != Certainty::Confident)
+            );
+        }
+        let turns = [t("guest", "Hi!"), t("me", "Hello Sam! Thank you, Sam.")];
+        assert!(guess(&turns, Some("me"), &[]).is_empty());
+        let turns = [
+            t("me", "Hi. Cheers!"),
+            t("guest", "Hi!"),
+            t("me", "Thanks. Cheers!"),
+        ];
+        assert!(
+            guess(&turns, Some("me"), &[])
+                .iter()
+                .all(|g| g.certainty != Certainty::Confident)
+        );
     }
 
     #[test]

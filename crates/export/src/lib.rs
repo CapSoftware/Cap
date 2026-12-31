@@ -6,6 +6,7 @@ pub mod mov;
 pub mod mp4;
 pub mod preview;
 pub mod settings;
+pub mod still;
 pub mod tracks;
 
 use cap_editor::{ExportAudioPreparation, ExportAudioRenderer, SegmentMedia};
@@ -66,12 +67,21 @@ pub enum ExporterBuildError {
     NothingToExport,
 }
 
+struct ReservedOutput {
+    encoder_path: PathBuf,
+    allow_streaming: bool,
+    #[cfg(windows)]
+    guard: Option<Arc<dyn Send + Sync>>,
+}
+
 pub struct ExporterBuilder {
     project_path: PathBuf,
     config: Option<ProjectConfiguration>,
     output_path: Option<PathBuf>,
+    reserved_output: Option<ReservedOutput>,
     force_ffmpeg_decoder: bool,
     screen_enhancement: Option<bool>,
+    keep_playback_audio: bool,
 }
 
 impl ExporterBuilder {
@@ -82,11 +92,45 @@ impl ExporterBuilder {
 
     pub fn with_output_path(mut self, output_path: PathBuf) -> Self {
         self.output_path = Some(output_path);
+        self.reserved_output = None;
+        self
+    }
+
+    /// The caller keeps the precreated file pinned until export completes,
+    /// including software retries and the MP4 faststart pass.
+    pub fn with_reserved_output(
+        mut self,
+        output_path: PathBuf,
+        encoder_path: PathBuf,
+        allow_streaming: bool,
+    ) -> Self {
+        self.output_path = Some(output_path);
+        self.reserved_output = Some(ReservedOutput {
+            encoder_path,
+            allow_streaming,
+            #[cfg(windows)]
+            guard: None,
+        });
+        self
+    }
+
+    #[cfg(windows)]
+    pub fn with_reserved_output_guard(mut self, guard: Arc<dyn Send + Sync>) -> Self {
+        if let Some(output) = &mut self.reserved_output {
+            output.guard = Some(guard);
+        }
         self
     }
 
     pub fn with_force_ffmpeg_decoder(mut self, force: bool) -> Self {
         self.force_ffmpeg_decoder = force;
+        self
+    }
+
+    /// Building an exporter otherwise drops the editor's playback audio, which
+    /// the next playback then decodes again.
+    pub fn keep_playback_audio(mut self) -> Self {
+        self.keep_playback_audio = true;
         self
     }
 
@@ -99,18 +143,25 @@ impl ExporterBuilder {
     }
 
     pub async fn build(self) -> Result<ExporterBase, ExporterBuildError> {
-        self.build_inner(None, true).await
+        self.build_inner(None, true, None).await
     }
 
     pub async fn build_video_only(self) -> Result<ExporterBase, ExporterBuildError> {
-        self.build_inner(None, false).await
+        self.build_inner(None, false, None).await
+    }
+
+    pub async fn build_video_only_with_cancellation(
+        self,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<ExporterBase, ExporterBuildError> {
+        self.build_inner(Some(cancellation), false, None).await
     }
 
     pub async fn build_for_mp4(
         self,
         cancellation: Arc<AtomicBool>,
     ) -> Result<Mp4ExporterBase, ExporterBuildError> {
-        self.build_inner(Some(cancellation), true)
+        self.build_inner(Some(cancellation), true, None)
             .await
             .map(Mp4ExporterBase)
     }
@@ -129,10 +180,11 @@ impl ExporterBuilder {
         mut self,
         cancellation: Option<Arc<AtomicBool>>,
         include_audio: bool,
+        media: Option<RecordingMeta>,
     ) -> Result<ExporterBase, ExporterBuildError> {
-        type Error = ExporterBuildError;
-
-        cap_editor::release_playback_audio_caches();
+        if !self.keep_playback_audio {
+            cap_editor::release_playback_audio_caches();
+        }
         let mut project_config = self.load_project_config()?;
         if let Some(enhance) = self.screen_enhancement {
             project_config.screen_enhancement = if enhance {
@@ -141,9 +193,12 @@ impl ExporterBuilder {
                 Default::default()
             };
         }
-
-        let recording_meta =
-            RecordingMeta::load_for_project(&self.project_path).map_err(Error::MetaLoad)?;
+        let recording_meta = match media {
+            Some(meta) => meta,
+            None => RecordingMeta::load_for_project(&self.project_path)
+                .map_err(ExporterBuildError::MetaLoad)?,
+        };
+        type Error = ExporterBuildError;
         let studio_meta = recording_meta
             .studio_meta()
             .ok_or(Error::NotStudioRecording)?;
@@ -196,16 +251,14 @@ impl ExporterBuilder {
             .output_path
             .unwrap_or_else(|| recording_meta.output_path());
 
-        if let Some(parent) = output_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| ExporterBuildError::IO(parent.to_path_buf(), e))?;
-        }
-
-        let streaming_output = prepare_streaming_output(
-            &output_path,
-            cancellation.is_some() && ExportAudioRenderer::eligible(&project_config, studio_meta),
-        );
-        let stream_audio = streaming_output.is_some();
+        let eligible = include_audio
+            && cancellation.is_some()
+            && ExportAudioRenderer::eligible(&project_config, studio_meta);
+        let PreparedOutput {
+            streaming_output,
+            stream_audio,
+            reserved_encoder_path,
+        } = prepare_output(&output_path, self.reserved_output, eligible)?;
 
         let render_constants = Arc::new(
             RenderVideoConstants::new(
@@ -286,6 +339,7 @@ impl ExporterBuilder {
 
         Ok(ExporterBase {
             output_path,
+            reserved_encoder_path,
             studio_meta: studio_meta.clone(),
             recordings,
             render_constants,
@@ -294,7 +348,7 @@ impl ExporterBuilder {
             project_config,
             project_path: self.project_path,
             streaming_audio,
-            streaming_output,
+            staged_output: streaming_output,
             audio_cancellation,
             user_cancellation,
             sample_windows: None,
@@ -432,6 +486,7 @@ pub fn make_cursor_only_project(mut project_config: ProjectConfiguration) -> Pro
     project_config.keyboard = None;
 
     if let Some(timeline) = project_config.timeline.as_mut() {
+        let duration = timeline.duration();
         timeline.mask_segments.clear();
         timeline.image_segments.clear();
         timeline.shape_segments.clear();
@@ -451,31 +506,122 @@ pub fn make_cursor_only_project(mut project_config: ProjectConfiguration) -> Pro
         }
         timeline.caption_segments.clear();
         timeline.keyboard_segments.clear();
+
+        let remaining = timeline.duration();
+        if remaining < duration {
+            timeline.style_segments.push(cap_project::StyleSegment {
+                start: remaining,
+                end: duration,
+                enabled: false,
+                ..Default::default()
+            });
+        }
     }
 
     project_config
 }
 
+fn check_reserved_path(path: &std::path::Path) -> std::io::Result<()> {
+    if !path.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "The reserved export is not a regular file",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct ReservedEncoderPath {
+    path: PathBuf,
+    _file: Arc<std::fs::File>,
+    // Close the last encoder file before the Windows reservation cleans up.
+    #[cfg(windows)]
+    _guard: Option<Arc<dyn Send + Sync>>,
+}
+
+impl ReservedEncoderPath {
+    fn open(
+        path: PathBuf,
+        #[cfg(windows)] guard: Option<Arc<dyn Send + Sync>>,
+    ) -> std::io::Result<Self> {
+        check_reserved_path(&path)?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        // A blocking encoder can outlive its cancelled caller. Its fd alias
+        // must stay pinned even if the caller's descriptor number is reused.
+        #[cfg(target_os = "linux")]
+        let path = {
+            use std::os::fd::AsRawFd;
+            PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        };
+        Ok(Self {
+            path,
+            _file: Arc::new(file),
+            #[cfg(windows)]
+            _guard: guard,
+        })
+    }
+}
+
+impl std::ops::Deref for ReservedEncoderPath {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
+struct PreparedOutput {
+    streaming_output: Option<Arc<mp4::TemporaryExportOutput>>,
+    stream_audio: bool,
+    reserved_encoder_path: Option<ReservedEncoderPath>,
+}
+
+fn prepare_output(
+    path: &std::path::Path,
+    reserved: Option<ReservedOutput>,
+    eligible: bool,
+) -> Result<PreparedOutput, ExporterBuildError> {
+    if let Some(reserved) = reserved {
+        let pinned = ReservedEncoderPath::open(
+            reserved.encoder_path.clone(),
+            #[cfg(windows)]
+            reserved.guard,
+        )
+        .map_err(|error| ExporterBuildError::IO(reserved.encoder_path, error))?;
+        let stream_audio = eligible
+            && reserved.allow_streaming
+            && path.extension().is_some_and(|extension| extension == "mp4");
+        return Ok(PreparedOutput {
+            streaming_output: None,
+            stream_audio,
+            reserved_encoder_path: Some(pinned),
+        });
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| ExporterBuildError::IO(parent.to_path_buf(), e))?;
+    }
+    let streaming_output = prepare_streaming_output(path, eligible);
+    Ok(PreparedOutput {
+        stream_audio: streaming_output.is_some(),
+        streaming_output,
+        reserved_encoder_path: None,
+    })
+}
+
 fn prepare_streaming_output(
     output: &std::path::Path,
     eligible: bool,
-) -> Option<mp4::TemporaryExportOutput> {
+) -> Option<Arc<mp4::TemporaryExportOutput>> {
     if !eligible || output.extension().and_then(|extension| extension.to_str()) != Some("mp4") {
         return None;
     }
-    prepare_new_output(output).ok().flatten()
-}
-
-/// Stages a new export beside its destination so a failed or cancelled export
-/// never leaves a partial file there. Existing destinations are written in place.
-fn prepare_new_output(
-    output: &std::path::Path,
-) -> Result<Option<mp4::TemporaryExportOutput>, String> {
-    if !matches!(std::fs::symlink_metadata(output), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Ok(None);
-    }
-    mp4::temporary_export_output(output).map(Some)
+    // The audio worker can still fail while validating a trimmed source.
+    // Use the encoder's staging guard so it never writes over the last export.
+    mp4::TemporaryExportOutput::stage(output).ok()
 }
 
 struct ExportAudioCancellation {
@@ -530,8 +676,9 @@ pub struct ExporterBase {
     render_constants: Arc<RenderVideoConstants>,
     segments: Vec<SegmentMedia>,
     output_path: PathBuf,
+    reserved_encoder_path: Option<ReservedEncoderPath>,
     streaming_audio: Option<ExportAudioRenderer>,
-    streaming_output: Option<mp4::TemporaryExportOutput>,
+    staged_output: Option<Arc<mp4::TemporaryExportOutput>>,
     audio_cancellation: Option<ExportAudioCancellation>,
     user_cancellation: Option<Arc<AtomicBool>>,
     sample_windows: Option<cap_rendering::FrameWindows>,
@@ -543,6 +690,24 @@ pub struct ExporterBase {
 }
 
 impl ExporterBase {
+    fn finish_video_output(
+        &self,
+        output: PathBuf,
+        staged: Option<Arc<mp4::TemporaryExportOutput>>,
+    ) -> Result<PathBuf, String> {
+        if self
+            .user_cancellation
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+        {
+            return Err("Export cancelled".into());
+        }
+        if let Some(staged) = staged {
+            staged.publish(&output)?;
+        }
+        Ok(output)
+    }
+
     /// Makes the MP4 export's video encoder fail after `frames` frames the
     /// way a hardware encoder does at runtime, once, so the software
     /// encoder fallback runs on every machine.
@@ -551,8 +716,6 @@ impl ExporterBase {
         self.video_encoder_failure_at = Some(frames);
     }
 
-    /// Reopens what an MP4 export consumes (the staged output and the
-    /// streaming audio with its cancellation) so the export can start over.
     async fn reopen_streaming(
         &mut self,
         user_cancellation: Option<Arc<AtomicBool>>,
@@ -576,13 +739,6 @@ impl ExporterBase {
                 .finish(&self.segments)
                 .map_err(|error| error.to_string())?,
         );
-        // The first attempt staged its output, so the restart must too: if
-        // something created the destination meanwhile, writing in place
-        // would truncate it.
-        self.streaming_output = Some(
-            prepare_streaming_output(&self.output_path, true)
-                .ok_or("Could not stage the export output to restart on the software encoder")?,
-        );
         self.audio_cancellation = Some(control);
         Ok(())
     }
@@ -603,8 +759,10 @@ impl ExporterBase {
             project_path,
             config: None,
             output_path: None,
+            reserved_output: None,
             force_ffmpeg_decoder: false,
             screen_enhancement: None,
+            keep_playback_audio: false,
         }
     }
 }
@@ -642,6 +800,35 @@ mod cursor_only_tests {
             styled.background.source,
             BackgroundSource::Color { alpha: 0, .. }
         ));
+    }
+
+    #[test]
+    fn cursor_only_keeps_the_full_duration_of_removed_overlays() {
+        let project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": [{ "start": 0.0, "end": 2.0, "timescale": 1.0 }],
+                    "zoomSegments": [],
+                    "imageSegments": [{ "start": 2.0, "end": 4.0, "path": "outro.png" }],
+                    "textSegments": [{ "start": 4.0, "end": 6.0, "content": "Credits" }]
+                }))
+                .expect("timeline"),
+            ),
+            ..Default::default()
+        };
+        let cursor_only = make_cursor_only_project(project);
+        let timeline = cursor_only.timeline.as_ref().expect("timeline");
+        assert_eq!(timeline.video_duration(), 2.0);
+        assert_eq!(timeline.duration(), 6.0);
+        assert!(timeline.image_segments.is_empty());
+        assert!(timeline.text_segments.is_empty());
+        assert!(timeline.style_segments.iter().all(|style| !style.enabled));
+        assert_eq!(
+            cap_rendering::timeline_frame_source(&cursor_only, 5.0),
+            Some((None, 0))
+        );
+        let again = make_cursor_only_project(cursor_only);
+        assert_eq!(again.timeline.unwrap().style_segments.len(), 1);
     }
 
     #[test]
@@ -795,32 +982,149 @@ mod cancellation_tests {
     }
 
     #[test]
+    fn reserved_outputs_skip_staging_and_preserve_streaming_eligibility() {
+        let directory = tempfile::tempdir().unwrap();
+        let alias = directory.path().join("pinned");
+        std::fs::write(&alias, b"untouched").unwrap();
+        for (extension, allow_streaming, eligible, expected) in [
+            ("mp4", true, true, true),
+            ("mp4", false, true, false),
+            ("mp4", true, false, false),
+            ("mov", true, true, false),
+            ("gif", true, true, false),
+        ] {
+            let output = directory
+                .path()
+                .join("missing/render")
+                .with_extension(extension);
+            let builder = ExporterBase::builder(PathBuf::new()).with_reserved_output(
+                output.clone(),
+                alias.clone(),
+                allow_streaming,
+            );
+            let prepared = prepare_output(&output, builder.reserved_output, eligible).unwrap();
+            assert_eq!(prepared.stream_audio, expected);
+            assert!(prepared.streaming_output.is_none());
+            assert!(!output.parent().unwrap().exists());
+            assert_eq!(
+                std::fs::read(prepared.reserved_encoder_path.as_deref().unwrap()).unwrap(),
+                b"untouched"
+            );
+        }
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+        assert_eq!(std::fs::read(alias).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn reserved_output_never_recreates_a_missing_file_or_opens_a_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing");
+        let output = directory.path().join("render.mp4");
+        for encoder_path in [missing, directory.path().to_path_buf()] {
+            let reserved = ReservedOutput {
+                encoder_path,
+                allow_streaming: true,
+                #[cfg(windows)]
+                guard: None,
+            };
+            assert!(prepare_output(&output, Some(reserved), true).is_err());
+        }
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn blocking_encoder_keeps_the_windows_reservation_after_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("render.mp4");
+        std::fs::write(&output, b"").unwrap();
+        let guard = Arc::new(());
+        let guard_ref = Arc::downgrade(&guard);
+        let builder = ExporterBase::builder(PathBuf::new())
+            .with_reserved_output(output.clone(), output.clone(), true)
+            .with_reserved_output_guard(guard);
+        let prepared = prepare_output(&output, builder.reserved_output, true).unwrap();
+        let encoder = prepared.reserved_encoder_path.clone().unwrap();
+        drop(prepared);
+        assert!(guard_ref.upgrade().is_some());
+        drop(encoder);
+        assert!(guard_ref.upgrade().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reserved_encoder_owns_its_fd_after_the_caller_closes_theirs() {
+        use std::os::fd::AsRawFd;
+        let original = tempfile::NamedTempFile::new().unwrap();
+        let alias = PathBuf::from(format!("/proc/self/fd/{}", original.as_raw_fd()));
+        let encoder = ReservedEncoderPath::open(alias).unwrap();
+        let path = original.into_temp_path();
+        std::fs::write(&encoder.path, b"still pinned").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"still pinned");
+    }
+
+    #[test]
     fn unavailable_streaming_destination_falls_back_without_creating_directories() {
         let directory = tempfile::tempdir().unwrap();
         let missing_parent = directory.path().join("missing");
         assert!(prepare_streaming_output(&missing_parent.join("export.mp4"), true).is_none());
         assert!(!missing_parent.exists());
-        let existing = directory.path().join("existing.mp4");
-        std::fs::write(&existing, b"existing").unwrap();
-        assert!(prepare_streaming_output(&existing, true).is_none());
-        assert_eq!(std::fs::read(existing).unwrap(), b"existing");
+        let folder = directory.path().join("folder.mp4");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(prepare_streaming_output(&folder, true).is_none());
+    }
+
+    #[test]
+    fn repeat_mp4_exports_stream_without_touching_the_previous_file_until_publish() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("result.mp4");
+        std::fs::write(&output, b"original").unwrap();
+        let prepare = || {
+            let prepared = prepare_output(&output, None, true).unwrap();
+            assert!(prepared.stream_audio);
+            prepared.streaming_output.unwrap()
+        };
+        let staged = prepare();
+        std::fs::write(staged.as_ref(), b"partial").unwrap();
+        let worker = staged.clone();
+        assert!(staged.publish(&output).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"original");
+        assert_eq!(std::fs::read(worker.as_ref()).unwrap(), b"partial");
+        drop(worker);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+
+        let staged = prepare();
+        std::fs::write(staged.as_ref(), b"complete").unwrap();
+        std::fs::write(&output, b"another export").unwrap();
+        assert!(staged.publish(&output).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"another export");
+
+        let staged = prepare();
+        std::fs::write(staged.as_ref(), b"complete").unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"another export");
+        staged.publish(&output).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"complete");
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]
     fn new_gif_destinations_are_staged_beside_the_output() {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("export.gif");
-        let staged = prepare_new_output(&output).unwrap().unwrap();
+        let staged = mp4::TemporaryExportOutput::stage(&output).unwrap();
         let staged_path = staged.to_path_buf();
         assert_eq!(staged_path.parent(), Some(directory.path()));
         assert_eq!(staged_path.extension(), output.extension());
         assert!(!output.exists());
-        staged.persist_noclobber(&output).unwrap();
+        staged.publish(&output).unwrap();
         assert!(output.exists());
         assert!(!staged_path.exists());
 
-        assert!(prepare_new_output(&output).unwrap().is_none());
-        assert!(prepare_new_output(&directory.path().join("missing/export.gif")).is_err());
+        assert!(prepare_streaming_output(&output, true).is_none());
+        assert!(
+            mp4::TemporaryExportOutput::stage(&directory.path().join("missing/export.gif"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -944,12 +1248,14 @@ mod clip_offset_tests {
                     cursor: None,
                     keyboard: None,
                     display_notch: None,
+                    audio_only: false,
                     cursor_shape_version: None,
                 }],
                 cursors: Cursors::default(),
                 status: None,
                 cursor_shape_version: 0,
                 audio_only: false,
+                blank: false,
             },
         }
     }
