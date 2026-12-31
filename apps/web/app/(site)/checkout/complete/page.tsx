@@ -31,12 +31,18 @@ async function loadSession(sessionId: string | undefined) {
 	try {
 		const session = await checkoutStripe().checkout.sessions.retrieve(
 			sessionId,
-			{ expand: ["line_items"] },
+			{ expand: ["line_items", "invoice", "subscription", "payment_intent"] },
 		);
 		return session.metadata?.checkoutUi === "elements" ? session : null;
 	} catch (error) {
+		if (
+			error instanceof Error &&
+			"code" in error &&
+			error.code === "resource_missing"
+		)
+			return null;
 		console.error("Failed to load completed checkout session:", error);
-		return null;
+		return "unavailable" as const;
 	}
 }
 
@@ -65,13 +71,53 @@ export default async function CheckoutCompletePage(props: {
 		getCurrentUser(),
 	]);
 
-	if (!session) redirect("/pricing");
+	if (!session || !sessionId) redirect("/pricing");
+
+	const statusHref = `/checkout/complete?${new URLSearchParams({ session_id: sessionId })}`;
+	if (session === "unavailable") {
+		return (
+			<CheckoutShell
+				title="We couldn't check your payment"
+				subtitle="Check again before making another purchase."
+				summary={<PlanFeatures />}
+			>
+				<a href={statusHref} className={classNames(BTN_PRIMARY, "w-full")}>
+					Check payment status
+				</a>
+			</CheckoutShell>
+		);
+	}
 
 	const paid =
-		session.status === "complete" && session.payment_status !== "unpaid";
-	const ownsSession = Boolean(
-		user && session.metadata?.dubCustomerId === user.id,
-	);
+		session.status === "complete" &&
+		(session.payment_status === "paid" ||
+			session.payment_status === "no_payment_required");
+	const customerId =
+		typeof session.customer === "string"
+			? session.customer
+			: session.customer?.id;
+	const ownsSession =
+		user &&
+		(session.metadata?.dubCustomerId === user.id ||
+			(!session.metadata?.dubCustomerId &&
+				customerId &&
+				user.stripeCustomerId === customerId));
+	const invoice = typeof session.invoice === "string" ? null : session.invoice;
+	const subscription =
+		typeof session.subscription === "string" ? null : session.subscription;
+	const intent =
+		typeof session.payment_intent === "string" ? null : session.payment_intent;
+	const failed =
+		subscription?.status === "canceled" ||
+		subscription?.status === "incomplete_expired" ||
+		invoice?.status === "void" ||
+		invoice?.status === "uncollectible" ||
+		intent?.status === "canceled";
+	const unconfirmed = session.status === "complete" && !paid && !failed;
+	const paymentUrl =
+		ownsSession && invoice?.status === "open"
+			? invoice.hosted_invoice_url
+			: null;
 
 	if (paid && ownsSession) {
 		redirect(
@@ -95,14 +141,15 @@ export default async function CheckoutCompletePage(props: {
 				title: "You're on Cap Pro",
 				subtitle: "Thanks for supporting Cap. Your workspace is ready.",
 			}
-		: session.status === "complete"
+		: unconfirmed
 			? {
-					title: "Your payment is processing",
-					subtitle: "Some payment methods take a little longer to confirm.",
+					title: "Payment not confirmed",
+					subtitle:
+						"Your payment may still be processing or may need attention.",
 				}
 			: {
 					title: "Your payment didn't go through",
-					subtitle: "Nothing has been charged.",
+					subtitle: "Check your payment method before trying again.",
 				};
 
 	return (
@@ -164,15 +211,21 @@ export default async function CheckoutCompletePage(props: {
 							</Link>
 						)}
 					</>
-				) : session.status === "complete" ? (
+				) : unconfirmed ? (
 					<div>
 						<h2 className="text-[22px] font-normal leading-[1.1] tracking-[-0.02em]">
-							We'll switch Cap Pro on automatically
+							Check this payment before trying again
 						</h2>
-						<p className="mt-2.5 text-[15px] leading-[1.5] text-[rgba(17,17,17,0.66)]">
-							As soon as the payment clears, Cap Pro turns on and Stripe sends
-							the receipt to {email ?? "your email"}.
+						<p className="mt-2.5 mb-4 text-[15px] leading-[1.5] text-[rgba(17,17,17,0.66)]">
+							If the payment failed, use the invoice or the link in your payment
+							email to retry it.
 						</p>
+						<a
+							href={paymentUrl || statusHref}
+							className={classNames(BTN_PRIMARY, "w-full")}
+						>
+							{paymentUrl ? "View invoice" : "Check payment status"}
+						</a>
 					</div>
 				) : (
 					<>
