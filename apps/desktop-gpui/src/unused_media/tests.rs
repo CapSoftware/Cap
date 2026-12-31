@@ -1467,9 +1467,17 @@ fn removing_an_earlier_take_rebases_precise_caption_ends() {
 
 #[test]
 fn removing_an_earlier_take_preserves_a_short_caption_at_a_join() {
+    for start in [0., 0.1] {
+        for with_word in [true, false] {
+            check_short_caption_at_join(start, with_word);
+        }
+    }
+}
+
+fn check_short_caption_at_join(start: f64, with_word: bool) {
     let durations = [8. / 3., 7. / 3., 5.];
     let end = 5.0000001;
-    let segment = CaptionSegment {
+    let mut segment = CaptionSegment {
         start: 5.,
         end: end as f32,
         text: "hello".into(),
@@ -1484,12 +1492,16 @@ fn removing_an_earlier_take_preserves_a_short_caption_at_a_join() {
         })),
         ..Default::default()
     };
+    if !with_word {
+        segment.words.clear();
+        segment.migrated_ends.as_mut().unwrap().words.clear();
+    }
     let project = ProjectConfiguration {
         timeline: Some(
             serde_json::from_value(json!({
                 "segments":[
-                    {"recordingSegment":2,"start":0.,"end":5.,"timescale":1.},
-                    {"recordingSegment":1,"start":0.,"end":2.,"timescale":1.}
+                    {"recordingSegment":2,"start":start,"end":5.,"timescale":1.},
+                    {"recordingSegment":1,"start":0.,"end":durations[1],"timescale":1.}
                 ], "zoomSegments":[]
             }))
             .unwrap(),
@@ -1506,7 +1518,9 @@ fn removing_an_earlier_take_preserves_a_short_caption_at_a_join() {
     captions.segments = remap_captions(&captions.segments, &durations, &[0]);
     let saved = &captions.segments[0];
     assert!(f64::from(saved.start) < saved.source_end());
-    assert!(f64::from(saved.words[0].start) < saved.source_word_end(0));
+    if with_word {
+        assert!(f64::from(saved.words[0].start) < saved.source_word_end(0));
+    }
     for clip in &mut cleaned.timeline.as_mut().unwrap().segments {
         clip.recording_clip -= 1;
     }

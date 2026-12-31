@@ -3456,17 +3456,26 @@ pub fn write_caption_edit_to_source(
         }
         if let Some((end, piece)) = end {
             source.end = end as f32;
+            let clip = clip_of(piece);
+            let rounded = f64::from(source.end);
+            source.recording_clip = cap_project::held_tail_clip(clip, end, recording_durations);
+            // At a recording boundary the nearest f32 can be in the held
+            // tail. Preserve the mapped edge for projection as well as edits.
             if let Some(ends) = &mut source.migrated_ends {
                 ends.end = end;
+            } else if rounded != end
+                && let Some(durations) = recording_durations.get(..=clip as usize)
+                && (end.min(rounded)..=end.max(rounded)).contains(&durations.iter().sum::<f64>())
+            {
+                source.migrated_ends = Some(Box::new(cap_project::MigratedCaptionEnds {
+                    end,
+                    words: source
+                        .words
+                        .iter()
+                        .map(|word| f64::from(word.end))
+                        .collect(),
+                }));
             }
-            // Over a clip's held tail (past its media end) the source clock
-            // already belongs to the next clip, so the caption is tied to the
-            // clip its end was mapped through.
-            source.recording_clip = cap_project::held_tail_clip(
-                clip_of(piece),
-                source.source_end(),
-                recording_durations,
-            );
         }
     }
     source.text = track_text;
@@ -5190,6 +5199,33 @@ mod tests {
             (source[0].start, source[0].end, source[0].recording_clip),
             (9.0, 10.0, Some(0))
         );
+    }
+
+    #[test]
+    fn resizing_to_a_rounded_media_edge_does_not_create_a_held_tail() {
+        for end in [1025.00018310546875, 1025.00005] {
+            let durations = [end, 5000.];
+            let mut project = held_tail_project(
+                serde_json::json!({
+                    "segments":[
+                        {"recordingSegment":1,"start":0.,"end":5000.,"timescale":1.},
+                        {"recordingSegment":0,"start":1024.,"end":end,"timescale":1.1}
+                    ], "zoomSegments":[]
+                }),
+                vec![caption("caption-test", 1024.25, 1024.75, &[])],
+            );
+            cap_project::synchronize_captions(&mut project, &durations);
+            let edge = 5000. + (end - 1024.) / 1.1;
+            project.timeline.as_mut().unwrap().caption_segments[0].end = edge;
+            write_caption_edit_to_source(&mut project, 0, &durations);
+            let saved = &project.captions.as_ref().unwrap().segments[0];
+            assert_eq!(saved.recording_clip, None);
+            assert_eq!(saved.source_end(), end);
+            cap_project::synchronize_captions(&mut project, &durations);
+            let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(tracks[0].end, edge);
+        }
     }
 
     #[test]

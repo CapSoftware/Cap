@@ -262,7 +262,7 @@ fn remap_captions(
             } else {
                 rounded
             };
-            retained_starts.push((old, lower));
+            retained_starts.push((old, old + duration, lower));
             new += duration;
         }
         old += duration;
@@ -270,7 +270,7 @@ fn remap_captions(
     segments
         .iter()
         .filter_map(|caption| {
-            let recording_clip = match caption.recording_clip {
+            let mut recording_clip = match caption.recording_clip {
                 Some(clip) => Some(remap_index(clip, removed)?),
                 None => None,
             };
@@ -286,17 +286,31 @@ fn remap_captions(
             let at = |time: f64| shift.map_or_else(|| collapse(time, &cuts), |shift| time - shift);
             // Rounding a rebased start down across a recording boundary would
             // also draw the caption at the end of the previous recording.
-            let at_start = |start: f32, end: f64| {
+            let mut at_start = |start: f32, end: f64| {
                 let time = f64::from(start);
                 let rounded = at(time) as f32;
                 if shift.is_some() || f64::from(rounded) >= end {
                     return rounded;
                 }
-                let count = retained_starts.partition_point(|&(old, _)| old <= time);
-                retained_starts[..count]
-                    .last()
-                    .filter(|&&(_, lower)| f64::from(lower) < end)
-                    .map_or(rounded, |&(_, lower)| rounded.max(lower))
+                let count = retained_starts.partition_point(|&(old, _, _)| old <= time);
+                let Some(index) = count.checked_sub(1) else {
+                    return rounded;
+                };
+                let (old_start, old_end, lower) = retained_starts[index];
+                if rounded >= lower || f64::from(lower) < end {
+                    return rounded.max(lower);
+                }
+                // No f32 start fits between this join and the precise end.
+                // Keep the short interval, restricted to its own recording.
+                if f64::from(caption.start) >= old_start
+                    && caption.source_end() <= old_end
+                    && caption.words.iter().enumerate().all(|(i, word)| {
+                        f64::from(word.start) >= old_start && caption.source_word_end(i) <= old_end
+                    })
+                {
+                    recording_clip = Some(index as u32);
+                }
+                rounded
             };
             let removed_range =
                 |start: f32, end: f64| shift.is_none() && inside_cut(f64::from(start), end, &cuts);

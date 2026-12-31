@@ -541,31 +541,44 @@ impl TranscriptEdl {
         })
     }
 
-    pub fn output_end_of(&self, word: &Range<f64>) -> Option<f64> {
-        if word.is_empty() {
-            return self.source_to_output(word.end);
+    pub fn playback_range(&self, first: &Range<f64>, last: &Range<f64>) -> Option<Range<f64>> {
+        let from = self.output_start_of(first)?;
+        if last.is_empty() {
+            let end = self.source_to_output(last.end)?;
+            return (end >= from).then_some(from..end);
         }
-        let heard = self.audible_part(word)?;
-        // An earlier trim can play just the tail. Follow the occurrence
-        // containing the audible start, including any later split pieces.
+        let heard = self.audible_part(last)?;
+        // A selection can reach a word's tail before a later copy plays
+        // the whole word. Skip only pieces that precede this playback.
         let mut reached = heard.start;
-        let mut output: Option<f64> = None;
+        let mut output = None;
         for mapping in &self.mappings {
-            if output.is_none() && mapping.source_start > heard.start {
-                continue;
-            }
             let end = heard.end.min(mapping.source_end);
             if end <= reached || end <= mapping.source_start {
                 continue;
             }
+            let until = editor_edits::effective_to_output(&self.holds, mapping.effective_at(end));
+            if until <= from {
+                continue;
+            }
             reached = end;
-            let until = mapping.effective_at(end);
-            output = Some(output.map_or(until, |previous| previous.max(until)));
+            output = Some(output.map_or(until, |previous: f64| previous.max(until)));
             if reached == heard.end {
                 break;
             }
         }
-        output.map(|time| editor_edits::effective_to_output(&self.holds, time))
+        output.map(|until| from..until)
+    }
+
+    pub fn output_end_before(&self, heard: &Range<f64>, until: f64) -> Option<f64> {
+        self.mappings.iter().rev().find_map(|mapping| {
+            if mapping.source_start >= heard.end || mapping.source_end < heard.end {
+                return None;
+            }
+            let end =
+                editor_edits::effective_to_output(&self.holds, mapping.effective_at(heard.end));
+            (end <= until).then_some(end)
+        })
     }
 
     pub fn source_pieces(&self, output: Range<f64>) -> Option<Vec<Range<f64>>> {

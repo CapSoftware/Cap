@@ -193,10 +193,10 @@ pub fn plan_pause_cuts(
         {
             continue;
         }
-        let (Some(from), Some(until)) = (
-            edl.output_end_of(&before_heard),
-            edl.output_start_of(&heard),
-        ) else {
+        let Some(until) = edl.output_start_of(&heard) else {
+            continue;
+        };
+        let Some(from) = edl.output_end_before(&before_heard, until) else {
             continue;
         };
         let length = until - from;

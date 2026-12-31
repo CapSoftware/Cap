@@ -333,7 +333,12 @@ mod tests {
         .unwrap();
         let doc = TranscriptDoc::build(&captions);
         let edl = TranscriptEdl::build(&doc, &timeline, &[1030.]);
-        assert_eq!(edl.output_end_of(&doc.voiced[0]), Some(6.));
+        assert_eq!(
+            edl.playback_range(&doc.voiced[0], &doc.voiced[0])
+                .unwrap()
+                .end,
+            6.
+        );
     }
 
     #[test]

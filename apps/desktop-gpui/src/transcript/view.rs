@@ -1165,13 +1165,10 @@ impl EditorWindow {
             return;
         };
         let last = kept.next_back().unwrap_or(first);
-        let (Some(from), Some(until)) = (
-            edl.output_start_of(&doc.voiced[first]),
-            edl.output_end_of(&doc.voiced[last]),
-        ) else {
+        let Some(range) = edl.playback_range(&doc.voiced[first], &doc.voiced[last]) else {
             return;
         };
-        self.play_range(from, until + 0.15, cx);
+        self.play_range(range.start, range.end + 0.15, cx);
     }
 
     pub(super) fn transcript_cut_runs(
@@ -1716,12 +1713,14 @@ impl EditorWindow {
         });
         self.transcript_reveal(words.start, false);
         if listen
-            && let (Some(start), Some(end)) = (
-                edl.output_start_of(&doc.voiced[words.start]),
-                edl.output_end_of(&doc.voiced[words.end - 1]),
-            )
+            && let Some(range) =
+                edl.playback_range(&doc.voiced[words.start], &doc.voiced[words.end - 1])
         {
-            self.play_range((start - LISTEN_BEFORE).max(0.0), end + LISTEN_AFTER, cx);
+            self.play_range(
+                (range.start - LISTEN_BEFORE).max(0.0),
+                range.end + LISTEN_AFTER,
+                cx,
+            );
         } else {
             self.transcript_seek_word(words.start, cx);
         }
@@ -2533,9 +2532,8 @@ impl EditorWindow {
                         let first = kept_words.next().unwrap_or(range.start);
                         let last = kept_words.next_back().unwrap_or(first);
                         let seconds = edl
-                            .output_end_of(&doc.voiced[last])
-                            .zip(edl.output_start_of(&doc.voiced[first]))
-                            .map_or(0.0, |(end, start)| (end - start).max(0.0));
+                            .playback_range(&doc.voiced[first], &doc.voiced[last])
+                            .map_or(0.0, |range| range.end - range.start);
                         tr::editor::transcript::selection(
                             kept,
                             crate::i18n::decimal(format!("{seconds:.1}")),
