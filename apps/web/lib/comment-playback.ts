@@ -1,4 +1,4 @@
-export function playbackKey(source: unknown) {
+function playbackKey(source: unknown) {
 	return source &&
 		typeof source === "object" &&
 		"outputKey" in source &&
@@ -7,7 +7,21 @@ export function playbackKey(source: unknown) {
 		: undefined;
 }
 
-export function samePlayback(videoId: string, before?: string, after?: string) {
+function sourceType(source: unknown) {
+	return source && typeof source === "object" && "type" in source
+		? source.type
+		: undefined;
+}
+
+export function samePlayback(
+	videoId: string,
+	originalSource: unknown,
+	currentSource: unknown,
+) {
+	const before = playbackKey(originalSource);
+	const after = playbackKey(currentSource);
+	if (!before && !after)
+		return sourceType(originalSource) === sourceType(currentSource);
 	if (before === after) return true;
 	if (!before || !after) return false;
 	const relative = (key: string) => {

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	head: vi.fn(),
+	mediaHead: vi.fn(),
 	discard: vi.fn(),
 	current: vi.fn(),
 	insert: vi.fn(),
@@ -64,9 +65,7 @@ vi.mock("@cap/web-backend", () => ({
 				{
 					deleteObjects: mocks.discard,
 					headObject: (key: string) =>
-						key === thumbnailKey
-							? mocks.head()
-							: Effect.succeed({ ContentLength: 4096 }),
+						key === thumbnailKey ? mocks.head() : mocks.mediaHead(),
 				},
 			]),
 	},
@@ -113,6 +112,9 @@ function savedThumbnailKey() {
 describe("newMediaComment thumbnail check", () => {
 	beforeEach(() => {
 		mocks.head.mockReset();
+		mocks.mediaHead
+			.mockReset()
+			.mockReturnValue(Effect.succeed({ ContentLength: 4096 }));
 		mocks.current.mockReset().mockResolvedValue([video]);
 		mocks.discard.mockReset().mockReturnValue(Effect.void);
 		mocks.insert.mockReset().mockResolvedValue(undefined);
@@ -183,6 +185,17 @@ describe("newMediaComment thumbnail check", () => {
 				]);
 		},
 	);
+
+	it("checks the attachment after obtaining the exclusive lock, even on an untimed retry", async () => {
+		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));
+		mocks.mediaHead.mockReturnValue(
+			Effect.fail(storageError(s3Error("NotFound", 404))),
+		);
+		await expect(postComment()).rejects.toThrow("Upload not found");
+		expect(mocks.current).toHaveBeenCalledWith("update");
+		expect(mocks.current).toHaveBeenCalledBefore(mocks.mediaHead);
+		expect(mocks.insert).not.toHaveBeenCalled();
+	});
 
 	it("keeps a thumbnail that exists", async () => {
 		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));

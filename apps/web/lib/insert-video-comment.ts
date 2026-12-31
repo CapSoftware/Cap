@@ -2,13 +2,13 @@ import { db } from "@cap/database";
 import { comments, videos } from "@cap/database/schema";
 import { eq } from "drizzle-orm";
 
-import { playbackKey, samePlayback } from "./comment-playback";
-export { playbackKey };
+import { samePlayback } from "./comment-playback";
 
 export function insertVideoComment(
 	comment: typeof comments.$inferInsert,
 	expected: {
-		outputKey?: string;
+		source: unknown;
+		verifyUpload?: () => Promise<void>;
 		discardStaleUpload?: () => Promise<void>;
 		ownerId?: string;
 		bucket?: string | null;
@@ -26,7 +26,7 @@ export function insertVideoComment(
 			})
 			.from(videos)
 			.where(eq(videos.id, comment.videoId))
-			.for("share");
+			.for(expected.verifyUpload ? "update" : "share");
 		if (!video) throw new Error("Video not found");
 		if (
 			expected.ownerId !== undefined &&
@@ -39,11 +39,7 @@ export function insertVideoComment(
 			);
 		if (
 			comment.timestamp != null &&
-			!samePlayback(
-				comment.videoId,
-				expected.outputKey,
-				playbackKey(video.source),
-			)
+			!samePlayback(comment.videoId, expected.source, video.source)
 		) {
 			if (expected.discardStaleUpload && comment.id) {
 				const [saved] = await tx
@@ -55,6 +51,7 @@ export function insertVideoComment(
 			}
 			throw new Error("Video was edited. Refresh before commenting.");
 		}
+		await expected.verifyUpload?.();
 		await tx.insert(comments).values(comment);
 	});
 }

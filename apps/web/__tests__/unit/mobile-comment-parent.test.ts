@@ -92,6 +92,9 @@ function matchesParent(condition: SQL, row: Row) {
 }
 
 const database = {
+	transaction<T>(run: (tx: unknown) => Promise<T>): Promise<T> {
+		return run(this);
+	},
 	select: (columns?: Record<string, unknown>) => ({
 		from: (table: MySqlTable) => {
 			let condition: SQL;
@@ -129,6 +132,11 @@ const database = {
 				where: (value: SQL) => {
 					condition = value;
 					return Object.assign(Promise.resolve().then(result), query);
+				},
+				for: async (mode: string) => {
+					if (table !== Db.videos || mode !== "share")
+						throw new Error("Unexpected lock");
+					return result();
 				},
 				limit: async () => result(),
 				orderBy: async () => result(),

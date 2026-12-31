@@ -15,7 +15,7 @@ import {
 	isCommentRateLimited,
 } from "@/lib/comment-rate-limit";
 import { isReplyParentOnVideo } from "@/lib/comment-reply-parent";
-import { insertVideoComment, playbackKey } from "@/lib/insert-video-comment";
+import { insertVideoComment } from "@/lib/insert-video-comment";
 import { createNotification } from "@/lib/Notification";
 import * as EffectRuntime from "@/lib/server";
 import { isVideoFeedbackDisabled } from "@/lib/video-feedback-rules";
@@ -111,7 +111,7 @@ export async function newComment(data: {
 	};
 
 	await insertVideoComment(newComment, {
-		outputKey: playbackKey(accessExit.value[0]?.source),
+		source: accessExit.value[0]?.source,
 	});
 
 	try {

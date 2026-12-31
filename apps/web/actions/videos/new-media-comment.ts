@@ -86,7 +86,6 @@ export async function newMediaComment(data: {
 
 	const verifyExit = await Effect.gen(function* () {
 		const [bucket] = yield* Storage.getAccessForVideo(video);
-		const head = yield* bucket.headObject(claims.key);
 
 		let thumbnailKey =
 			data.hasThumbnail && claims.thumbnailKey ? claims.thumbnailKey : null;
@@ -101,11 +100,11 @@ export async function newMediaComment(data: {
 			if (!thumbnailExists) thumbnailKey = null;
 		}
 
-		return { size: head.ContentLength, thumbnailKey, bucket };
+		return { thumbnailKey, bucket };
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 	if (Exit.isFailure(verifyExit)) throw new Error("Upload not found");
-	const { size, thumbnailKey, bucket } = verifyExit.value;
+	const { thumbnailKey, bucket } = verifyExit.value;
 
 	const content = (data.content ?? "").trim();
 	const now = new Date();
@@ -121,7 +120,7 @@ export async function newMediaComment(data: {
 		mediaDuration: data.durationSeconds,
 		mediaMeta: {
 			mime: claims.contentType,
-			size,
+			size: undefined as number | undefined,
 			width: data.width,
 			height: data.height,
 			thumbnailKey: thumbnailKey ?? undefined,
@@ -132,7 +131,14 @@ export async function newMediaComment(data: {
 	};
 
 	await insertVideoComment(newComment, {
-		outputKey: video.source.outputKey,
+		source: video.source,
+		verifyUpload: async () => {
+			const head = await bucket
+				.headObject(claims.key)
+				.pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
+			if (Exit.isFailure(head)) throw new Error("Upload not found");
+			newComment.mediaMeta.size = head.value.ContentLength;
+		},
 		discardStaleUpload: async () => {
 			const result = await bucket
 				.deleteObjects([
