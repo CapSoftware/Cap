@@ -77,6 +77,7 @@ export const recordScreenWindowsContent = {
               <li>Click "Start Recording"</li>
             </ol>
             <p><strong>Pro Tip:</strong> Cap captures both audio sources on separate tracks so you can adjust levels independently in the editor.</p>
+            <p>To record a Microsoft Teams call, follow our guide to <a href="/blog/how-to-record-a-teams-meeting">recording a Teams meeting</a>.</p>
           `,
 				},
 			],

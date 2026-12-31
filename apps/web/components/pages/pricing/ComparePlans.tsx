@@ -118,6 +118,35 @@ const sections: FeatureSection[] = [
 		],
 	},
 	{
+		title: "Cap Notes",
+		rows: [
+			{
+				label: "Meeting notes with no bot in the call",
+				free: true,
+				desktop: true,
+				pro: true,
+			},
+			{
+				label: "Live transcript on your computer",
+				free: true,
+				desktop: true,
+				pro: true,
+			},
+			{
+				label: "AI meeting notes & Ask",
+				free: "First 3 meetings",
+				desktop: "First 3 meetings",
+				pro: true,
+			},
+			{
+				label: "Cap Cloud transcription",
+				free: false,
+				desktop: false,
+				pro: true,
+			},
+		],
+	},
+	{
 		title: "Security, support & licensing",
 		rows: [
 			{

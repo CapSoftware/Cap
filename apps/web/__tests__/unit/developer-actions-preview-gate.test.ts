@@ -36,6 +36,7 @@ vi.mock("@cap/database/crypto", () => ({
 }));
 vi.mock("@/lib/developer-key-hash", () => ({
 	hashKey: async (value: string) => `hash:${value}`,
+	keyHashCandidates: async (value: string) => [`hash:${value}`],
 }));
 
 const actions: [string, () => Promise<unknown>][] = [

@@ -121,6 +121,13 @@ opt-level = 1
 [profile.dev.package.cap-verify]
 opt-level = 3
 
+# The real-capture stimulus paints a full-screen picture every frame. At
+# opt-level 0 a slow runner VM took 56 ms (median) of its 50 ms frame period,
+# so it fell behind and the oracle failed whole cases as `environment` (run
+# 47459038594); opt-level 3 halves its CPU time.
+[profile.dev.package.cap-verify-stimulus]
+opt-level = 3
+
 # Engine verification suite in CI (.github/workflows/engine-verify.yml).
 # Dependencies come from the Rust cache, so optimising them costs nothing on
 # a warm run and speeds up the cases; workspace crates rebuild on every run
@@ -139,6 +146,9 @@ opt-level = 1
 opt-level = 1
 
 [profile.ci-verify.package.cap-verify]
+opt-level = 3
+
+[profile.ci-verify.package.cap-verify-stimulus]
 opt-level = 3
 
 # Optimize for smaller binary size

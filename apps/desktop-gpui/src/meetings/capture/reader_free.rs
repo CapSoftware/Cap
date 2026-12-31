@@ -498,6 +498,28 @@ mod platform {
         wake: Option<flume::Sender<()>>,
     }
 
+    /// Makes `pactl subscribe` die with Cap. The kernel sends the child SIGKILL
+    /// when the thread that spawned it exits, so a killed or crashed Cap never
+    /// leaves it holding a sound server connection. Call it only from a thread
+    /// that lives as long as the child's owner.
+    fn die_with_parent(command: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        let parent = unsafe { libc::getpid() };
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Cap went before the line above took effect.
+                if libc::getppid() != parent {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
+    }
+
     impl ReaderFree {
         /// Starts our capture and links what plays to `output` (the output
         /// the meeting reads now) into it. Samples reach `sink` only once
@@ -540,13 +562,17 @@ mod platform {
             }
             // Subscribed before the first look at the graph, so a stream that
             // appears meanwhile still wakes a look.
-            let mut events = Command::new("pactl")
+            let mut command = Command::new("pactl");
+            command
                 .arg("subscribe")
                 .env("LC_ALL", "C")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
+                .stderr(Stdio::null());
+            // Spawned on cap-meeting-monitor or cap-meeting-sink-watch, which both run until the
+            // meeting stops, so the helper's thread rule holds.
+            die_with_parent(&mut command);
+            let mut events = cap_meeting_platform::spawn_pactl_subscribe(&mut command)
                 .map_err(|e| e.to_string())?;
             let stdout = events.stdout.take();
             made.events = Some(events);
@@ -655,6 +681,67 @@ mod platform {
             }
             // Our node, and every link into it, goes with the capture.
             drop(self.capture.take());
+        }
+    }
+
+    #[cfg(test)]
+    mod die_with_parent_tests {
+        use super::*;
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        const ROLE: &str = "CAP_DIE_WITH_PARENT_ROLE";
+
+        fn gone(pid: u32) -> bool {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => stat
+                    .rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z')),
+                Err(_) => true,
+            }
+        }
+
+        #[test]
+        fn the_child_dies_with_its_parent() {
+            if std::env::var(ROLE).is_ok() {
+                let mut sleeper = Command::new("sleep");
+                sleeper.arg("30").stdin(Stdio::null());
+                die_with_parent(&mut sleeper);
+                let sleeper = sleeper.spawn().unwrap();
+                println!("SLEEPER {}", sleeper.id());
+                std::thread::sleep(Duration::from_secs(30));
+                return;
+            }
+            let name = module_path!().split_once("::").unwrap().1.to_owned()
+                + "::the_child_dies_with_its_parent";
+            let mut parent = Command::new(std::env::current_exe().unwrap())
+                .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+                .env(ROLE, "1")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let sleeper: u32 = BufReader::new(parent.stdout.take().unwrap())
+                .lines()
+                .map_while(Result::ok)
+                .find_map(|line| {
+                    line.rsplit_once("SLEEPER ")
+                        .and_then(|(_, pid)| pid.trim().parse().ok())
+                })
+                .expect("the parent started the child");
+            assert!(!gone(sleeper));
+            parent.kill().unwrap();
+            parent.wait().unwrap();
+            let waited = Instant::now();
+            while !gone(sleeper) && waited.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let died = gone(sleeper);
+            if !died {
+                unsafe { libc::kill(sleeper as i32, libc::SIGKILL) };
+            }
+            assert!(died, "the child outlived its parent");
         }
     }
 }

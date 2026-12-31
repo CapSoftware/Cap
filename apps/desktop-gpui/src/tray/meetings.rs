@@ -59,12 +59,19 @@ pub fn insert(entries: &mut Vec<Entry>, meeting: Vec<Entry>) {
     if meeting.is_empty() {
         return;
     }
-    // Off macOS the mode picker is a submenu too, above the capture rows, so
-    // the block goes before the "Previous" submenu by name.
-    let previous = tr::tray::previous();
+    // After the capture rows and Library, in the group that opens with
+    // Import Media.
     let at = entries
         .iter()
-        .position(|entry| matches!(entry, Entry::Submenu { title, .. } if title == previous))
+        .position(|entry| {
+            matches!(
+                entry,
+                Entry::Item {
+                    item: Some(TrayItem::ImportMedia),
+                    ..
+                }
+            )
+        })
         .unwrap_or(entries.len());
     let mut block = meeting;
     block.push(Entry::Separator);
@@ -75,7 +82,10 @@ pub fn next_row(event: &model::EventSummary, now: DateTime<Utc>, recording: bool
     let title = if event.title.is_empty() {
         tr::meeting::prompt::upcoming().to_string()
     } else {
-        model::short_title(&event.title, 40)
+        model::short_title(
+            &crate::streaming_mode::title(crate::streaming_mode::TitleKind::Meeting, &event.title),
+            40,
+        )
     };
     NextRow {
         label: tr::meeting::tray::next(model::clock(event.start), title),
@@ -91,7 +101,10 @@ pub fn menu_bar_title(event: &model::EventSummary, now: DateTime<Utc>) -> Option
     let title = if event.title.is_empty() {
         tr::meeting::prompt::upcoming().to_string()
     } else {
-        model::short_title(&event.title, 12)
+        model::short_title(
+            &crate::streaming_mode::title(crate::streaming_mode::TitleKind::Meeting, &event.title),
+            12,
+        )
     };
     Some(if event.is_now(now) {
         tr::meeting::tray::title_now(title)
@@ -215,5 +228,10 @@ fn set_title(title: Option<&str>, cx: &mut App) {
     super::windows::set_meeting_title(title, cx);
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+fn set_title(title: Option<&str>, cx: &mut App) {
+    super::linux::set_meeting_title(title, cx);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn set_title(_title: Option<&str>, _cx: &mut App) {}

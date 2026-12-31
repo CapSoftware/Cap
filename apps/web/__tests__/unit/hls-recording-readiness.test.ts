@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 	loadSource: vi.fn(),
 	destroy: vi.fn(),
 	hlsConfig: {} as { startPosition?: number },
+	player: null as { readonly liveSyncPosition: number | null } | null,
 	hlsSupported: true,
 	startLoad: vi.fn(),
 }));
@@ -87,9 +88,18 @@ vi.mock("hls.js", () => ({
 			FRAG_LOAD_ERROR: "fragLoadError",
 			KEY_LOAD_ERROR: "keyLoadError",
 		};
-		config = mocks.hlsConfig;
+		config: { startPosition?: number };
 		loadSource = mocks.loadSource;
-		attachMedia() {}
+		constructor(config: { startPosition?: number }) {
+			mocks.hlsConfig = config;
+			this.config = config;
+		}
+		get liveSyncPosition() {
+			return 12;
+		}
+		attachMedia() {
+			mocks.player = this;
+		}
 		startLoad = mocks.startLoad;
 		stopLoad = mocks.stopLoad;
 		destroy = mocks.destroy;
@@ -159,6 +169,7 @@ describe("Instant player readiness and failure UX", () => {
 		mocks.loadSource.mockReset();
 		mocks.destroy.mockClear();
 		mocks.hlsConfig = {};
+		mocks.player = null;
 		mocks.hlsSupported = true;
 		mocks.startLoad.mockReset();
 		container = document.createElement("div");
@@ -171,7 +182,7 @@ describe("Instant player readiness and failure UX", () => {
 		container.remove();
 		vi.unstubAllGlobals();
 	});
-	const render = () =>
+	const render = (previewMode?: "background") =>
 		act(async () => {
 			root.render(
 				createElement(HLSVideoPlayer, {
@@ -184,6 +195,7 @@ describe("Instant player readiness and failure UX", () => {
 					chaptersSrc: "",
 					captionsSrc: "",
 					isLiveSegments: true,
+					previewMode,
 					hasActiveUpload: true,
 					allowSegmentProbeDuringUpload: true,
 				}),
@@ -247,6 +259,17 @@ describe("Instant player readiness and failure UX", () => {
 			expect(load).toHaveBeenCalledTimes(2);
 		},
 	);
+
+	it("plays a growing recording from zero without live seeks on playlist reload", async () => {
+		await render();
+		expect(mocks.hlsConfig.startPosition).toBe(0);
+		expect(mocks.player?.liveSyncPosition).toBeNull();
+	});
+
+	it("keeps the background preview synced to the live recording", async () => {
+		await render("background");
+		expect(mocks.player?.liveSyncPosition).toBe(12);
+	});
 
 	it("waits for a decoded frame, not just a parsed playlist", async () => {
 		await render();
@@ -514,6 +537,7 @@ describe("Instant player readiness and failure UX", () => {
 			const probe = String(vi.mocked(fetch).mock.calls[0]?.[0]);
 			expect(probe).toContain("videoType=segments-status");
 			expect(probe).toContain(expected);
+			expect(mocks.player?.liveSyncPosition).toBeNull();
 		},
 	);
 
@@ -656,4 +680,39 @@ describe("Instant player readiness and failure UX", () => {
 			}
 		});
 	});
+
+	it.each([
+		["a finished recording", null, undefined, 1.5],
+		["a recording that is still being processed", "processing", undefined, 1.5],
+		["the background preview", null, "background", 1],
+	] as const)(
+		"starts %s at the right speed",
+		async (name, status, previewMode, speed) => {
+			mocks.progress = status
+				? {
+						status,
+						progress: 15,
+						message: "Finishing",
+						lastUpdated: new Date(),
+					}
+				: null;
+			await act(async () => {
+				root.render(
+					createElement(HLSVideoPlayer, {
+						videoId: name as Parameters<typeof HLSVideoPlayer>[0]["videoId"],
+						videoSrc:
+							"/api/playlist?videoId=recording&videoType=segments-master",
+						videoRef,
+						chaptersSrc: "",
+						captionsSrc: "",
+						isLiveSegments: true,
+						previewMode,
+						hasActiveUpload: status !== null,
+						defaultPlaybackSpeed: 1.5,
+					}),
+				);
+			});
+			expect(videoRef.current?.playbackRate).toBe(speed);
+		},
+	);
 });

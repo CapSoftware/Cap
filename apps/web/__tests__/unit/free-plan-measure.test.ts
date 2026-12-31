@@ -121,14 +121,28 @@ describe("free plan measured lock", () => {
 	});
 
 	it("holds desktop recordings only from the desktop limit date", async () => {
-		const desktop = (createdAt: Date) => [
-			{ source: { type: "desktopSegments" }, createdAt },
+		const desktop = (createdAt: Date, stopsAtFreeLimit = true) => [
+			{
+				source: { type: "desktopSegments" },
+				createdAt,
+				metadata: stopsAtFreeLimit
+					? {
+							desktopClient: {
+								version: "0.6.4",
+								gpui: true,
+								stopsAtFreeLimit,
+							},
+						}
+					: null,
+			},
 		];
 		mocks.rows = [desktop(afterCutoff)];
 		expect(await isVideoOverFreePlanDuration(video(measured(400)))).toBe(false);
 		mocks.serverEnv.CAP_FREE_PLAN_DESKTOP_LIMIT_FROM =
 			"2026-12-01T00:00:00.000Z";
 		mocks.rows = [desktop(new Date("2026-11-30T23:59:59.000Z"))];
+		expect(await isVideoOverFreePlanDuration(video(measured(400)))).toBe(false);
+		mocks.rows = [desktop(new Date("2026-12-01T00:00:00.000Z"), false)];
 		expect(await isVideoOverFreePlanDuration(video(measured(400)))).toBe(false);
 		mocks.rows = [
 			desktop(new Date("2026-12-01T00:00:00.000Z")),

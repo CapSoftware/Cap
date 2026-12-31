@@ -22,8 +22,9 @@ impl HeadlessControl {
             let _ = blocks_tx.send(samples.iter().any(|sample| sample.abs() > 0.0001));
         });
         let (control_tx, control_rx) = std_mpsc::channel();
-        let thread =
-            std::thread::spawn(move || control_thread_headless(control_rx, tap, HEADLESS_CHANNELS));
+        let thread = std::thread::spawn(move || {
+            control_thread_headless(control_rx, tap, HEADLESS_CHANNELS, Duration::ZERO)
+        });
         let control = Self {
             output: Arc::new(AudioOutput {
                 control_tx,
@@ -114,6 +115,7 @@ fn audible_spec_with_duration(duration_secs: usize) -> PlaySpec {
             crate::SegmentAudioTimingRepair::default(),
         )],
         music: MusicTracks::new(),
+        input_sounds: None,
         project: ProjectConfiguration::default(),
         duration_secs: duration_secs as f64,
         start_playhead_secs: 0.0,
@@ -192,6 +194,7 @@ async fn preparing_cancel_wakes_while_control_is_blocked_and_preserves_ordinary_
             .await
             .unwrap()
             .unwrap()
+            .is_some()
     );
     assert!(!control.block().await);
     assert!(control.block().await);
@@ -310,7 +313,7 @@ async fn preparing_dropped_acknowledgement_wakes_and_cancels_without_waiting_for
         12,
         SourceAcknowledgement::Preparing(request.clone()),
         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
-        false,
+        None,
         &source_tx,
         &crate::audio::PlaybackAudioCache::default(),
     )
@@ -338,7 +341,7 @@ fn preparing_callback_silences_active_cancelled_source_without_a_remove_command(
         12,
         SourceAcknowledgement::Preparing(request.clone()),
         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
-        false,
+        None,
         &source_tx,
         &crate::audio::PlaybackAudioCache::default(),
     )
@@ -368,7 +371,7 @@ fn preparing_expired_install_does_not_replace_an_active_ordinary_source() {
         12,
         SourceAcknowledgement::Preparing(request.clone()),
         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
-        false,
+        None,
         &source_tx,
         &crate::audio::PlaybackAudioCache::default(),
     )
@@ -461,7 +464,7 @@ fn pending_preparing_owner(generation: u64) -> PreparingOwnershipFixture {
         generation,
         &installation,
         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
-        false,
+        None,
         &send_commands,
     )
     .unwrap();
@@ -617,6 +620,7 @@ async fn progressive_output_acknowledges_real_pcm_and_grows_the_same_gated_sourc
                 let _ = blocks_tx.send(samples.to_vec());
             }),
             HEADLESS_CHANNELS,
+            Duration::ZERO,
         );
     });
     let output = AudioOutput {
@@ -685,6 +689,7 @@ async fn progressive_output_without_a_prefix_never_acknowledges_and_cancels_clea
                 let _ = blocks_tx.send(samples.iter().any(|sample| *sample != 0.0));
             }),
             HEADLESS_CHANNELS,
+            Duration::ZERO,
         );
     });
     let output = AudioOutput {
@@ -727,6 +732,158 @@ async fn progressive_output_without_a_prefix_never_acknowledges_and_cancels_clea
     .await
     .unwrap()
     .unwrap();
+}
+
+fn delayed_output() -> (AudioOutput, impl Fn(Instant) -> f32) {
+    let (blocks, received) = std_mpsc::channel();
+    let output = AudioOutput::new_headless_with_latency(
+        Box::new(move |samples, at| {
+            let _ = blocks.send((at, samples.iter().sum::<f32>() / samples.len() as f32));
+        }),
+        Duration::from_millis(220),
+    );
+    let first_block = move |expected| loop {
+        let (at, mean) = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        if at >= expected {
+            assert_eq!(at, expected);
+            break mean;
+        }
+    };
+    (output, first_block)
+}
+
+fn marker_spec(samples: Vec<f32>, duration_secs: f64) -> (PlaySpec, watch::Sender<f64>) {
+    ffmpeg::init().unwrap();
+    let audio = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
+        AudioData::from_samples(samples, 1),
+    )));
+    let (playhead, playhead_rx) = watch::channel(0.0);
+    let spec = PlaySpec {
+        segments: vec![crate::audio_segment_from_decoded(
+            Some(audio),
+            None,
+            crate::SegmentAudioTimingRepair::default(),
+        )],
+        music: MusicTracks::new(),
+        input_sounds: None,
+        project: ProjectConfiguration::default(),
+        duration_secs,
+        start_playhead_secs: 0.0,
+        playhead_rx,
+        preview_speed: Default::default(),
+    };
+    (spec, playhead)
+}
+
+#[test]
+fn a_slow_streaming_join_keeps_rendering_while_video_advances() {
+    for (speed, delay, ready_frames) in
+        [(1.0, 0.3, 12_288), (2.0, 0.15, 15_360), (3.0, 0.1, 15_360)]
+    {
+        let mut samples = vec![-0.5; 96_000];
+        samples[24_000..28_800].fill(0.5);
+        let (spec, playhead) = marker_spec(samples, 3600.0);
+        spec.preview_speed
+            .set(crate::PreviewSpeed::from_f64(speed).unwrap());
+        let request = Arc::new(PreparingAudioRequest {
+            join_playhead: Some(0.0),
+            ..PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT)
+        });
+        let (tx, rx) = std_mpsc::channel();
+        install_source::<f32>(
+            Box::new(spec),
+            0,
+            SourceAcknowledgement::Preparing(request.clone()),
+            AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
+            None,
+            &tx,
+            &PlaybackAudioCache::default(),
+        )
+        .unwrap();
+        let SourceCommand::Install(mut source) = rx.recv().unwrap() else {
+            panic!("expected installed source");
+        };
+        let ActiveSourceBuffer::Ordinary(audio) = &mut source.buffer else {
+            panic!("expected ordinary source");
+        };
+        assert!(audio.wait_until_rendered(48_000 * 2, Duration::from_secs(5)));
+        let publish = audio.hold_streaming_samples(ready_frames);
+        let mut block = [1.0; 1920];
+        for frame in 0..12 {
+            playhead.send(f64::from(frame) / 60.0).unwrap();
+            render_source_block(&mut source, &mut block, delay);
+            assert!(
+                block.iter().all(|sample| *sample == 0.0),
+                "premature audio at {speed}x, frame {frame}"
+            );
+            assert!(!request.started.load(Ordering::Acquire));
+        }
+        publish();
+        playhead.send(0.2).unwrap();
+        render_source_block(&mut source, &mut block, delay);
+        assert!(request.started.load(Ordering::Acquire));
+        assert!(block.iter().all(|sample| *sample > 0.1));
+        let next = source
+            .preview_speed
+            .as_ref()
+            .unwrap()
+            .stretcher
+            .position()
+            .map(|frame| frame / 48_000.0)
+            .unwrap_or_else(|| source.buffer.current_playhead_secs());
+        assert!((next - (0.5 + 0.02 * speed)).abs() < 1e-6);
+    }
+}
+
+#[tokio::test]
+async fn audio_joining_running_video_queues_the_sound_at_the_presentation_position() {
+    for duration_secs in [2.0, 3600.0] {
+        for speed in [1.0, 0.5, 2.0] {
+            let video = 0.5;
+            let target = ((video + 0.220_f64 * speed) * 48_000.0).round() as usize;
+            let mut samples = vec![0.0; 96_000];
+            samples[24_000..26_400].fill(-0.5);
+            samples[target..target + 4800].fill(0.5);
+            let (mut spec, playhead) = marker_spec(samples, duration_secs);
+            spec.start_playhead_secs = video;
+            spec.preview_speed
+                .set(crate::PreviewSpeed::from_f64(speed).unwrap());
+            playhead.send(video).unwrap();
+            let (output, first_block) = delayed_output();
+            let ticket = output.join_playback(spec);
+            assert!(ticket.wait_started().await);
+            let mean = first_block(ticket.audible_at());
+            assert!(
+                mean > 0.1,
+                "{speed}x first block mean {mean} in {duration_secs}s"
+            );
+            ticket.cancel();
+            output.shutdown();
+        }
+    }
+}
+
+#[tokio::test]
+async fn delayed_output_acknowledges_the_first_rendered_block_after_each_seek() {
+    for duration_secs in [2.0, 3600.0] {
+        let mut samples = vec![0.0; 96_000];
+        samples[..2400].fill(0.5);
+        samples[48_000..50_400].fill(-0.5);
+        let (spec, playhead) = marker_spec(samples, duration_secs);
+        let (output, first_block) = delayed_output();
+        let (generation, start) = output.play_timed(spec).unwrap();
+        assert!(first_block(start) > 0.1);
+        for (target, sign) in [(1.0, -1.0), (0.0, 1.0), (1.0, -1.0)] {
+            playhead.send(0.4).unwrap();
+            let at = output.seek(generation, target).await.unwrap();
+            assert!(
+                first_block(at) * sign > 0.1,
+                "seek to {target} in {duration_secs}s"
+            );
+        }
+        output.stop_playback(generation);
+        output.shutdown();
+    }
 }
 
 #[test]

@@ -333,6 +333,7 @@ pub fn write_project_files(
                 status: Some(StudioRecordingStatus::Complete),
                 cursor_shape_version: 0,
                 audio_only: false,
+                blank: false,
             },
         })),
         upload: None,
@@ -437,6 +438,7 @@ pub fn write_fixture(spec: &FixtureSpec, dir: &Path) -> anyhow::Result<()> {
             cursor: None,
             keyboard: None,
             display_notch: None,
+            audio_only: false,
             cursor_shape_version: None,
         });
     }
@@ -503,6 +505,14 @@ pub fn ensure_fixture_keyed(
     }
     std::fs::write(&done, key)?;
     Ok(dir)
+}
+
+/// Drops the fixture stored under `key`, so the next [`ensure_fixture_keyed`]
+/// records it again.
+pub fn discard_keyed(key: &str) {
+    let root = fixture_root();
+    let _ = std::fs::remove_file(root.join(format!("{key}.complete")));
+    let _ = std::fs::remove_dir_all(root.join(format!("{key}.cap")));
 }
 
 /// One decoded source frame: its presentation time in the file and marker.

@@ -1,0 +1,166 @@
+---
+title: "Next.js Example"
+summary: "A Next.js site that uploads, processes and plays videos with Cap Infra, ready to deploy on Vercel"
+tags: "API, Integration, Next.js, Example"
+---
+
+The hard part of adding video to a site is usually the code around the API: a server route that keeps the secret key off the browser, an upload with progress, a webhook receiver that checks signatures, and a player. The [Next.js example](https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs) has all four, written for the App Router. Copy its files into your project, or deploy it as it is.
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FCapSoftware%2FCap%2Ftree%2Fmain%2Fexamples%2Finfra-nextjs&project-name=cap-infra-nextjs&repository-name=cap-infra-nextjs&env=CAP_SECRET_KEY&envDescription=The%20secret%20key%20of%20your%20Cap%20Infra%20app.%20Use%20the%20free%20test%20key%20(csk_test_)%20to%20try%20it.&envLink=https%3A%2F%2Fcap.so%2Fdocs%2Fapi%2Fnextjs)
+
+It uses only the [REST API](/docs/api/rest-api), `fetch` and hls.js. [Get Started](/docs/api/get-started) explains each call in more detail.
+
+## Run it
+
+You need Node 20.9 or later and an app in [Cap Infra](/dashboard/infra). Use the app's test key while you try it: it starts with `csk_test_`, needs no credit and costs nothing. See [Test keys](/docs/api/billing#test-keys).
+
+```bash
+npx create-next-app@latest --example https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs my-video-site
+cd my-video-site
+cp .env.example .env.local
+npm run dev
+```
+
+Put the key in `.env.local` as `CAP_SECRET_KEY`, open `http://localhost:3000` and choose a video.
+
+| Variable | Required | What it is |
+|----------|----------|------------|
+| `CAP_SECRET_KEY` | Yes | The app's secret key, `csk_` or `csk_test_` |
+| `CAP_WEBHOOK_SECRET` | For webhooks | The signing secret of the webhook endpoint, `cws_` |
+
+Both stay on the server. Never give either a `NEXT_PUBLIC_` prefix: Next.js sends those to every visitor.
+
+## How the pieces fit
+
+1. The browser posts to `/api/uploads`. The route calls [Create Upload](/docs/api/rest-api#create-upload) with the secret key and returns only the upload token, which can upload that one video and nothing else.
+2. The browser sends the file to Cap in 8 MB parts with that token, six parts at a time, and shows a progress bar. When the token expires it asks `/api/uploads/[videoId]/token` for a new one and carries on.
+3. The video page checks `/api/videos/[videoId]` every few seconds, which calls [Get Video Status](/docs/api/rest-api#get-video-status), and shows the player once the video is ready.
+4. Cap posts a signed `video.ready` event to `/api/webhooks/cap`. The route checks the signature and hands the event to `lib/video-events.ts`, where you save the video in your database.
+5. The player plays the HLS stream with hls.js and falls back to the MP4. The page also shows the share link and embed code for Cap's [hosted player](/docs/api/rest-api#share-and-embed).
+
+## The upload route
+
+`app/api/uploads/route.ts`:
+
+```ts
+import { type CapUpload, capApi, errorResponse } from "@/lib/cap";
+import { MAX_UPLOAD_BYTES } from "@/lib/limits";
+import { currentUserId } from "@/lib/user";
+
+export async function POST(request: Request) {
+	const userId = await currentUserId();
+	if (!userId) return Response.json({ error: "signed_out" }, { status: 401 });
+
+	const origin = request.headers.get("origin");
+	if (!origin) {
+		return Response.json({ error: "missing_origin" }, { status: 400 });
+	}
+
+	const body: unknown = await request.json().catch(() => null);
+	const rawName =
+		body && typeof body === "object" && "name" in body ? body.name : undefined;
+	const name =
+		typeof rawName === "string" && rawName.trim()
+			? rawName.trim().slice(0, 255)
+			: "Untitled";
+
+	try {
+		const upload = await capApi<CapUpload>("POST", "/uploads", {
+			name,
+			userId,
+			corsOrigin: origin,
+			maxBytes: MAX_UPLOAD_BYTES,
+		});
+		return Response.json({
+			videoId: upload.videoId,
+			token: upload.token,
+			uploadUrl: upload.uploadUrl,
+		});
+	} catch (error) {
+		return errorResponse(error);
+	}
+}
+```
+
+- `currentUserId` in `lib/user.ts` returns a fixed demo user. Replace it with your own session check and return `null` when nobody is signed in. Until you do, anyone who can open the site can upload with your key.
+- `userId` ties the video to your user, and every other route passes the same `userId`, so a user only ever sees their own videos. See [Scope videos to your users](/docs/api/get-started#7-scope-videos-to-your-users).
+- `corsOrigin` is the origin of the page that asked, so the token only uploads from your site. `maxBytes` caps the file size. Change it in `lib/limits.ts`.
+
+## The webhook route
+
+`app/api/webhooks/cap/route.ts`:
+
+```ts
+import { after } from "next/server";
+import { handleCapEvent } from "@/lib/video-events";
+import { type CapEvent, verifyCapSignature } from "@/lib/webhook";
+
+const MAX_BODY_BYTES = 1_000_000;
+
+export async function POST(request: Request) {
+	const secret = process.env.CAP_WEBHOOK_SECRET;
+	if (!secret) {
+		console.error("CAP_WEBHOOK_SECRET is not set");
+		return new Response(null, { status: 500 });
+	}
+
+	if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
+		return new Response(null, { status: 413 });
+	}
+	const rawBody = await readBody(request, MAX_BODY_BYTES);
+	if (rawBody === null) {
+		return new Response(null, { status: 413 });
+	}
+
+	if (
+		!verifyCapSignature(rawBody, request.headers.get("cap-signature"), secret)
+	) {
+		return new Response(null, { status: 400 });
+	}
+
+	const event = JSON.parse(rawBody) as CapEvent;
+	after(() => handleCapEvent(event));
+	return new Response(null, { status: 200 });
+}
+
+// Reads the raw body and stops as soon as it passes the limit, so a request
+// without a Content-Length header can't make the server buffer more.
+async function readBody(request: Request, limit: number) {
+	if (!request.body) return "";
+	const reader = request.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		size += value.byteLength;
+		if (size > limit) {
+			await reader.cancel();
+			return null;
+		}
+		chunks.push(value);
+	}
+	return Buffer.concat(chunks).toString("utf8");
+}
+```
+
+- The signature is checked on the raw body, which `readBody` reads as text and stops at 1 MB. Parsing the JSON first would change the bytes. [Verify the signature](/docs/api/webhooks#verify-the-signature) explains the check, and `lib/webhook.ts` implements it.
+- `after` answers Cap at once and runs your handler afterwards, so slow work never makes a delivery time out. See [Respond](/docs/api/webhooks#respond).
+- An event can arrive more than once. Make the handler idempotent, for example an upsert on the video ID.
+- A route with no `CAP_WEBHOOK_SECRET` answers `500`, so Cap [retries](/docs/api/webhooks#retries) the event once you set it.
+
+## Register the webhook
+
+Cap only calls a public https URL. Deploy first, or expose your local server with a tunnel such as `cloudflared tunnel --url http://localhost:3000`. Then run:
+
+```bash
+CAP_SECRET_KEY=csk_your_key npm run create-webhook -- https://your-site.example.com
+```
+
+It calls [Create an endpoint](/docs/api/webhooks#create-an-endpoint) for `https://your-site.example.com/api/webhooks/cap` and prints the signing secret once. Put it in `CAP_WEBHOOK_SECRET` and restart. You can also add the endpoint on the app's Webhooks page in the console, and send it a [test event](/docs/api/webhooks#send-a-test-event) from there.
+
+## Deploy on Vercel
+
+1. Click Deploy with Vercel above and paste your secret key.
+2. Register the webhook with the new site's URL, as above.
+3. Add `CAP_WEBHOOK_SECRET` under the project's Settings, Environment Variables, and redeploy.

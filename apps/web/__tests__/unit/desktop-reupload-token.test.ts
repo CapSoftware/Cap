@@ -3,9 +3,12 @@ import { S3Bucket, Storage, User, Video } from "@cap/web-domain";
 import { Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ secret: "" }));
+const mocks = vi.hoisted(() => ({ secret: "", derived: false }));
 vi.mock("@cap/env", () => ({
-	serverEnv: () => ({ NEXTAUTH_SECRET: mocks.secret }),
+	serverEnv: () => ({
+		NEXTAUTH_SECRET: mocks.secret,
+		CAP_DERIVED_SERVER_SECRETS: mocks.derived,
+	}),
 }));
 
 import {
@@ -52,6 +55,7 @@ function signValue(value: unknown, domain = "cap-desktop-reupload:v1:") {
 
 beforeEach(() => {
 	mocks.secret = "test-only-desktop-reupload-signing-key";
+	mocks.derived = false;
 	vi.spyOn(Date, "now").mockReturnValue(now);
 	video = {
 		id: Video.VideoId.make("video"),
@@ -354,5 +358,31 @@ describe("desktop reupload target identity", () => {
 		expect(() =>
 			assertDesktopReuploadTarget(token, moved, canonicalKey),
 		).toThrow("Recording storage changed");
+	});
+});
+
+describe("derived signing keys", () => {
+	it.each([
+		[false, true],
+		[true, false],
+	])(
+		"decodes a token issued before derived secrets changed from %j to %j",
+		(before, after) => {
+			mocks.derived = before;
+			const token = createToken();
+			mocks.derived = after;
+			expect(decodeDesktopReuploadToken(token)?.videoId).toBe("video");
+		},
+	);
+
+	it("signs new tokens with a different key while derived secrets are on", () => {
+		const legacy = createToken();
+		mocks.derived = true;
+		const current = createToken();
+		expect(current.split(".").at(-1)).not.toBe(legacy.split(".").at(-1));
+		mocks.secret = "another-test-only-signing-key";
+		expect(() => decodeDesktopReuploadToken(current)).toThrow(
+			"Invalid desktop reupload token",
+		);
 	});
 });
