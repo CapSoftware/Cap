@@ -163,6 +163,21 @@ fn prefer_bundled_background(saved: &Path) -> bool {
 }
 
 impl BackgroundSource {
+    pub fn bundled_wallpaper_fallback(&self, project: &Path) -> Option<String> {
+        let (Self::Wallpaper { path: Some(path) } | Self::Image { path: Some(path) }) = self else {
+            return None;
+        };
+        let saved = Path::new(path);
+        if !matches!(
+            saved.file_name()?.to_str()?,
+            "current-desktop-background.png" | "current-desktop-background.jpg"
+        ) {
+            return None;
+        }
+        let local = bundled_background(project, saved)?;
+        Path::new(&local).is_file().then_some(local)
+    }
+
     fn resolve_project_asset(&mut self, project_path: &Path) {
         let (Self::Wallpaper { path: Some(path) } | Self::Image { path: Some(path) }) = self else {
             return;

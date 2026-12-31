@@ -289,3 +289,20 @@ fn an_external_share_image_keeps_its_path_despite_a_local_namesake() {
         }
     }
 }
+
+#[test]
+fn missing_legacy_wallpapers_can_be_recovered_when_rendering() {
+    let project = tempfile::tempdir().unwrap();
+    let assets = project.path().join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let source = BackgroundSource::Wallpaper {
+        path: Some("original.cap/assets/current-desktop-background.png".into()),
+    };
+    assert!(source.bundled_wallpaper_fallback(project.path()).is_none());
+    let local = assets.join("current-desktop-background.png");
+    std::fs::write(&local, b"wallpaper").unwrap();
+    assert_eq!(
+        source.bundled_wallpaper_fallback(project.path()).as_deref(),
+        local.to_str()
+    );
+}
