@@ -47,9 +47,15 @@ vi.mock("@/lib/folder", async () => {
 	const { Effect } = await import("effect");
 	return {
 		getChildFolders: () => Effect.succeed([]),
-		getFolderBreadcrumb: () => Effect.succeed([]),
+		getFolderBreadcrumb: () =>
+			mocks.folder
+				? Effect.succeed([])
+				: Effect.die(new Error("Folder not found")),
 		getVideosByFolderId: () => Effect.succeed([]),
-		getFolderById: () => Effect.succeed(mocks.folder),
+		getFolderById: () =>
+			mocks.folder
+				? Effect.succeed(mocks.folder)
+				: Effect.die(new Error("Folder not found")),
 	};
 });
 vi.mock("@/lib/org-pro", () => ({ isOrganizationOwnerPro: async () => true }));
@@ -160,6 +166,18 @@ describe("space folder page scope", () => {
 			mocks.folder = folder(folderSpaceId);
 
 			await expect(load("org-1")).rejects.toThrow("NOT_FOUND");
+		},
+	);
+
+	it.each([
+		["a space", SPACE, "space-1"],
+		["the organization entry", ORGANIZATION, "org-1"],
+	])(
+		"returns not found for a folder that no longer exists on %s",
+		async (_, spaceOrOrg, spaceId) => {
+			mocks.spaceOrOrg = spaceOrOrg;
+
+			await expect(load(spaceId)).rejects.toThrow("NOT_FOUND");
 		},
 	);
 });

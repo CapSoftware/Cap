@@ -78,6 +78,16 @@ async function load(probe: HTMLVideoElement, duration = 12, width = 640) {
 	await act(async () => probe.dispatchEvent(new Event("loadedmetadata")));
 }
 
+it("shows dimensions while waiting for a WebM to become seekable", async () => {
+	const probe = await select("pending.webm");
+	await load(probe, Number.POSITIVE_INFINITY, 1280);
+	expect(container.textContent).toContain("Resolution: 1280x360");
+	expect(container.textContent).not.toContain("Duration:");
+	await select("replacement.mp4");
+	await load(probe, 5, 720);
+	expect(container.textContent).not.toContain("Resolution:");
+});
+
 it("keeps the current file's metadata when an older probe finishes last", async () => {
 	const first = await select("first.mp4");
 	const firstUrl = first.src;
@@ -144,4 +154,13 @@ it("shows successful metadata and releases its URL exactly once", async () => {
 	await select("second.mp4");
 	expect(container.textContent).not.toContain("Resolution:");
 	expect(revoked.filter((entry) => entry === url)).toHaveLength(1);
+});
+it("subtracts a nonzero start only in the estimated output length", async () => {
+	const probe = await select("offset.webm");
+	Object.defineProperty(probe, "seekable", {
+		value: { length: 1, start: () => 3 },
+	});
+	await load(probe, 12);
+	expect(container.textContent).toContain("Duration: 0:12");
+	expect(container.textContent).toContain("Estimated output duration: 0:06");
 });

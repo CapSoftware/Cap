@@ -89,3 +89,6 @@ export const copyRichVideoLink = async (link: RichVideoLink) => {
 	}
 	await navigator.clipboard.writeText(canonicalLink.url);
 };
+
+export const copyPlainVideoLink = (url: string) =>
+	navigator.clipboard.writeText(canonicalVideoShareUrl(url));

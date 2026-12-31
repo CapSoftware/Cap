@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 	select: vi.fn(),
 	policy: vi.fn(),
 	thumbnailUrl: vi.fn(),
+	preconnect: vi.fn(),
 	playbackUrl: vi.fn(),
 	defaultStorage: true,
 	userAgent: "",
@@ -36,7 +37,7 @@ vi.mock("@cap/database", () => ({ db: () => ({ select: mocks.select }) }));
 vi.mock("@cap/database/auth/session", () => ({ getCurrentUser: mocks.user }));
 vi.mock("@cap/env", () => ({
 	buildEnv: mocks.buildEnv,
-	serverEnv: () => ({}),
+	serverEnv: () => ({ CAP_AWS_BUCKET_URL: "https://media.example.com" }),
 }));
 vi.mock("@cap/ui", () => ({ Logo: () => null }));
 vi.mock("@cap/utils", () => ({ userIsPro: () => mocks.ownerIsPro }));
@@ -101,6 +102,10 @@ vi.mock("@/lib/desktop-segments-recovery", () => ({
 }));
 vi.mock("@/lib/Notification", () => ({ createNotification: async () => {} }));
 vi.mock("@/lib/public-share-video", () => ({ getPublicShareVideo: vi.fn() }));
+vi.mock("react-dom", async (importActual) => ({
+	...(await importActual<typeof import("react-dom")>()),
+	preconnect: mocks.preconnect,
+}));
 vi.mock("@/lib/share-playback", async (importActual) => ({
 	canStartPlaybackInHtml: (
 		await importActual<typeof import("@/lib/share-playback")>()
@@ -674,6 +679,33 @@ describe("share page MP4 source in the HTML", () => {
 		arrangeRows([createVideo()]);
 	});
 
+	it("connects early to Cap's own storage", async () => {
+		await renderAuthorizedContent();
+		expect(mocks.preconnect).toHaveBeenCalledExactlyOnceWith(
+			"https://media.example.com",
+			{ crossOrigin: "anonymous" },
+		);
+	});
+	it("does not connect early on the quota screen", async () => {
+		mocks.quota.mockResolvedValue(true);
+		await renderAuthorizedContent();
+		expect(mocks.preconnect).not.toHaveBeenCalled();
+	});
+	it("does not connect early to other storage", async () => {
+		mocks.defaultStorage = false;
+		await renderAuthorizedContent();
+		expect(mocks.preconnect).not.toHaveBeenCalled();
+
+		mocks.defaultStorage = true;
+		for (const other of [
+			{ bucket: "bucket" },
+			{ storageIntegrationId: "drive" },
+		]) {
+			arrangeRows([{ ...createVideo(), ...other } as never]);
+			await renderAuthorizedContent();
+		}
+		expect(mocks.preconnect).not.toHaveBeenCalled();
+	});
 	it("renders the signed URL for Cap's own storage", async () => {
 		const content = await renderAuthorizedContent();
 		expect(content.props.children.props.serverPlaybackUrl).toBe(SIGNED);

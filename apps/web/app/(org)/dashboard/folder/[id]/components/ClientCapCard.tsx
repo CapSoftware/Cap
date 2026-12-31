@@ -105,7 +105,7 @@ export function ClientCapCard(props: ClientCapCardProps) {
 		>
 			<CapCard
 				{...rest}
-				isLoadingAnalytics={props.isLoadingAnalytics}
+				isLoadingAnalytics={isLoadingAnalytics}
 				analytics={analytics}
 			/>
 		</div>
