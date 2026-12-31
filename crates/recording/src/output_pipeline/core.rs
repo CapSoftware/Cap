@@ -9262,7 +9262,6 @@ mod tests {
 
             fn stop(&mut self) -> BoxFuture<'_, anyhow::Result<()>> {
                 async {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
                     if let Some(mut sender) = self.sender.take() {
                         sender
                             .send(TestVideoFrame {
