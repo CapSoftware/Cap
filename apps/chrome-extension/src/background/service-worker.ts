@@ -1263,11 +1263,19 @@ const savePreferences = (
 	optionsBase?: ExtensionSettings,
 ) =>
 	queueAuthWrite(async () => {
-		const next = optionsBase
-			? mergeOptionsDraft(await loadSettings(), optionsBase, settings)
-			: { ...settings };
+		const latest = optionsBase ? await loadSettings() : undefined;
+		const next =
+			optionsBase && latest
+				? mergeOptionsDraft(latest, optionsBase, settings)
+				: { ...settings };
 		next.apiBaseUrl = await loadSavedServer();
 		await saveSettings(next);
+		if (
+			latest &&
+			!isWebcamPreviewEnabled(latest) &&
+			isWebcamPreviewEnabled(next)
+		)
+			await allowWebcamPreview();
 		return next;
 	});
 
