@@ -275,9 +275,9 @@ pub fn caption_display_segment(
     }))
 }
 
-const ENGLISH_MARKERS: [&str; 24] = [
-    "the", "and", "a", "to", "of", "i", "you", "it", "is", "that", "in", "we", "this", "so", "for",
-    "on", "but", "with", "was", "just", "be", "are", "have", "what",
+const ENGLISH_MARKERS: [&str; 25] = [
+    "hello", "the", "and", "a", "to", "of", "i", "you", "it", "is", "that", "in", "we", "this",
+    "so", "for", "on", "but", "with", "was", "just", "be", "are", "have", "what",
 ];
 
 /// Whether a transcript reads as English: plain letters only, and enough of
