@@ -593,6 +593,8 @@ struct Recordings {
     list: gpui::ListState,
     header_focus: FocusHandle,
     settings_focus: FocusHandle,
+    import_focus: FocusHandle,
+    settings_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     account_focus: FocusHandle,
     first_focus: FocusHandle,
     search_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -620,6 +622,8 @@ impl Recordings {
             list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(100.)),
             header_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle().tab_stop(true),
+            import_focus: cx.focus_handle().tab_stop(true),
+            settings_bounds: Rc::new(Cell::new(None)),
             account_focus: cx.focus_handle().tab_stop(true),
             first_focus: cx.focus_handle().tab_stop(true),
             search_bounds: Rc::new(Cell::new(None)),
@@ -1146,7 +1150,24 @@ impl SettingsWindow {
                     ui::keyboard_nav::Direction::Next
                         if recordings.account_focus.is_focused(window) =>
                     {
-                        recordings.list.scroll_to_reveal_item(0);
+                        let viewport = recordings.list.viewport_bounds();
+                        if recordings.list.logical_scroll_top().item_ix != 0
+                            || !recordings.settings_bounds.get().is_some_and(|b| {
+                                b.top() >= viewport.top() && b.bottom() <= viewport.bottom()
+                            })
+                        {
+                            recordings.list.scroll_to_reveal_item(0);
+                        }
+                        Some(recordings.settings_focus.clone())
+                    }
+                    ui::keyboard_nav::Direction::Next
+                        if recordings.settings_focus.is_focused(window) =>
+                    {
+                        Some(recordings.import_focus.clone())
+                    }
+                    ui::keyboard_nav::Direction::Previous
+                        if recordings.import_focus.is_focused(window) =>
+                    {
                         Some(recordings.settings_focus.clone())
                     }
                     _ if has_footer

@@ -125,9 +125,12 @@ impl SettingsWindow {
                 cx,
                 |_, _, cx| crate::import::pick_and_import_video(cx),
             )
+            .track_focus(&self.recordings.import_focus)
             .height(px(36.))
             .into_any_element();
+        let bounds = self.recordings.settings_bounds.clone();
         let actions = div()
+            .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
             .flex()
             .flex_row()
             .items_center()
