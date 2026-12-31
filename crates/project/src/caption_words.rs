@@ -291,6 +291,48 @@ const GREETING_ENDINGS: &[&str] = &[
     "world",
 ];
 
+// A quote can wrap the greeting, but a quote after "Um" may introduce a German title.
+enum GreetingQuotes {
+    Start,
+    Plain,
+    Open(char),
+    Closed,
+}
+
+impl GreetingQuotes {
+    fn accepts(&mut self, text: &str) -> bool {
+        for c in text.chars() {
+            if c.is_whitespace()
+                || matches!(c, ',' | '.' | '!' | '?' | ':' | ';' | '…' | '-' | '–' | '—')
+            {
+                continue;
+            }
+            if c.is_ascii_alphabetic() {
+                match self {
+                    Self::Start => *self = Self::Plain,
+                    Self::Closed => return false,
+                    _ => {}
+                }
+                continue;
+            }
+            *self = match self {
+                Self::Start => Self::Open(match c {
+                    '"' => '"',
+                    '“' => '”',
+                    '„' => '“',
+                    '«' => '»',
+                    '»' => '«',
+                    '‘' => '’',
+                    _ => return false,
+                }),
+                Self::Open(end) if *end == c => Self::Closed,
+                _ => return false,
+            };
+        }
+        true
+    }
+}
+
 /// Whether a transcript reads as English: plain letters only, and enough of
 /// its words are common English ones. The filler list is English ("er" and
 /// "um" are ordinary German words), so only English captions hide fillers.
@@ -299,15 +341,9 @@ pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) ->
     let mut markers = 0usize;
     let mut greeting = true;
     let mut greeting_words = 0;
+    let mut quotes = GreetingQuotes::Start;
     for word in words {
-        // Normalization would make a quoted title in German (Um „Hello World“.) look like a greeting.
-        if greeting {
-            greeting = word.text.chars().all(|c| {
-                c.is_ascii_alphabetic()
-                    || c.is_whitespace()
-                    || matches!(c, ',' | '.' | '!' | '?' | ':' | ';' | '…' | '-' | '–' | '—')
-            });
-        }
+        greeting = greeting && quotes.accepts(&word.text);
         let lower = crate::disfluency::normalize_word(&word.text);
         if lower.is_empty() {
             continue;
@@ -331,7 +367,10 @@ pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) ->
             return false;
         }
     }
-    let filler_greeting = greeting && greeting_words > 0 && total > greeting_words;
+    let filler_greeting = greeting
+        && matches!(quotes, GreetingQuotes::Plain | GreetingQuotes::Closed)
+        && greeting_words > 0
+        && total > greeting_words;
     filler_greeting || (total > 0 && markers * 8 >= total)
 }
 
@@ -623,6 +662,10 @@ mod tests {
             &["Um,", "hello"][..],
             &["Um,", "Hello", "World!"],
             &["Hello,", "um,", "everyone!"],
+            &["“Hello,", "um,", "everyone!”"],
+            &["\"", "Hello,", "um,", "everyone!", "\""],
+            &["„Um,", "hello", "world!“"],
+            &["«Hello,", "uh,", "there»."],
             &["Uh,", "hello", "there."],
             &["Hello", "everybody,", "uh..."],
             &["Umm", "hello,", "uh", "folks."],
@@ -634,6 +677,11 @@ mod tests {
             &["Hello,", "er", "kommt."],
             &["Um", "acht", "hello."],
             &["Um", "„Hello", "World“."],
+            &["Um", "“Hello", "World”."],
+            &["“Um”", "Hello", "World."],
+            &["“Hello,", "um,", "everyone!"],
+            &["“Hello,", "um,", "everyone!»"],
+            &["“Um", "„Hello", "World“.”"],
             &["Um", "»Hello", "World«."],
             &["Um", "\"", "Hello", "World", "\"."],
             &["Hello", "um", "acht."],
