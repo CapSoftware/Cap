@@ -48,8 +48,15 @@ class Recorder {
 	}
 	start() {
 		this.state = "recording";
+		this.onstart?.();
 		started.resolve();
 	}
+	pause = vi.fn(() => {
+		this.state = "paused";
+	});
+	resume = vi.fn(() => {
+		this.state = "recording";
+	});
 	stop() {
 		this.state = "inactive";
 		this.ondataavailable?.({
@@ -84,6 +91,7 @@ beforeEach(() => {
 	vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(
 		new Error("Playback blocked"),
 	);
+	vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 	Recorder.instances = [];
 	createdVideos = [];
 	revoked = [];
@@ -955,12 +963,17 @@ it.each(["empty", "timeout"] as const)(
 it("rejects a visible Safari retry with an empty tail after the first attempt was hidden", async () => {
 	useSafari();
 	const failure = nextFailure();
-	await recordAvc("video/webm;codecs=vp9,opus");
+	prepareAvc("video/webm;codecs=vp9,opus");
+	vi.mocked(needsAudioTrack).mockResolvedValue(true);
+	await selectAndProcess();
 	const hidden = vi.spyOn(document, "hidden", "get");
 	for (const value of [true, false]) {
 		hidden.mockReturnValue(value);
 		document.dispatchEvent(new Event("visibilitychange"));
 	}
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+	nextVideo = Promise.withResolvers<HTMLVideoElement>();
 	failEncoding(Recorder.instances[0]);
 	await startSecondRecording();
 	Recorder.instances[1]?.emit("retry");
@@ -1103,10 +1116,9 @@ it("stops after one second even when hidden with no frames or flush event", asyn
 	await startProcessing();
 	const first = Recorder.instances[0];
 	first?.emit("kept");
-	const visibility = vi.spyOn(document, "hidden", "get");
-	visibility.mockReturnValue(true);
-	document.dispatchEvent(new Event("visibilitychange"));
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	Object.defineProperty(processingVideo, "ended", { value: true });
+	switchTab(true);
 	processingVideo.dispatchEvent(new Event("ended"));
 	vi.advanceTimersByTime(1499);
 	expect(first?.state).toBe("recording");
@@ -1120,28 +1132,28 @@ it("stops after one second even when hidden with no frames or flush event", asyn
 	expect(exportsMade[0]?.size).toBe(4);
 });
 
-it("keeps the original output when a background tab returns before stop", async () => {
+it("retries a visible Safari recording with an empty tail after returning to the tab", async () => {
 	useSafari();
 	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(function (
 		this: Recorder,
 	) {
 		this.emit("");
 	});
-	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
-	await startProcessing();
-	Recorder.instances[0]?.emit("before hiding");
-	const visibility = vi.spyOn(document, "hidden", "get");
-	for (const hidden of [true, false]) {
-		visibility.mockReturnValue(hidden);
-		document.dispatchEvent(new Event("visibilitychange"));
-	}
+	const first = await startVisible();
+	first?.emit("before hiding");
+	switchTab(true);
+	switchTab(false);
+	await vi.waitFor(() => expect(first?.state).toBe("recording"));
+	endPlayback();
+	await startSecondRecording();
 	endPlayback();
 	await vi.waitFor(() =>
 		expect(container.textContent).toContain("Download 1.5x Video"),
 	);
-	expect(Recorder.instances).toHaveLength(1);
-	expect(exportsMade).toHaveLength(1);
+	expect(Recorder.instances).toHaveLength(2);
+	expect(Recorder.instances[1]?.options.mimeType).toBe(first?.options.mimeType);
+	expect(exportsMade.map((blob) => blob.size)).toEqual([12]);
 });
 
 it("cancels a pending chunk flush before the timer can stop it again", async () => {
@@ -1157,6 +1169,369 @@ it("cancels a pending chunk flush before the timer can stop it again", async () 
 	expect(stop).toHaveBeenCalledOnce();
 	expect(stopTrack).toHaveBeenCalledOnce();
 	expect(exportsMade).toHaveLength(0);
+});
+
+function switchTab(hidden: boolean) {
+	vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+	document.dispatchEvent(new Event("visibilitychange"));
+}
+
+async function startVisible() {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	await startProcessing();
+	return Recorder.instances[0];
+}
+
+it("pauses the source and recorder and only counts visible time", async () => {
+	const recorder = await startVisible();
+	vi.useFakeTimers();
+	switchTab(true);
+	expect(container.textContent).toContain(
+		"Keep this tab open until it's done.",
+	);
+	expect(recorder?.state).toBe("paused");
+	expect(processingVideo.pause).toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(60_000);
+	expect(exportsMade).toHaveLength(0);
+	switchTab(false);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(recorder?.state).toBe("recording");
+	expect(processingVideo.play).toHaveBeenCalledTimes(2);
+
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(recorder?.state).toBe("recording");
+	vi.useRealTimers();
+	await act(async () => endPlayback());
+	expect(container.textContent).toContain("Download 1.5x Video");
+	expect(trackEvent).toHaveBeenCalledWith(
+		"speed_controller_action_completed",
+		expect.objectContaining({ wasHidden: true, retried: false }),
+	);
+});
+
+it("does not start playback if the tab was hidden before the first frame", async () => {
+	await selectAndProcess();
+	switchTab(true);
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	await act(async () => {
+		processingVideo.dispatchEvent(new Event("canplay"));
+	});
+	expect(Recorder.instances).toHaveLength(1);
+	expect(Recorder.instances[0]?.state).toBe("inactive");
+	expect(processingVideo.play).not.toHaveBeenCalled();
+	await act(async () => switchTab(false));
+	await started.promise;
+	expect(Recorder.instances[0]?.state).toBe("recording");
+	expect(processingVideo.play).toHaveBeenCalledOnce();
+});
+
+it("starts cleanly after hiding twice before the recorder sends start", async () => {
+	vi.spyOn(Recorder.prototype, "start").mockImplementation(function (
+		this: Recorder,
+	) {
+		this.state = "recording";
+		started.resolve();
+	});
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	await startProcessing();
+	for (const index of [0, 1]) {
+		const starting = Recorder.instances[index];
+		processingVideo.currentTime = 0.02;
+		switchTab(true);
+		expect(starting?.pause).not.toHaveBeenCalled();
+		expect(starting?.state).toBe("inactive");
+		expect(processingVideo.currentTime).toBe(0);
+		expect(exportsMade).toHaveLength(0);
+		started = Promise.withResolvers<void>();
+		switchTab(false);
+		await started.promise;
+		expect(Recorder.instances[index + 1]?.state).toBe("recording");
+	}
+	Recorder.instances[2]?.onstart?.();
+	await act(async () => endPlayback());
+	expect(exportsMade).toHaveLength(1);
+	expect(trackEvent).toHaveBeenCalledWith(
+		"speed_controller_action_completed",
+		expect.objectContaining({ wasHidden: true, retried: false }),
+	);
+});
+
+it("resumes recording before playback can advance on return", async () => {
+	const recorder = await startVisible();
+	switchTab(true);
+	const playing = Promise.withResolvers<void>();
+	vi.mocked(processingVideo.play)
+		.mockClear()
+		.mockReturnValueOnce(playing.promise);
+	switchTab(false);
+	expect(recorder?.state).toBe("recording");
+	expect(recorder?.resume).toHaveBeenCalledBefore(
+		vi.mocked(processingVideo.play),
+	);
+	playing.resolve();
+});
+
+it("ignores a late play promise after switching away again", async () => {
+	const recorder = await startVisible();
+	const pending = Promise.withResolvers<void>();
+	void pending.promise.catch(() => {});
+	switchTab(true);
+	vi.mocked(processingVideo.play).mockReturnValueOnce(pending.promise);
+	switchTab(false);
+	switchTab(true);
+	pending.reject(new DOMException("interrupted", "AbortError"));
+	await Promise.resolve();
+	expect(recorder?.state).toBe("paused");
+	await act(async () => switchTab(false));
+	expect(recorder?.state).toBe("recording");
+	expect(recorder?.resume).toHaveBeenCalledTimes(2);
+});
+
+it.each(["blocked", "timed out", "missing recorder"] as const)(
+	"discards a partial recording when resuming is %s",
+	async (reason) => {
+		const failure = nextFailure();
+		const recorder = await startVisible();
+		recorder?.emit("partial");
+		switchTab(true);
+		if (reason === "blocked")
+			vi.mocked(processingVideo.play).mockRejectedValueOnce(
+				new DOMException("private", "NotAllowedError"),
+			);
+		if (reason === "missing recorder")
+			recorder?.resume.mockImplementationOnce(() => {
+				throw new Error("private");
+			});
+		if (reason === "timed out") {
+			vi.mocked(processingVideo.play).mockReturnValueOnce(
+				new Promise(() => {}),
+			);
+			vi.useFakeTimers();
+		}
+		await act(async () => {
+			switchTab(false);
+			if (reason === "timed out") await vi.advanceTimersByTimeAsync(4000);
+		});
+		vi.useRealTimers();
+		expect(container.textContent).toContain(
+			"Keep this tab visible and try again.",
+		);
+		expect(await failure).toMatchObject({
+			stage: "resume",
+			wasHidden: true,
+			retried: false,
+		});
+		expect(
+			vi
+				.mocked(trackEvent)
+				.mock.calls.filter(
+					([name]) => name === "speed_controller_action_failed",
+				),
+		).toHaveLength(1);
+		expect(exportsMade).toHaveLength(0);
+		expect(recorder?.state).toBe("inactive");
+		expect(stopTrack).toHaveBeenCalledOnce();
+	},
+);
+
+it("stops a paused recording on unmount and never resumes it", async () => {
+	const recorder = await startVisible();
+	switchTab(true);
+	expect(recorder?.state).toBe("paused");
+	await act(async () => root.unmount());
+	switchTab(false);
+	expect(recorder?.state).toBe("inactive");
+	expect(recorder?.resume).not.toHaveBeenCalled();
+	expect(stopTrack).toHaveBeenCalledOnce();
+	expect(exportsMade).toHaveLength(0);
+	expect(trackEvent).not.toHaveBeenCalledWith(
+		"speed_controller_action_failed",
+		expect.anything(),
+	);
+});
+
+it("pauses the second recording and keeps a single retry", async () => {
+	await recordAvc("video/webm;codecs=vp9,opus");
+	failEncoding(Recorder.instances[0]);
+	await startSecondRecording();
+	const recorder = Recorder.instances[1];
+	switchTab(true);
+	expect(recorder?.state).toBe("paused");
+	await act(async () => switchTab(false));
+	expect(recorder?.state).toBe("recording");
+	await act(async () => endPlayback());
+	expect(container.textContent).toContain("Download 1.5x Video");
+	expect(trackEvent).toHaveBeenCalledWith(
+		"speed_controller_action_completed",
+		expect.objectContaining({ wasHidden: true, retried: true }),
+	);
+	expect(Recorder.instances).toHaveLength(2);
+});
+
+it.each(["ended event", "no ended event"])(
+	"finishes a paused recording with %s without replaying the source",
+	async (mode) => {
+		const recorder = await startVisible();
+		vi.useFakeTimers();
+		switchTab(true);
+		Object.defineProperty(processingVideo, "ended", { value: true });
+		if (mode === "ended event") {
+			processingVideo.dispatchEvent(new Event("ended"));
+			await vi.advanceTimersByTimeAsync(500);
+		}
+		switchTab(false);
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(processingVideo.play).toHaveBeenCalledOnce();
+		expect(recorder?.resume).toHaveBeenCalledOnce();
+		expect(recorder?.state).toBe("inactive");
+		expect(exportsMade).toHaveLength(1);
+		expect(trackEvent).toHaveBeenCalledWith(
+			"speed_controller_action_completed",
+			expect.objectContaining({ wasHidden: true }),
+		);
+	},
+);
+
+it("reports a resume error if the paused recorder cannot flush the last frame", async () => {
+	const failure = nextFailure();
+	const recorder = await startVisible();
+	switchTab(true);
+	recorder?.resume.mockImplementationOnce(() => {
+		throw new Error("cannot resume");
+	});
+	Object.defineProperty(processingVideo, "ended", { value: true });
+	vi.useFakeTimers();
+	switchTab(false);
+	await vi.advanceTimersByTimeAsync(500);
+	expect(await failure).toMatchObject({ stage: "resume", wasHidden: true });
+	expect(recorder?.state).toBe("inactive");
+	expect(exportsMade).toHaveLength(0);
+});
+
+it("keeps the full playback timer when hidden between recorder start and play", async () => {
+	await selectAndProcess();
+	switchTab(true);
+	await act(async () => {
+		processingVideo.dispatchEvent(new Event("canplay"));
+	});
+	expect(Recorder.instances[0]?.state).toBe("inactive");
+	const pending = Promise.withResolvers<void>();
+	vi.mocked(processingVideo.play)
+		.mockReturnValueOnce(pending.promise)
+		.mockResolvedValue();
+	vi.useFakeTimers();
+	switchTab(false);
+	await started.promise;
+	const recorder = Recorder.instances[0];
+	expect(recorder?.state).toBe("recording");
+	switchTab(true);
+	pending.resolve();
+	await vi.advanceTimersByTimeAsync(8000);
+	expect(recorder?.state).toBe("paused");
+	switchTab(false);
+	await vi.advanceTimersByTimeAsync(0);
+	await vi.advanceTimersByTimeAsync(6999);
+	expect(recorder?.state).toBe("recording");
+	expect(exportsMade).toHaveLength(0);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(exportsMade).toHaveLength(1);
+});
+
+it("keeps the original end delay and flush timeout across tab switches", async () => {
+	const recorder = await startVisible();
+	vi.useFakeTimers();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	Object.defineProperty(processingVideo, "ended", { value: true });
+	processingVideo.dispatchEvent(new Event("ended"));
+	for (const delay of [499, 1000]) {
+		switchTab(true);
+		switchTab(false);
+		await vi.advanceTimersByTimeAsync(delay);
+		expect(recorder?.state).toBe("recording");
+	}
+	expect(processingVideo.play).toHaveBeenCalledOnce();
+	await vi.advanceTimersByTimeAsync(1);
+	expect(exportsMade).toHaveLength(1);
+});
+
+it("leaves flushing alone after the source ends", async () => {
+	const recorder = await startVisible();
+	vi.useFakeTimers();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	processingVideo.dispatchEvent(new Event("ended"));
+	await vi.advanceTimersByTimeAsync(500);
+	switchTab(true);
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(recorder?.pause).not.toHaveBeenCalled();
+	expect(recorder?.state).toBe("inactive");
+	expect(trackEvent).toHaveBeenCalledWith(
+		"speed_controller_action_completed",
+		expect.objectContaining({ wasHidden: true }),
+	);
+});
+
+it("never hands out an interrupted Safari export with repeated sound", async () => {
+	useSafari();
+	const failure = nextFailure();
+	await recordAvc();
+	const recorder = Recorder.instances[0];
+	processingVideo.currentTime = 1;
+	recorder?.emit("partial");
+	switchTab(true);
+	expect(recorder?.state).toBe("inactive");
+	await act(async () => switchTab(false));
+	expect(container.textContent).toContain(
+		"The video stopped because you left this tab. Keep it open and try again.",
+	);
+	expect(await failure).toMatchObject({
+		stage: "hidden",
+		wasHidden: true,
+		retried: false,
+	});
+	expect(Recorder.instances).toHaveLength(1);
+	expect(exportsMade).toHaveLength(0);
+});
+
+it("lets a silent Safari export continue when the tab comes back", async () => {
+	useSafari();
+	const recorder = await startVisible();
+	processingVideo.currentTime = 1;
+	switchTab(true);
+	await act(async () => switchTab(false));
+	expect(recorder?.resume).toHaveBeenCalledOnce();
+});
+
+it("stops the audio retry immediately on Safari without trying another type", async () => {
+	useSafari();
+	const failure = nextFailure();
+	await recordAvc("video/webm;codecs=vp9,opus");
+	failEncoding(Recorder.instances[0]);
+	await startSecondRecording();
+	switchTab(true);
+	expect(Recorder.instances[1]?.state).toBe("inactive");
+	expect(await failure).toMatchObject({
+		stage: "hidden",
+		retried: true,
+		wasHidden: true,
+	});
+	expect(Recorder.instances).toHaveLength(2);
+	expect(exportsMade).toHaveLength(0);
+});
+
+it("finishes a Safari recording with sound if only its final flush is hidden", async () => {
+	useSafari();
+	await recordAvc();
+	vi.useFakeTimers();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	processingVideo.dispatchEvent(new Event("ended"));
+	await vi.advanceTimersByTimeAsync(500);
+	switchTab(true);
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(exportsMade).toHaveLength(1);
+	expect(trackEvent).toHaveBeenCalledWith(
+		"speed_controller_action_completed",
+		expect.objectContaining({ wasHidden: true }),
+	);
 });
 
 async function playFrames(duration: number) {
