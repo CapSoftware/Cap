@@ -1718,7 +1718,10 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         // window sheets rather than free-standing alerts, so the main window
         // comes forward to host it.
         let receiver = cx.update(|cx| {
-            if main.read(cx).ok()?.is_preparing_recording() {
+            if !main
+                .update(cx, |view, _, cx| view.can_prompt_for_microphone(cx))
+                .ok()?
+            {
                 return None;
             }
             app_windows::show_main_window(cx);
