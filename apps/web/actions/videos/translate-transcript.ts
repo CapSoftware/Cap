@@ -101,7 +101,11 @@ export async function translateTranscript(
 		return { success: false, message: "Original transcript not found" };
 	}
 
-	const digest = sourceDigest(originalVtt.value);
+	const transcriptDigest = sourceDigest(originalVtt.value);
+	const { outputKey } = storedVideo.source;
+	const digest = outputKey
+		? sourceDigest(`${transcriptDigest}:${outputKey}`)
+		: transcriptDigest;
 	const pairKey = `${videoId}:${targetLanguage}:${digest}`;
 	const running = translationsInFlight.get(pairKey);
 	if (running) return waitForRunningTranslation(running);
