@@ -11,7 +11,10 @@ import {
 	fetchMessengerConversations,
 	sendMessengerUserMessage,
 } from "@/actions/messenger";
-import { MESSENGER_SUGGESTED_PROMPTS } from "@/lib/messenger/constants";
+import {
+	MESSENGER_SEND_UNCONFIRMED_MESSAGE,
+	MESSENGER_SUGGESTED_PROMPTS,
+} from "@/lib/messenger/constants";
 import {
 	MESSENGER_HIDDEN_POLL_MS,
 	useMessengerPoll,
@@ -465,20 +468,25 @@ function ChatView({
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			});
+			}).catch(() => ({ error: MESSENGER_SEND_UNCONFIRMED_MESSAGE }));
 			if ("error" in result) {
 				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 				setInput(text);
 				setSendError(result.error);
 				isSendingRef.current = false;
+				resetPollBackoff();
 				return;
 			}
-			const data = await fetchMessengerConversation(conversation.id);
-			agentMsgCountRef.current = data.messages.filter(
-				(m) => m.role === "agent" || m.role === "admin",
-			).length;
-			setMessages(data.messages);
-			setConversation(data.conversation);
+			const data = await fetchMessengerConversation(conversation.id).catch(
+				() => null,
+			);
+			if (data) {
+				agentMsgCountRef.current = data.messages.filter(
+					(m) => m.role === "agent" || m.role === "admin",
+				).length;
+				setMessages(data.messages);
+				setConversation(data.conversation);
+			}
 			isSendingRef.current = false;
 			resetPollBackoff();
 		});

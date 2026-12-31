@@ -119,6 +119,9 @@ pub fn analyze(
         .video()
         .map_err(|e| format!("video decoder: {e}"))?;
     decoder.set_packet_time_base(time_base);
+    if decoder.format() == ffmpeg::format::Pixel::None {
+        return Err("video has no known pixel format".to_string());
+    }
 
     let width = ((decoder.width() / 2).clamp(320, 720) / 2) * 2;
     let height = ((u64::from(decoder.height()) * u64::from(width) / u64::from(decoder.width()))
@@ -694,6 +697,49 @@ mod tests {
         }
         assert!(!directory.path().join(CACHE_FILE).exists());
         assert!(!OPENED_FOR_TEST.lock().unwrap().contains(&display));
+    }
+
+    #[test]
+    fn a_video_without_a_readable_picture_ends_only_the_analysis() {
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let display = directory.path().join("display.mp4");
+        cap_enc_ffmpeg::standin::write_black_standin(
+            &display,
+            640,
+            360,
+            30,
+            std::time::Duration::from_secs(1),
+            &["libx264"],
+        )
+        .unwrap();
+        let cursor = positions(&[(0.0, 0.5, 0.5)]);
+        let found = || {
+            analyze(
+                &display,
+                &cursor,
+                0.0,
+                &AtomicBool::new(false),
+                &|| false,
+                &mut |_| {},
+            )
+        };
+        assert_eq!(found(), Ok(Some(Vec::new())));
+
+        let mut file = std::fs::read(&display).unwrap();
+        let (mut at, mut blanked) = (0, false);
+        while at + 8 <= file.len() {
+            let size = u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+            assert!(size >= 8, "box size {size}");
+            if &file[at + 4..at + 8] == b"mdat" {
+                file[at + 8..at + size].fill(0);
+                blanked = true;
+            }
+            at += size;
+        }
+        assert!(blanked);
+        std::fs::write(&display, file).unwrap();
+        assert_eq!(found(), Err("video has no known pixel format".to_string()));
     }
 
     #[test]

@@ -165,7 +165,7 @@ const temporarilyUnavailable = (requestId: string) =>
 		requestId,
 	});
 
-const idempotencyConflict = (requestId: string) =>
+export const idempotencyConflict = (requestId: string) =>
 	new Agent.AgentConflictError({
 		...commonError(
 			requestId,
@@ -309,7 +309,10 @@ export const runAgentExternalMutation = <A, E, R>(input: {
 	request: unknown;
 	requestId: string;
 	decodeReplay: (value: unknown) => A;
-	execute: (providerIdempotencyKey: string) => Effect.Effect<A, E, R>;
+	execute: (
+		providerIdempotencyKey: string,
+		requestHash: string,
+	) => Effect.Effect<A, E, R>;
 }): Effect.Effect<
 	A,
 	| E
@@ -360,7 +363,7 @@ export const runAgentExternalMutation = <A, E, R>(input: {
 			`${input.principal.id}\0${input.operation}\0${input.idempotencyKey}`,
 		);
 		const response = yield* input
-			.execute(providerIdempotencyKey)
+			.execute(providerIdempotencyKey, requestHash)
 			.pipe(
 				Effect.tapErrorCause(() =>
 					database.use((db) =>

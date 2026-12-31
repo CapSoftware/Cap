@@ -73,6 +73,28 @@ describe("video processing starts", () => {
 		expect(query.sql).toContain("`video_uploads`.`phase` <> ?");
 	});
 
+	it("accepts a completion retried after the video finished and its upload row was removed", async () => {
+		updateWhereMock.mockResolvedValueOnce({ affectedRows: 0 });
+		selectWhereMock.mockResolvedValueOnce([]);
+
+		const { startVideoProcessingWorkflow } = await import(
+			"@/lib/video-processing"
+		);
+
+		await expect(
+			startVideoProcessingWorkflow({
+				videoId: "video-123" as never,
+				userId: "user-123",
+				rawFileKey: "user-123/video-123/raw-upload.mp4",
+				bucketId: null,
+				processingMessage: "Starting video processing...",
+				startFailureMessage: "Video processing could not start.",
+				mode: "singlepart",
+			}),
+		).resolves.toBe("already-complete");
+		expect(startMock).not.toHaveBeenCalled();
+	});
+
 	it("starts the workflow after claiming the upload row", async () => {
 		updateWhereMock.mockResolvedValueOnce({ affectedRows: 1 });
 		startMock.mockResolvedValueOnce(undefined);

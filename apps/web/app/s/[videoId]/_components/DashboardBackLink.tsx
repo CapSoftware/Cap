@@ -6,8 +6,8 @@ import { ChevronLeft, Folder, LayoutGrid, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { toast } from "sonner";
 import { updateActiveOrganization } from "@/app/(org)/dashboard/_components/Navbar/server";
+import { toast } from "@/components/lazy-toast";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 
 const DESTINATION_ICONS = {
