@@ -144,6 +144,9 @@ export default async function DashboardLayout({
 					userCapsCount={userCapsCount}
 					organizationData={organizationSelect}
 					activeOrganization={activeOrganization || null}
+					activeOrganizationId={
+						activeOrganizationId ?? user.activeOrganizationId
+					}
 					spacesData={spacesData}
 					initialTheme={theme as "light" | "dark"}
 					initialSidebarCollapsed={sidebar === "true"}

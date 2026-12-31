@@ -25,6 +25,7 @@ export function DashboardContexts({
 	children,
 	organizationData,
 	activeOrganization,
+	activeOrganizationId,
 	spacesData,
 	userCapsCount,
 	organizationSettings,
@@ -39,6 +40,7 @@ export function DashboardContexts({
 	children: React.ReactNode;
 	organizationData: SharedContext["organizationData"];
 	activeOrganization: SharedContext["activeOrganization"];
+	activeOrganizationId?: string | null;
 	spacesData: SharedContext["spacesData"];
 	userCapsCount: SharedContext["userCapsCount"];
 	organizationSettings: SharedContext["organizationSettings"];
@@ -143,6 +145,7 @@ export function DashboardContexts({
 				value={{
 					organizationData,
 					activeOrganization,
+					activeOrganizationId,
 					spacesData,
 					userCapsCount,
 					anyNewNotifications,

@@ -20,6 +20,7 @@ import type {
 export type SharedContext = {
 	organizationData: Organization[] | null;
 	activeOrganization: Organization | null;
+	activeOrganizationId?: string | null;
 	organizationSettings: OrganizationSettings | null;
 	spacesData: Spaces[] | null;
 	userSpaces: Spaces[] | null;

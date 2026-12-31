@@ -155,7 +155,7 @@ export const SharedCaps = ({
 	const pathname = usePathname();
 	const router = useRouter();
 	const page = parsePageParam(params.get("page"));
-	const { activeOrganization, user } = useDashboardContext();
+	const { activeOrganization, activeOrganizationId } = useDashboardContext();
 	const [openNewFolderDialog, setOpenNewFolderDialog] = useState(false);
 	const totalPages = Math.ceil(count / pageSize);
 	const [isAddVideosDialogOpen, setIsAddVideosDialogOpen] = useState(false);
@@ -195,7 +195,7 @@ export const SharedCaps = ({
 	const canCreateFolder =
 		canManageCurrentSharedCollection &&
 		Boolean(spaceData?.organizationId ?? organizationData?.id) &&
-		(activeOrganization?.organization.id ?? user?.activeOrganizationId) ===
+		activeOrganizationId ===
 			(spaceData?.organizationId ?? organizationData?.id);
 	const moveLocation = spaceData
 		? ({ type: "space", spaceId } as const)
