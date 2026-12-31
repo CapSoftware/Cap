@@ -183,6 +183,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 		}
 	};
 
+	const dialogGeneration = useRef(0);
 	const updateSharing = useMutation({
 		mutationFn: async ({
 			capId,
@@ -193,6 +194,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			spaceIds: Space.SpaceIdOrOrganisationId[];
 			public: boolean;
 		}) => {
+			const generation = dialogGeneration.current;
 			const savePassword = passwordEnabled && passwordValue.trim().length > 0;
 			if (savePassword) {
 				const pwResult = await setVideoPassword(capId, passwordValue);
@@ -224,6 +226,11 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					}
 				}
 			} catch (error) {
+				if (generation !== dialogGeneration.current) {
+					if (savePassword) onPasswordUpdated?.(true);
+					if (sharingSaved) onSharingUpdated(spaceIds);
+					throw error;
+				}
 				if (savePassword) {
 					setInitialPasswordEnabled(true);
 					setPasswordValue((value) => (value === passwordValue ? "" : value));
@@ -355,6 +362,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	const initializedForOpen = useRef(false);
 	useEffect(() => {
 		if (!isOpen) {
+			dialogGeneration.current++;
 			initializedForOpen.current = false;
 			return;
 		}
@@ -447,7 +455,12 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 		: allShareableItems;
 
 	return (
-		<Dialog open={isOpen} onOpenChange={onClose}>
+		<Dialog
+			open={isOpen}
+			onOpenChange={() => {
+				if (!updateSharing.isPending) onClose();
+			}}
+		>
 			<DialogContent className="p-0 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border bg-gray-2 border-gray-4">
 				<DialogHeader
 					icon={<FontAwesomeIcon icon={faShareNodes} className="size-3.5" />}
@@ -774,7 +787,12 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				<DialogFooter className="p-5 border-t border-gray-4">
 					{activeTab === "Share" ? (
 						<>
-							<Button size="sm" variant="gray" onClick={onClose}>
+							<Button
+								size="sm"
+								variant="gray"
+								disabled={updateSharing.isPending}
+								onClick={onClose}
+							>
 								Cancel
 							</Button>
 							<Button
@@ -804,7 +822,12 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 							</Button>
 						</>
 					) : (
-						<Button size="sm" variant="gray" onClick={onClose}>
+						<Button
+							size="sm"
+							variant="gray"
+							disabled={updateSharing.isPending}
+							onClick={onClose}
+						>
 							Close
 						</Button>
 					)}
