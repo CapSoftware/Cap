@@ -9,6 +9,7 @@ import {
 	Search,
 	Video,
 } from "lucide-react";
+import Link from "next/link";
 import type { ReactNode } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import {
@@ -40,7 +41,15 @@ export const Examples = () => (
 				recording, sharing, transcripts, comments, folders, members and
 				analytics
 			</Em>
-			. It asks before anything changes.
+			. It asks before anything changes. Team workspaces come with every plan,
+			and{" "}
+			<Link
+				href="/pricing#pro"
+				className="underline decoration-[rgba(17,17,17,0.3)] underline-offset-[5px] transition-colors duration-200 hover:decoration-[#111111]"
+			>
+				Cap Pro
+			</Link>{" "}
+			is priced per user, with seats assigned to members of your organization.
 		</SectionHead>
 
 		<ul className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

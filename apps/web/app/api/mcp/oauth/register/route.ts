@@ -57,13 +57,10 @@ async function register(request: Request) {
 			data.token_endpoint_auth_method !== "none") ||
 		(data.grant_types !== undefined &&
 			(!Array.isArray(data.grant_types) ||
-				data.grant_types.some(
-					(grant) =>
-						grant !== "authorization_code" && grant !== "refresh_token",
-				))) ||
+				!data.grant_types.includes("authorization_code"))) ||
 		(data.response_types !== undefined &&
 			(!Array.isArray(data.response_types) ||
-				data.response_types.some((type) => type !== "code")))
+				!data.response_types.includes("code")))
 	) {
 		return Response.json({ error: "invalid_client_metadata" }, { status: 400 });
 	}

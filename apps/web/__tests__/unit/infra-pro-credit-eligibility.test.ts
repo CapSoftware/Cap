@@ -291,7 +291,8 @@ describe("what the console offers", () => {
 			}),
 		);
 
-		expect(html).toContain("Add credits");
+		expect(html).toContain("Add credit");
+		expect(html).toContain("Use a test key");
 		expect(html).toContain(PRO_CREDIT_TRIAL_MESSAGE);
 		expect(html).not.toContain("Claim");
 	});

@@ -140,7 +140,8 @@ export default function FolderVideosSection({
 
 	const { mutate: deleteCap, isPending: isDeletingCap } = useEffectMutation({
 		mutationFn: (id: Video.VideoId) => rpc.VideoDelete(id),
-		onSuccess: () => {
+		onSuccess: (_, id) => {
+			setSelectedCaps((current) => current.filter((cap) => cap !== id));
 			toast.success("Cap deleted successfully");
 			router.refresh();
 		},
@@ -233,13 +234,7 @@ export default function FolderVideosSection({
 										moveLocation={location}
 										moveRootLabel={rootLabel}
 										currentFolderId={currentFolderId}
-										onDelete={() => {
-											if (selectedCaps.length > 0) {
-												deleteCaps(selectedCaps);
-											} else {
-												deleteCap(video.id);
-											}
-										}}
+										onDelete={() => deleteCap(video.id)}
 									/>
 								</CapGridItem>
 							))}

@@ -33,6 +33,12 @@ const toolCategories: ToolCategory[] = [
 		icon: "M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z",
 	},
 	{
+		title: "Video Compressor",
+		description: "Make a video file smaller in your browser, with no upload",
+		href: "/tools/video-compressor",
+		icon: "M9 9V4.5M9 9H4.5M9 9 3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5 5.25 5.25",
+	},
+	{
 		title: "Video Speed Controller",
 		description: "Speed up or slow down your videos without losing quality",
 		href: "/tools/video-speed-controller",

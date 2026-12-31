@@ -303,7 +303,7 @@ pub fn align_at(
         for (name, ms) in &here {
             *tally.by_name.entry((*name).to_string()).or_default() += ms;
         }
-        if span.end_ms - span.start_ms >= gates.min_turn_ms
+        if span.end_ms.saturating_sub(span.start_ms) >= gates.min_turn_ms
             && let Some((name, ms)) = here
                 .iter()
                 .max_by_key(|(n, ms)| (**ms, std::cmp::Reverse(**n)))
@@ -728,5 +728,26 @@ mod tests {
                 wrong
             );
         }
+    }
+
+    #[test]
+    fn inverted_voice_span_does_not_underflow() {
+        let spans = vec![VoiceSpan {
+            speaker: 1,
+            start_ms: 5_000,
+            end_ms: 1_000,
+        }];
+        let samples = vec![
+            ActiveSample {
+                at_ms: 5_000,
+                speaking: vec!["Alice".into()],
+            },
+            ActiveSample {
+                at_ms: 6_000,
+                speaking: vec!["Alice".into()],
+            },
+        ];
+        let matches = align_at(&samples, &spans, None, &Gates::default());
+        assert!(matches.is_empty());
     }
 }

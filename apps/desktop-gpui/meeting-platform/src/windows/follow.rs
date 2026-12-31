@@ -237,6 +237,44 @@ impl Managers {
     }
 }
 
+/// The recording sessions on every microphone. A watcher keeps one of these
+/// for its whole life, so each look reuses COM, the device enumerator and the
+/// session managers instead of setting them up again.
+pub(super) struct CaptureSessions {
+    enumerator: Option<IMMDeviceEnumerator>,
+    managers: Managers,
+    // Last, so COM is released after the objects above.
+    _com: ComGuard,
+}
+
+impl CaptureSessions {
+    pub(super) fn new() -> Self {
+        Self {
+            enumerator: None,
+            managers: Managers::default(),
+            _com: ComGuard::init(),
+        }
+    }
+
+    pub(super) fn list(&mut self) -> Vec<Session> {
+        if self.enumerator.is_none() {
+            self.enumerator =
+                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
+        }
+        let Some(enumerator) = &self.enumerator else {
+            return Vec::new();
+        };
+        let endpoints = active_endpoints(enumerator, eCapture);
+        let ids: Vec<&str> = endpoints.iter().map(|(id, _)| id.as_str()).collect();
+        self.managers.keep_only(&ids);
+        let mut sessions = Vec::new();
+        for (id, device) in &endpoints {
+            self.managers.sessions(id, device, false, &mut sessions);
+        }
+        sessions
+    }
+}
+
 /// One look: the output a call plays to, or `None` for the default output,
 /// and what plays there. Cheap unless another program is playing to an
 /// output other than the default: only then are the microphone's users and

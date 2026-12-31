@@ -201,6 +201,122 @@ describe("saveVideoEdits original source copy", () => {
 		expect(copyObjectMock).toHaveBeenCalledOnce();
 	});
 
+	type Head = {
+		ContentLength?: number;
+		ETag?: string;
+		RecordingContentSHA256?: string;
+	};
+	const film = (ContentLength: number, ETag: string): Head => ({
+		ContentLength,
+		ETag,
+	});
+	const heads = (files: Record<string, Head>) =>
+		headObjectMock.mockImplementation((key: string) => {
+			const head = files[key.slice("user-1/video-1/".length)];
+			return head
+				? Effect.succeed(head)
+				: Effect.fail(storageError(s3Error("NotFound", 404)));
+		});
+	const startedFrom = () => startMock.mock.calls[0]?.[1][0].sourceKey as string;
+	const shownFilmKey = /^user-1\/video-1\/source\/film-[0-9a-f]{32}\.mp4$/;
+
+	it.each<[string, Head, Head]>([
+		["another size", film(900, '"a"'), film(300, '"b"')],
+		["the same size but other content", film(300, '"a"'), film(300, '"b"')],
+		["no ETag to compare", { ContentLength: 300 }, { ContentLength: 300 }],
+		[
+			"other content on Google Drive",
+			{ ...film(300, '"x:1"'), RecordingContentSHA256: "aa" },
+			{ ...film(300, '"y:1"'), RecordingContentSHA256: "bb" },
+		],
+	])(
+		"starts from the film that is shown when the preserved original has %s",
+		async (_name, kept, shown) => {
+			setUpVideo({ edited: false });
+			heads({ "source/original.mp4": kept, "result.mp4": shown });
+
+			await expect(saveTrim(300)).resolves.toEqual({ success: true });
+
+			expect(startedFrom()).toMatch(shownFilmKey);
+			expect(copyObjectMock).toHaveBeenCalledExactlyOnceWith(
+				"cap-bucket/user-1/video-1/result.mp4",
+				startedFrom(),
+			);
+		},
+	);
+
+	it.each<[string, Head, Head]>([
+		["on S3", film(300, '"a"'), film(300, '"a"')],
+		[
+			"on Google Drive",
+			{ ...film(300, '"x:1"'), RecordingContentSHA256: "aa" },
+			{ ...film(300, '"y:1"'), RecordingContentSHA256: "aa" },
+		],
+	])(
+		"uses the preserved original again when it is the film that is shown %s",
+		async (_name, kept, shown) => {
+			setUpVideo({ edited: false });
+			heads({ "source/original.mp4": kept, "result.mp4": shown });
+
+			await expect(saveTrim(300)).resolves.toEqual({ success: true });
+
+			expect(copyObjectMock).not.toHaveBeenCalled();
+			expect(startedFrom()).toBe(sourceKey);
+		},
+	);
+
+	it("keeps one copy of the shown film when an edit is tried again, and another for another film", async () => {
+		const files: Record<string, Head> = {
+			"source/original.mp4": film(900, '"a"'),
+			"result.mp4": film(300, '"b"'),
+		};
+		copyObjectMock.mockImplementation((_source: string, key: string) => {
+			files[key.slice("user-1/video-1/".length)] = { ContentLength: 300 };
+			return Effect.succeed({});
+		});
+		const started: string[] = [];
+		for (const shown of ['"b"', '"b"', '"c"']) {
+			files["result.mp4"] = film(300, shown);
+			setUpVideo({ edited: false });
+			heads(files);
+			startMock.mockClear();
+			await saveTrim(300);
+			started.push(startedFrom());
+		}
+
+		expect(started[1]).toBe(started[0]);
+		expect(started[2]).not.toBe(started[0]);
+		expect(copyObjectMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("reads and copies nothing but the original that a saved edit names", async () => {
+		setUpVideo({ edited: true });
+		heads({
+			"source/original.mp4": film(900, '"a"'),
+			"result.mp4": film(300, '"b"'),
+		});
+
+		await expect(saveTrim(60)).resolves.toEqual({ success: true });
+
+		expect(headObjectMock.mock.calls).toEqual([[sourceKey]]);
+		expect(copyObjectMock).not.toHaveBeenCalled();
+		expect(startedFrom()).toBe(sourceKey);
+	});
+
+	it("does not start an edit when the shown film cannot be read", async () => {
+		setUpVideo({ edited: false });
+		headObjectMock.mockImplementation((key: string) =>
+			key.endsWith("result.mp4")
+				? Effect.fail(storageError(s3Error("SlowDown", 503)))
+				: Effect.succeed({ ContentLength: 900 }),
+		);
+
+		await expect(saveTrim(300)).rejects.toBeDefined();
+
+		expect(copyObjectMock).not.toHaveBeenCalled();
+		expect(startMock).not.toHaveBeenCalled();
+	});
+
 	it("does not copy when the preserved original exists", async () => {
 		setUpVideo({ edited: true });
 		headObjectMock.mockReturnValue(Effect.succeed({ ContentLength: 1 }));

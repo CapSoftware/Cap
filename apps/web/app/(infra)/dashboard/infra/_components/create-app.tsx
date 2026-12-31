@@ -19,6 +19,7 @@ export type Environment = "development" | "production";
 export type CreatedApp = {
 	appId: string;
 	secretKey: string;
+	testSecretKey?: string;
 };
 
 const ENVIRONMENTS: { value: Environment; label: string }[] = [
@@ -88,11 +89,17 @@ export function useCreateApp(
 	});
 }
 
-export function KeysReveal({ secretKey }: { secretKey: string }) {
+export function KeysReveal({
+	secretKey,
+	label = "Secret key",
+}: {
+	secretKey: string;
+	label?: string;
+}) {
 	return (
 		<div>
 			<div className="border-t border-[rgba(222,230,246,0.07)]">
-				<KeyRow label="Secret key" value={secretKey} sensitive />
+				<KeyRow label={label} value={secretKey} sensitive />
 			</div>
 			<div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
 				<CopyTextButton
@@ -213,6 +220,9 @@ export function NewAppModal({
 			{created ? (
 				<div className="flex flex-col gap-6">
 					<KeysReveal secretKey={created.secretKey} />
+					{created.testSecretKey && (
+						<KeysReveal secretKey={created.testSecretKey} label="Test key" />
+					)}
 					<div className="flex justify-end">
 						<Button onClick={() => close(false)}>Open app</Button>
 					</div>

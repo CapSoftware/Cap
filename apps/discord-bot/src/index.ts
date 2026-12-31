@@ -9,6 +9,7 @@ import * as v from "valibot";
 import {
 	canManageGuild,
 	isGuildInvocation,
+	isReleaseGuild,
 	matchesRepositoryClaims,
 } from "./release-checks";
 
@@ -251,6 +252,15 @@ async function handleCommand(interaction: InteractionBody, env: Env) {
 					type: CHANNEL_MESSAGE_WITH_SOURCE,
 					data: {
 						content: "/release can only be used in a server.",
+						flags: EPHEMERAL,
+					},
+				};
+
+			if (!isReleaseGuild(interaction))
+				return {
+					type: CHANNEL_MESSAGE_WITH_SOURCE,
+					data: {
+						content: "/release is not available in this server.",
 						flags: EPHEMERAL,
 					},
 				};

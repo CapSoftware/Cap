@@ -27,6 +27,8 @@ vi.mock("@cap/database", () => ({
 vi.mock("@/lib/server", () => ({ runPromise }));
 vi.mock("@/lib/mcp-auth", () => ({ mcpIssuer: () => "https://cap.so" }));
 
+import { Storage, VideosRepo } from "@cap/web-backend";
+import { Effect, Option } from "effect";
 import { getMcpCapContext, listMcpCaps } from "@/lib/mcp-data";
 
 const ownedRow = {
@@ -95,6 +97,41 @@ describe("hosted MCP data limits", () => {
 			transcriptStatus: "available",
 			cues: [{ text: "Hello Cap", url: "https://cap.so/s/video-1?t=1" }],
 			hasMoreCues: false,
+		});
+	});
+
+	it("reads the transcript as a read-only caller that may use cached text", async () => {
+		databaseState.results = [[ownedRow], []];
+		const getObject = vi.fn(() =>
+			Effect.succeed(
+				Option.some("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello Cap\n"),
+			),
+		);
+		const video = { id: "video-1" };
+		const getAccessForVideo = vi.fn(() =>
+			Effect.succeed([{ getObject }] as const),
+		);
+		runPromise.mockImplementation((effect: Effect.Effect<unknown>) =>
+			Effect.runPromise(
+				effect.pipe(
+					Effect.provideService(VideosRepo, {
+						getById: () => Effect.succeed(Option.some([video])),
+					} as never),
+					Effect.provideService(Storage, { getAccessForVideo } as never),
+				) as Effect.Effect<unknown>,
+			),
+		);
+		const context = await getMcpCapContext(
+			User.UserId.make("owner"),
+			"video-1",
+		);
+		expect(context).toMatchObject({
+			transcriptStatus: "available",
+			cues: [{ text: "Hello Cap" }],
+		});
+		expect(getAccessForVideo).toHaveBeenCalledWith(video);
+		expect(getObject).toHaveBeenCalledWith("owner/video-1/transcription.vtt", {
+			allowCachedText: true,
 		});
 	});
 

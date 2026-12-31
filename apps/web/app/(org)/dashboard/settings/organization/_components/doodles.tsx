@@ -278,29 +278,6 @@ export function AgreementDoodle({ size }: { size?: number }) {
 	);
 }
 
-export function EnvelopeDoodle({ size }: { size?: number }) {
-	return (
-		<Frame size={size}>
-			<g className={styles.hop}>
-				<path
-					className={cx(styles.ink, styles.draw)}
-					style={timing(0.05, 0.7)}
-					strokeWidth={STROKE}
-					pathLength={1}
-					d="M 9 11 L 39 11 Q 43 11 43 15 L 43 33 Q 43 37 39 37 L 9 37 Q 5 37 5 33 L 5 15 Q 5 11 9 11 Z"
-				/>
-				<path
-					className={cx(styles.accent, styles.draw)}
-					style={timing(0.6, 0.4)}
-					strokeWidth={STROKE}
-					pathLength={1}
-					d="M 7 14 L 24 27 L 41 14"
-				/>
-			</g>
-		</Frame>
-	);
-}
-
 export function SealDoodle({
 	lines,
 	size = 44,

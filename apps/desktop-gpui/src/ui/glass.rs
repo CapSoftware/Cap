@@ -239,6 +239,9 @@ struct BackdropState {
     painted: Vec<Bounds<Pixels>>,
     /// Images replaced or dropped, for the window's atlas to free.
     retired: Vec<Arc<RenderImage>>,
+    /// `image` belongs to another layer of the window, which still paints it:
+    /// replacing or clearing it must not free it from the atlas.
+    lent: bool,
 }
 
 /// Extra room around each pane's sampled region, so a pane that moves a
@@ -255,6 +258,7 @@ impl Backdrop {
             asked: Vec::new(),
             painted: Vec::new(),
             retired: Vec::new(),
+            lent: false,
         })))
     }
 
@@ -271,10 +275,23 @@ impl Backdrop {
     }
 
     pub fn set_image(&self, image: Option<Arc<RenderImage>>, bounds: Bounds<Pixels>) {
+        self.replace_image(image, bounds, false);
+    }
+
+    /// Show `image`, which another layer of the window paints too (the frozen
+    /// still): the backdrop never frees it.
+    pub fn lend_image(&self, image: Arc<RenderImage>, bounds: Bounds<Pixels>) {
+        self.replace_image(Some(image), bounds, true);
+    }
+
+    fn replace_image(&self, image: Option<Arc<RenderImage>>, bounds: Bounds<Pixels>, lent: bool) {
         let mut state = self.0.borrow_mut();
-        if let Some(old) = std::mem::replace(&mut state.image, image) {
+        if let Some(old) = std::mem::replace(&mut state.image, image)
+            && !state.lent
+        {
             state.retired.push(old);
         }
+        state.lent = lent && state.image.is_some();
         state.image_bounds = bounds;
     }
 
@@ -361,4 +378,45 @@ fn contains(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
 fn clip(region: Bounds<Pixels>, to: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
     let clipped = region.intersect(&to);
     (clipped.size.width > px(0.) && clipped.size.height > px(0.)).then_some(clipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn still() -> Arc<RenderImage> {
+        Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+            image::RgbaImage::new(1, 1)
+        )]))
+    }
+
+    fn retired(backdrop: &Backdrop) -> Vec<Arc<RenderImage>> {
+        backdrop.0.borrow().retired.clone()
+    }
+
+    #[test]
+    fn a_lent_image_is_never_freed_by_the_backdrop() {
+        let backdrop = Backdrop::new(gpui::hsla(0., 0., 0., 1.));
+        let frozen = still();
+        backdrop.lend_image(frozen.clone(), Bounds::default());
+        backdrop.set_image(None, Bounds::default());
+        assert!(!backdrop.has_image());
+        assert!(retired(&backdrop).is_empty());
+
+        backdrop.lend_image(frozen.clone(), Bounds::default());
+        let own = still();
+        backdrop.set_image(Some(own.clone()), Bounds::default());
+        assert!(retired(&backdrop).is_empty());
+    }
+
+    #[test]
+    fn the_backdrop_frees_its_own_captures() {
+        let backdrop = Backdrop::new(gpui::hsla(0., 0., 0., 1.));
+        let own = still();
+        backdrop.set_image(Some(own.clone()), Bounds::default());
+        backdrop.lend_image(still(), Bounds::default());
+        let retired = retired(&backdrop);
+        assert_eq!(retired.len(), 1);
+        assert!(Arc::ptr_eq(&retired[0], &own));
+    }
 }

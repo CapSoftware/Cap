@@ -1,20 +1,17 @@
 use std::path::PathBuf;
 
-use cap_recording::{screen_capture::ScreenCaptureTarget, screenshot::capture_screenshot};
+use cap_recording::screenshot::{ScreenshotOptions, capture_screenshot_with_options};
 use clap::Args;
-use scap_targets::{DisplayId, WindowId};
 use serde::Serialize;
 
-use crate::{OutputFormat, resolve_format, write_json};
+use crate::{OutputFormat, resolve_format, targets::CaptureTargetArgs, write_json};
 
 #[derive(Args)]
 pub struct Screenshot {
-    /// ID of the screen to capture (see `cap targets screens`)
-    #[arg(long, group = "target")]
-    screen: Option<DisplayId>,
-    /// ID of the window to capture (see `cap targets windows`)
-    #[arg(long, group = "target")]
-    window: Option<WindowId>,
+    #[command(flatten)]
+    target: CaptureTargetArgs,
+    #[arg(long, help = "Skip the desktop's screenshot automation rules")]
+    no_automations: bool,
     /// Output image path (format inferred from extension, e.g. .png)
     #[arg(long)]
     path: PathBuf,
@@ -46,28 +43,22 @@ impl Screenshot {
     }
 
     async fn run_inner(self, format: OutputFormat) -> Result<(), String> {
-        let target = match (self.screen, self.window) {
-            (Some(id), _) => resolve_screen(&id)?,
-            (_, Some(id)) => resolve_window(&id)?,
-            _ => {
-                return Err(
-                    "No target specified; pass --screen <id> or --window <id> (see `cap targets`)"
-                        .to_string(),
-                );
-            }
+        let target = self.target.resolve()?;
+        let options = ScreenshotOptions {
+            #[cfg(windows)]
+            require_window_isolation: true,
         };
-
-        let automation_target = target.clone();
-
-        let image = capture_screenshot(target)
+        let image = capture_screenshot_with_options(target.clone(), options)
             .await
-            .map_err(|e| format!("Screenshot failed: {e}"))?;
+            .map_err(|e| format!("Screenshot failed: {e:#}"))?;
         let (width, height) = (image.width(), image.height());
         image
             .save(&self.path)
             .map_err(|e| format!("Failed to write screenshot to {}: {e}", self.path.display()))?;
 
-        crate::automation::run_screenshot(&self.path, &automation_target).await;
+        if !self.no_automations {
+            crate::automation::run_screenshot(&self.path, &target).await;
+        }
 
         match format {
             OutputFormat::Json => write_json(&ScreenshotResult {
@@ -81,28 +72,4 @@ impl Screenshot {
             }
         }
     }
-}
-
-fn resolve_screen(id: &DisplayId) -> Result<ScreenCaptureTarget, String> {
-    cap_recording::screen_capture::list_displays()
-        .into_iter()
-        .find(|s| &s.0.id == id)
-        .map(|(s, _)| ScreenCaptureTarget::Display { id: s.id })
-        .ok_or_else(|| {
-            let available: Vec<String> = cap_recording::screen_capture::list_displays()
-                .into_iter()
-                .map(|(s, _)| s.id.to_string())
-                .collect();
-            format!("Screen with id '{id}' not found. Available screen ids: {available:?}")
-        })
-}
-
-fn resolve_window(id: &WindowId) -> Result<ScreenCaptureTarget, String> {
-    cap_recording::screen_capture::list_windows()
-        .into_iter()
-        .find(|s| &s.0.id == id)
-        .map(|(s, _)| ScreenCaptureTarget::Window { id: s.id })
-        .ok_or_else(|| {
-            format!("Window with id '{id}' not found. Run `cap targets windows` to list window ids")
-        })
 }
