@@ -35,13 +35,27 @@ impl Centroid {
         c
     }
 
-    pub fn add(&mut self, v: &[f32], weight: f32) {
+    pub fn reset(&mut self) {
+        self.sum.fill(0.0);
+        self.unit.fill(0.0);
+        self.weight = 0.0;
+    }
+
+    pub fn add_raw(&mut self, v: &[f32], weight: f32) {
         for (s, x) in self.sum.iter_mut().zip(v) {
             *s += x * weight;
         }
         self.weight += weight;
+    }
+
+    pub fn finalize(&mut self) {
         self.unit.copy_from_slice(&self.sum);
         normalize(&mut self.unit);
+    }
+
+    pub fn add(&mut self, v: &[f32], weight: f32) {
+        self.add_raw(v, weight);
+        self.finalize();
     }
 
     pub fn absorb(&mut self, other: &Centroid) {
@@ -81,4 +95,28 @@ pub fn greedy_match(weights: &[Vec<u64>]) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_centroid_add_raw_finalize_is_bit_identical_to_add() {
+        let dim = 64;
+        let mut seq = Centroid::new(dim);
+        let mut batch = Centroid::new(dim);
+        for i in 0..50 {
+            let v: Vec<f32> = (0..dim).map(|j| ((i * 17 + j * 31) as f32).sin()).collect();
+            let w = 0.5 + (i % 7) as f32 * 0.3;
+            seq.add(&v, w);
+            batch.add_raw(&v, w);
+        }
+        batch.finalize();
+        assert_eq!(seq.weight.to_bits(), batch.weight.to_bits());
+        assert_eq!(seq.unit.len(), batch.unit.len());
+        for (a, b) in seq.unit.iter().zip(&batch.unit) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+    }
 }

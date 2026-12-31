@@ -283,7 +283,6 @@ export const TrimmingTool = () => {
 
 		trackEvent("trimming_tool_trim_started", {
 			fileSize: fileState.file.size,
-			fileName: fileState.file.name,
 			startTime: trimState.startTime,
 			endTime: trimState.endTime,
 			duration: trimState.endTime - trimState.startTime,
@@ -310,7 +309,6 @@ export const TrimmingTool = () => {
 
 			trackEvent("trimming_tool_trim_failed", {
 				fileSize: fileState.file.size,
-				fileName: fileState.file.name,
 				error: err.message || "Unknown error",
 				startTime: trimState.startTime,
 				endTime: trimState.endTime,
@@ -476,7 +474,6 @@ export const TrimmingTool = () => {
 
 						trackEvent("trimming_tool_trim_completed", {
 							fileSize: fileState.file?.size,
-							fileName: fileState.file?.name,
 							outputSize: blob.size,
 							startTime: trimState.startTime,
 							endTime: trimState.endTime,
@@ -593,7 +590,6 @@ export const TrimmingTool = () => {
 		const downloadFileName = `${baseName}_trimmed.${extension}`;
 
 		trackEvent("trimming_tool_download_clicked", {
-			fileName: downloadFileName,
 			startTime: trimState.startTime,
 			endTime: trimState.endTime,
 			duration: trimState.endTime - trimState.startTime,

@@ -78,6 +78,8 @@ export const homepageSchema = {
 				"MP4 and GIF export",
 				"Screenshot capture with annotation tools",
 				"AI titles, summaries, chapters, and transcripts",
+				"Cap Notes: AI meeting notes with no bot in the call",
+				"Live meeting transcripts with speaker labels",
 				"Timestamped comments, reactions, and viewer analytics",
 				"Password protected links and custom domains",
 				"Google Drive and S3 storage integrations",

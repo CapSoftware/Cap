@@ -544,3 +544,44 @@ fn backup_letters_that_change_every_clip_still_name_each_person_once() {
     assert_eq!(p2.len(), 1, "{p2:?}");
     assert_ne!(p1, p2);
 }
+
+#[test]
+fn only_a_final_mic_reply_keeps_its_echo_prefix_for_review() {
+    let mut v = voices(0, None);
+    v.labels.insert(
+        (Track::Mic, 0),
+        SegmentLabels {
+            track: Track::Mic,
+            key: 0,
+            spans: vec![
+                cap_diarize::Span {
+                    start_ms: 0,
+                    end_ms: 4_000,
+                    speaker: SpeakerId(2),
+                    echo: true,
+                },
+                cap_diarize::Span {
+                    start_ms: 4_000,
+                    end_ms: 6_000,
+                    speaker: SpeakerId(1),
+                    echo: false,
+                },
+                cap_diarize::Span {
+                    start_ms: 6_000,
+                    end_ms: 8_000,
+                    speaker: SpeakerId(2),
+                    echo: true,
+                },
+            ],
+        },
+    );
+    let shown = v.split_provisional(Source::Mic, 0, words(0, 8_000));
+    assert!(v.take_echo_prefixes().is_empty());
+    let lines = v.split(Source::Mic, 0, words(0, 8_000), true);
+    assert_eq!(shown, lines);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].words, words(4_000, 2_000));
+    let prefixes = v.take_echo_prefixes();
+    assert_eq!(prefixes[&lines[0].id], words(0, 4_000));
+    assert!(v.take_echo_prefixes().is_empty());
+}

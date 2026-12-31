@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { newAuthApiKey } from "@cap/database/auth/api-keys";
 import { decodeSessionToken } from "@cap/database/auth/auth-options";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { authApiKeys, users } from "@cap/database/schema";
@@ -114,7 +115,7 @@ const DESKTOP_API_KEY_WINDOW_MS = 60 * 60 * 1000;
 const STALE_DESKTOP_API_KEY_BATCH = 1000;
 
 async function createDesktopApiKey(userId: User.UserId) {
-	const id = crypto.randomUUID();
+	const { token, id } = newAuthApiKey();
 	const minted = await db().transaction(async (tx) => {
 		await tx
 			.select({ id: users.id })
@@ -161,7 +162,7 @@ async function createDesktopApiKey(userId: User.UserId) {
 		}
 		return true;
 	});
-	return minted ? id : null;
+	return minted ? token : null;
 }
 
 function getDeploymentOrigin() {

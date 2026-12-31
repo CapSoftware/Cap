@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { authApiKeyRowFor, newAuthApiKey } from "@cap/database/auth/api-keys";
 import { authOptions } from "@cap/database/auth/auth-options";
 import { isDisposableEmailSignup } from "@cap/database/auth/disposable-signup";
 import {
@@ -20,6 +21,7 @@ import { OTPEmail } from "@cap/database/emails/otp-email";
 import { nanoId } from "@cap/database/helpers";
 import { resolveOrCreateActiveOrganization } from "@cap/database/organization-pointer";
 import * as Db from "@cap/database/schema";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { buildEnv, serverEnv } from "@cap/env";
 import { userIsPro } from "@cap/utils";
@@ -76,6 +78,7 @@ import {
 	hasPendingAccountDeletion,
 } from "@/lib/account-deletion-request";
 import { isCommentRateLimited } from "@/lib/comment-rate-limit";
+import { hasCurrentCaptions } from "@/lib/current-captions";
 import { queueDesktopSegmentsFinalization } from "@/lib/desktop-segments-finalization";
 import {
 	isEmailCodeSendLimited,
@@ -204,13 +207,17 @@ const getAffectedRows = (result: unknown) => {
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 };
 
-const hashEmailCode = (identifier: string, code: string) =>
-	bindVerificationToken(
-		identifier,
-		crypto
-			.createHash("sha256")
-			.update(`${code}${serverEnv().NEXTAUTH_SECRET}`)
-			.digest("hex"),
+const hashEmailCode = (
+	code: string,
+	secret: ServerSecret = serverSecrets("mobile-email-code").sign,
+) =>
+	typeof secret === "string"
+		? crypto.createHash("sha256").update(`${code}${secret}`).digest("hex")
+		: crypto.createHmac("sha256", secret).update(code).digest("hex");
+
+const emailCodeHashes = (identifier: string, code: string) =>
+	serverSecrets("mobile-email-code").verify.map((secret) =>
+		bindVerificationToken(identifier, hashEmailCode(code, secret)),
 	);
 
 const sendMobileEmailCode = async (email: string, code: string) => {
@@ -570,7 +577,7 @@ const createMobileApiKey = Effect.fn("Mobile.createMobileApiKey")(function* (
 ) {
 	yield* ensureAccountDeletionNotPending({ userId });
 	const database = yield* Database;
-	const apiKey = crypto.randomUUID();
+	const apiKey = newAuthApiKey();
 	yield* database.use((db) =>
 		db.transaction(async (tx) => {
 			await tx
@@ -582,7 +589,7 @@ const createMobileApiKey = Effect.fn("Mobile.createMobileApiKey")(function* (
 					),
 				);
 			await tx.insert(Db.authApiKeys).values({
-				id: apiKey,
+				id: apiKey.id,
 				userId,
 				source: "mobile",
 			});
@@ -591,7 +598,7 @@ const createMobileApiKey = Effect.fn("Mobile.createMobileApiKey")(function* (
 
 	return {
 		type: "api_key" as const,
-		apiKey,
+		apiKey: apiKey.token,
 		userId,
 	};
 });
@@ -613,7 +620,7 @@ const requestEmailSession = Effect.fn("Mobile.requestEmailSession")(function* (
 
 	const code = crypto.randomInt(100000, 1000000).toString();
 	const identifier = getMobileEmailVerificationIdentifier(email);
-	const token = hashEmailCode(identifier, code);
+	const token = bindVerificationToken(identifier, hashEmailCode(code));
 	const expires = new Date(Date.now() + emailCodeTtlMs);
 	const database = yield* Database;
 
@@ -672,7 +679,7 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 
 	const database = yield* Database;
 	const identifier = getMobileEmailVerificationIdentifier(email);
-	const token = hashEmailCode(identifier, code);
+	const tokens = emailCodeHashes(identifier, code);
 	const verificationStatus = yield* database.use(async (db) => {
 		const [verificationToken] = await db
 			.select()
@@ -695,7 +702,7 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 		if (verificationToken.expires.valueOf() < Date.now()) {
 			return "expired" as const;
 		}
-		if (verificationToken.token !== token) return "invalid" as const;
+		if (!tokens.includes(verificationToken.token)) return "invalid" as const;
 		return "verified" as const;
 	});
 
@@ -3101,18 +3108,34 @@ const getPlayback = Effect.fn("Mobile.getPlayback")(function* (
 	const transcriptKey = `${video.ownerId}/${video.id}/transcription.vtt`;
 	const transcriptAllowed =
 		!rules.settings.disableTranscript || !rules.settings.disableCaptions;
+	const viewer = yield* CurrentUser;
 	const transcriptUrl = transcriptAllowed
 		? yield* bucket.headObject(transcriptKey).pipe(
-				Effect.flatMap(() => bucket.getSignedObjectUrl(transcriptKey)),
-				Effect.map((url) =>
-					resolveMobileWebResourceUrl(url, serverEnv().WEB_URL, publicOrigin),
+				Effect.flatMap(() =>
+					viewer.id === video.ownerId
+						? Effect.succeed(true)
+						: hasCurrentCaptions(video, transcriptKey, bucket.headObject),
+				),
+				Effect.flatMap((current) =>
+					current
+						? bucket
+								.getSignedObjectUrl(transcriptKey)
+								.pipe(
+									Effect.map((url) =>
+										resolveMobileWebResourceUrl(
+											url,
+											serverEnv().WEB_URL,
+											publicOrigin,
+										),
+									),
+								)
+						: Effect.succeed(null),
 				),
 				Effect.catchAll(() => Effect.succeed(null)),
 			)
 		: null;
 
 	if (source instanceof Video.Mp4Source) {
-		const viewer = yield* CurrentUser;
 		if (
 			viewer.id !== video.ownerId &&
 			(yield* Effect.promise(() =>
@@ -3854,7 +3877,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 								yield* database.use(async (db) => {
 									await db
 										.delete(Db.authApiKeys)
-										.where(eq(Db.authApiKeys.id, token));
+										.where(authApiKeyRowFor(token));
 									// Delivery already skips tokens whose session is gone; this only tidies up,
 									// so it must never stop the key above from being revoked.
 									await db

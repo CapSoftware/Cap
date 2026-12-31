@@ -25,14 +25,14 @@ interface MessengerUpdates {
 	messages: MessengerPollMessage[];
 }
 
+const isSaved = ({ id }: MessengerPollMessage) => !id.startsWith("optimistic-");
+
 const fetchMessengerUpdates = async ({
 	conversation,
 	messages,
 }: MessengerPollSnapshot): Promise<MessengerUpdates | null> => {
 	const params = new URLSearchParams({ mode: conversation.mode });
-	const after = messages
-		.filter((message) => !message.id.startsWith("optimistic-"))
-		.at(-1)?.id;
+	const after = messages.filter(isSaved).at(-1)?.id;
 	if (after) params.set("after", after);
 	const response = await fetch(
 		`/api/messenger/conversations/${encodeURIComponent(conversation.id)}/updates?${params}`,
@@ -115,12 +115,17 @@ export function useMessengerPoll({
 				result.updates?.messages.filter((message) => !known.has(message.id)) ??
 				[];
 			const mode = result.updates?.mode ?? latest.conversation.mode;
+			// When the refresh after a send failed, the local copy is still here and
+			// goes as soon as polling brings the saved message.
+			const kept = added.some((message) => message.role === "user")
+				? latest.messages.filter(isSaved)
+				: latest.messages;
 			const changed = added.length > 0 || mode !== latest.conversation.mode;
 			idlePolls = changed ? 0 : idlePolls + 1;
 			if (changed) {
 				const snapshot = {
 					conversation: { ...latest.conversation, mode },
-					messages: [...latest.messages, ...added],
+					messages: [...kept, ...added],
 				};
 				latestRef.current = snapshot;
 				onSnapshotRef.current(snapshot);

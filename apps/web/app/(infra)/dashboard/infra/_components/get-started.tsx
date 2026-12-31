@@ -20,29 +20,59 @@ export function FirstCredit({
 	balanceMicroCredits,
 	proCredit,
 	refresh = true,
+	showTestKey = true,
 }: {
 	appId: string;
 	balanceMicroCredits: number;
 	proCredit: InfraProCredit;
 	refresh?: boolean;
+	showTestKey?: boolean;
 }) {
 	if (balanceMicroCredits > 0) return null;
-	if (proCredit.status === "available") {
-		return <ProCredit appId={appId} credit={proCredit} refresh={refresh} />;
-	}
+	const testKey = showTestKey && (
+		<ButtonLink href={infraAppPath(appId, "keys")} variant="ghost">
+			Use a test key
+		</ButtonLink>
+	);
 	return (
-		<div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-			<ButtonLink href={infraAppPath(appId, "billing")}>Add credits</ButtonLink>
-			<StepNote>
-				{proCredit.status === "claimed"
-					? "Uploading needs a balance. This month's Cap Pro credit is already claimed, and it is one per account, not one per app."
-					: proCredit.status === "trial"
-						? `Uploading needs a balance. ${PRO_CREDIT_TRIAL_MESSAGE}`
-						: "Uploading needs a balance. Credits start at $5, and Cap Pro includes $5 every month."}
-			</StepNote>
+		<div className="flex flex-col gap-4">
+			{proCredit.status === "available" ? (
+				<>
+					<ProCredit appId={appId} credit={proCredit} refresh={refresh} />
+					<div className="flex flex-wrap items-center gap-3">
+						<ButtonLink href={infraAppPath(appId, "billing")} variant="ghost">
+							Add credit
+						</ButtonLink>
+						{testKey}
+					</div>
+				</>
+			) : (
+				<div className="flex flex-wrap items-center gap-3">
+					<ButtonLink href={infraAppPath(appId, "billing")}>
+						Add credit
+					</ButtonLink>
+					{proCredit.status === "not_pro" && (
+						<ButtonLink href="/pricing">Get Cap Pro</ButtonLink>
+					)}
+					{testKey}
+				</div>
+			)}
+			{proCredit.status !== "available" && (
+				<StepNote>
+					{proCredit.status === "claimed"
+						? "Live uploads need a balance. This month's Cap Pro credit is already claimed, and it is one per account, not one per app."
+						: proCredit.status === "trial"
+							? `Live uploads need a balance. ${PRO_CREDIT_TRIAL_MESSAGE}`
+							: "Live uploads need a balance. Credits start at $5, and Cap Pro includes $5 of Infra every month."}
+					{showTestKey && ` ${TEST_KEY_NOTE}`}
+				</StepNote>
+			)}
 		</div>
 	);
 }
+
+export const TEST_KEY_NOTE =
+	"A test key works with no credit: test videos are free, up to two minutes and 720p, and are deleted after 24 hours.";
 
 export function ApiGuide() {
 	return (

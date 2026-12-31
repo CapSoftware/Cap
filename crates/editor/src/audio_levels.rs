@@ -1,16 +1,16 @@
 use std::{
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use cap_audio::{AudioData, waveform_peaks};
+use cap_audio::{AudioData, AudioStream, ChunkRead, waveform_peaks};
 use cap_project::{RecordingMeta, StudioRecordingMeta};
 use cap_rendering::AudioLevels;
 
-/// A minute at a time: a multiple of the tenth-of-a-second waveform block, so
-/// the chunks join into the same peaks one full decode would give, while a
-/// long recording never sits in memory whole.
-const CHUNK_FRAMES: usize = AudioData::SAMPLE_RATE as usize * 60;
+const STREAM_CHUNK_FRAMES: usize = AudioData::SAMPLE_RATE as usize;
 
 pub fn compute_audio_levels(
     recording: &RecordingMeta,
@@ -37,20 +37,101 @@ pub fn compute_audio_levels(
 }
 
 fn track_peaks(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let mut stream = AudioStream::open(path, Arc::new(AtomicBool::new(false)))
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    let channels = stream.channels();
+    let block_samples = AudioData::SAMPLE_RATE as usize / 10 * usize::from(channels.max(1));
     let mut peaks = Vec::new();
-    let mut start = 0usize;
+    let mut carry = Vec::new();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled".into());
         }
-        let chunk = AudioData::from_file_range(path, start, start + CHUNK_FRAMES)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-        let frames = chunk.sample_count();
-        if frames == 0 {
-            break;
+        match stream
+            .read_chunk(STREAM_CHUNK_FRAMES)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))?
+        {
+            ChunkRead::Chunk(chunk) => {
+                if carry.is_empty() && chunk.samples.len().is_multiple_of(block_samples) {
+                    peaks.extend(waveform_peaks([chunk.samples.as_slice()], chunk.channels));
+                } else {
+                    carry.extend_from_slice(&chunk.samples);
+                    let complete = carry.len() / block_samples * block_samples;
+                    if complete > 0 {
+                        peaks.extend(waveform_peaks([&carry[..complete]], channels));
+                        carry.copy_within(complete.., 0);
+                        carry.truncate(carry.len() - complete);
+                    }
+                }
+            }
+            ChunkRead::Eof { .. } => {
+                if !carry.is_empty() {
+                    peaks.extend(waveform_peaks([carry.as_slice()], channels));
+                }
+                break;
+            }
         }
-        peaks.extend(waveform_peaks([chunk.samples()], chunk.channels()));
-        start += CHUNK_FRAMES;
     }
     Ok(peaks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_test_wav(path: &Path, samples: &[i16], channels: u16, sample_rate: u32) {
+        let data_bytes = (samples.len() * 2) as u32;
+        let byte_rate = sample_rate * u32::from(channels) * 2;
+        let block_align = channels * 2;
+        let mut file = std::fs::File::create(path).unwrap();
+        file.write_all(b"RIFF").unwrap();
+        file.write_all(&(36 + data_bytes).to_le_bytes()).unwrap();
+        file.write_all(b"WAVEfmt ").unwrap();
+        file.write_all(&16u32.to_le_bytes()).unwrap();
+        file.write_all(&1u16.to_le_bytes()).unwrap();
+        file.write_all(&channels.to_le_bytes()).unwrap();
+        file.write_all(&sample_rate.to_le_bytes()).unwrap();
+        file.write_all(&byte_rate.to_le_bytes()).unwrap();
+        file.write_all(&block_align.to_le_bytes()).unwrap();
+        file.write_all(&16u16.to_le_bytes()).unwrap();
+        file.write_all(b"data").unwrap();
+        file.write_all(&data_bytes.to_le_bytes()).unwrap();
+        for &sample in samples {
+            file.write_all(&sample.to_le_bytes()).unwrap();
+        }
+    }
+
+    #[test]
+    fn track_peaks_matches_full_decode_across_stream_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        let frames = AudioData::SAMPLE_RATE as usize * 3 + 1_234;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let t = frame as f32 / AudioData::SAMPLE_RATE as f32;
+            let left = ((t * 440.0 * std::f32::consts::TAU).sin() * 16_000.0) as i16;
+            let right = ((t * 880.0 * std::f32::consts::TAU).sin() * 12_000.0) as i16;
+            pcm.push(left);
+            pcm.push(right);
+        }
+        write_test_wav(&path, &pcm, 2, AudioData::SAMPLE_RATE);
+
+        let full = AudioData::from_file(&path).unwrap();
+        let expected = waveform_peaks([full.samples()], full.channels());
+        let actual = track_peaks(&path, &AtomicBool::new(false)).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn track_peaks_respects_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.wav");
+        let cancel = AtomicBool::new(true);
+        let err = track_peaks(&path, &cancel).unwrap_err();
+        assert_eq!(err, "Cancelled");
+    }
 }

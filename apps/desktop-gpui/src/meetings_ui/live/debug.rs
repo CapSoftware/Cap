@@ -155,6 +155,7 @@ fn active_meeting(title: &str, you: f32, others: f32) -> ActiveMeeting {
         not_hearing: false,
         audio_failed: false,
         low_disk: false,
+        lid_closed: false,
     }
 }
 

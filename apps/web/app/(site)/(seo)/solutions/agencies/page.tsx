@@ -3,6 +3,7 @@ import Script from "next/script";
 import { AgenciesPage } from "@/components/pages/seo/AgenciesPage";
 import { PRICING } from "@/data/pricing";
 import { ogImageUrl } from "@/lib/og/url";
+import { createBreadcrumbSchema } from "@/utils/web-schema";
 
 // Create FAQ structured data for SEO
 const createFaqStructuredData = () => {
@@ -24,7 +25,7 @@ const createFaqStructuredData = () => {
 		},
 		{
 			question: "How long can we record on the free version?",
-			answer: `The free version supports recordings up to 5 minutes. For longer client presentations and unlimited recording time, upgrade to Cap Pro at $${PRICING.pro.annualPerMonth}/month (billed annually).`,
+			answer: `The free version supports recordings up to 5 minutes. For longer client presentations and unlimited recording time, upgrade to Cap Pro at $${PRICING.pro.annualPerMonth}/month per user ($${PRICING.pro.yearlyTotal}/year, billed annually).`,
 		},
 		{
 			question: "Is Cap secure enough for confidential client work?",
@@ -38,7 +39,7 @@ const createFaqStructuredData = () => {
 		},
 		{
 			question: "How does Cap pricing work for agency teams?",
-			answer: `Cap Pro is $${PRICING.pro.annualPerMonth}/month per user (billed annually) and includes unlimited cloud storage, custom domains, team workspaces, and all collaboration features. Volume discounts are available for teams over 10 users.`,
+			answer: `Cap Pro is $${PRICING.pro.annualPerMonth}/month per user ($${PRICING.pro.yearlyTotal}/year, billed annually) and includes unlimited cloud storage, custom domains, team workspaces, and all collaboration features. Volume discounts are available for teams over 10 users.`,
 		},
 	];
 
@@ -56,31 +57,6 @@ const createFaqStructuredData = () => {
 	};
 
 	return JSON.stringify(faqStructuredData);
-};
-
-// Create SoftwareApplication structured data
-const createSoftwareStructuredData = () => {
-	const softwareStructuredData = {
-		"@context": "https://schema.org",
-		"@type": "SoftwareApplication",
-		name: "Cap — Screen Recorder",
-		operatingSystem: ["macOS", "Windows"],
-		applicationCategory: "BusinessApplication",
-		description:
-			"Open-source, privacy-first screen recorder for agencies. Instant share links and studio-quality local recording with editing.",
-		publisher: {
-			"@type": "Organization",
-			name: "Cap",
-		},
-		offers: {
-			"@type": "Offer",
-			price: "0",
-			priceCurrency: "USD",
-			category: "FreeTrial",
-		},
-	};
-
-	return JSON.stringify(softwareStructuredData);
 };
 
 const ogImage = ogImageUrl({
@@ -121,18 +97,70 @@ export const metadata: Metadata = {
 	},
 };
 
+const pageUrl = "https://cap.so/solutions/agencies";
+
+const agenciesSchema = [
+	{
+		"@context": "https://schema.org",
+		"@type": "WebPage",
+		"@id": `${pageUrl}#webpage`,
+		url: pageUrl,
+		name: "Cap for agencies",
+		description:
+			"How agencies use Cap to send client updates with instant share links.",
+		isPartOf: { "@id": "https://cap.so/#website" },
+		about: { "@id": "https://cap.so/#software" },
+		inLanguage: "en",
+	},
+	createBreadcrumbSchema([
+		{ name: "Home", url: "https://cap.so" },
+		{ name: "Cap for agencies", url: pageUrl },
+	]),
+	{
+		"@context": "https://schema.org",
+		"@type": "SoftwareApplication",
+		"@id": "https://cap.so/#software",
+		name: "Cap",
+		url: "https://cap.so",
+		description:
+			"Cap is an open source screen recorder with instant share links.",
+		applicationCategory: "MultimediaApplication",
+		operatingSystem: ["macOS", "Windows", "Linux"],
+		downloadUrl: "https://cap.so/download",
+		offers: [
+			{
+				"@type": "Offer",
+				name: "Free",
+				price: "0",
+				priceCurrency: "USD",
+			},
+			{
+				"@type": "Offer",
+				name: "Cap Pro",
+				price: `${PRICING.pro.yearlyTotal}`,
+				priceCurrency: "USD",
+				priceSpecification: {
+					"@type": "UnitPriceSpecification",
+					price: `${PRICING.pro.yearlyTotal}`,
+					priceCurrency: "USD",
+					unitText: "per user per year",
+				},
+			},
+		],
+		publisher: { "@id": "https://cap.so/#organization" },
+	},
+];
+
 export default function Page() {
 	return (
 		<>
+			<script type="application/ld+json">
+				{JSON.stringify(agenciesSchema).replace(/</g, "\\u003c")}
+			</script>
 			<Script
 				id="faq-structured-data"
 				type="application/ld+json"
 				dangerouslySetInnerHTML={{ __html: createFaqStructuredData() }}
-			/>
-			<Script
-				id="software-structured-data"
-				type="application/ld+json"
-				dangerouslySetInnerHTML={{ __html: createSoftwareStructuredData() }}
 			/>
 			<AgenciesPage />
 		</>

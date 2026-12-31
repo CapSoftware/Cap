@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useTransition } from "react";
 import { toast } from "sonner";
 import { disconnectOrganizationSlack } from "@/actions/organization/slack";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 
 type SlackInstallation = {
 	id: string;
@@ -87,9 +88,7 @@ export function SlackIntegration({
 				toast.success(`${installation.teamName} disconnected`);
 				router.refresh();
 			} catch (error) {
-				toast.error(
-					error instanceof Error ? error.message : "Failed to disconnect Slack",
-				);
+				toast.error(getClientErrorMessage(error, "Failed to disconnect Slack"));
 			}
 		});
 	};
