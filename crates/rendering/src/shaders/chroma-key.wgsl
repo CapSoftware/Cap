@@ -46,23 +46,22 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let key_direction = key / key_length;
     let pixel = chroma(color.rgb);
 
-    // A neutral key has no reliable hue. Bound the response to chroma noise
-    // without letting a close brightness match cancel a different tint.
-    let muted_threshold = 0.04;
-    let chromatic = smoothstep(0.01, muted_threshold, key_strength);
+    // Normalizing by a nearly grey key's weak tint amplifies camera noise.
+    let chromatic = smoothstep(0.002, 0.025, key_strength);
     let saturated = smoothstep(0.05, 0.1, key_strength);
-    let chroma_distance = length(pixel - key) / max(key_strength, muted_threshold);
+    let chroma_distance = length(pixel - key) / key_length;
     let rgb_distance = length(color.rgb - uniforms.key_color.rgb);
     let relative_distance = rgb_distance / max(length(uniforms.key_color.rgb), 0.25);
-    let brightness_distance = mix(rgb_distance / 0.25, relative_distance, chromatic);
-    let distance = max(chroma_distance, brightness_distance * (1.0 - saturated));
+    let tinted_distance = max(chroma_distance, relative_distance * (1.0 - saturated));
+    let distance = mix(rgb_distance / 0.25, tinted_distance, chromatic);
     let ramp = clamp((distance - tolerance) / softness, 0.0, 1.0);
     let alpha = ramp * ramp * (3.0 - 2.0 * ramp);
 
     // Spill removal takes the key's hue out of the pixel and keeps its luma.
     // Keyed texels lose all of it, so the edge bilinear filtering blends into
     // is neutral instead of screen-coloured.
-    let removal = mix(1.0, spill * chromatic, alpha);
+    let spill_strength = smoothstep(0.01, 0.04, key_strength);
+    let removal = mix(1.0, spill * spill_strength, alpha);
     let toward_key = max(dot(pixel, key_direction), 0.0);
     let cleaned = pixel - key_direction * toward_key * removal;
     let rgb = clamp(rgb_from(dot(color.rgb, LUMA), cleaned), vec3<f32>(0.0), vec3<f32>(1.0));
