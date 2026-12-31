@@ -51,27 +51,30 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     // saturation noise does not also remove nearby foreground colours.
     let delta = key - pixel;
     let across = vec2<f32>(-key_direction.y, key_direction.x);
-    let hue_change = abs(dot(delta, across)) / max(key_strength, 0.027);
-    let tint_loss = dot(delta, key_direction) / max(key_strength, 0.03);
-    // Even a neutral key must reject coloured foregrounds when tolerance
-    // is high enough to remove a grey shadow.
+    // Near grey, a few levels of sensor noise can rotate the sampled hue.
+    // As the tint becomes reliable, narrow the allowance across that hue.
+    let confidence = smoothstep(0.01, 0.018, key_strength);
+    let hue_change = abs(dot(delta, across)) / max(key_strength, mix(0.027, 0.02, confidence));
+    let along = dot(delta, key_direction);
+    let tint_loss = along / max(key_strength, 0.03);
+    let tint_gain = clamp(-along, 0.0, 0.025) * (1.0 - confidence);
     let hue_weight = clamp(key_strength / 0.006, 1.0 / 3.0, 1.0);
-    let chroma_distance = length(delta) * hue_weight / max(key_strength, 0.04);
-    let tint_distance = max(max(tint_loss, hue_change), chroma_distance);
+    let chroma_distance = length(delta) * hue_weight / max(key_strength, 0.04 + tint_gain);
+    // Keep outliers reachable at high tolerance without widening the default matte.
+    let hue_distance = min(hue_change, 0.6 + hue_change / 3.0);
+    let tint_distance = max(max(tint_loss, hue_distance), chroma_distance);
 
-    // Above the default opaque threshold, limit the brightness penalty
-    // to relative contrast. A 40% shadow then remains within tolerance
-    // at the top of the slider, without keying black against white.
+    // Weak tints need a contrast limit even on the dark side of the key:
+    // a darker shirt can have the same hue as a lightly shadowed screen.
     let rgb_delta = uniforms.key_color.rgb - color.rgb;
     let rgb_distance = length(rgb_delta);
     let relative_distance = rgb_distance / max(length(uniforms.key_color.rgb), 0.25);
     let neutral_distance = min(rgb_distance / 0.25, 0.6 + relative_distance);
-    // A darker patch can be a shadow even on a weakly tinted screen.
-    // Preserve the brightness penalty for lighter clothing of a similar hue.
-    let shadow = smoothstep(0.0, 0.02, dot(rgb_delta, LUMA));
-    let chromatic = smoothstep(0.015, 0.03, key_strength * (1.0 + 0.5 * shadow));
+    let shadow = smoothstep(0.0, 0.02, dot(rgb_delta, LUMA)) * confidence;
+    let shadow_distance = min(neutral_distance, 3.25 * relative_distance);
+    let chromatic = smoothstep(0.015, 0.035, key_strength);
     let saturated = smoothstep(0.05, 0.1, key_strength);
-    let brightness_distance = mix(neutral_distance, relative_distance, chromatic);
+    let brightness_distance = mix(mix(neutral_distance, shadow_distance, shadow), relative_distance, chromatic);
     let distance = max(tint_distance, brightness_distance * (1.0 - saturated));
     let ramp = clamp((distance - tolerance) / softness, 0.0, 1.0);
     let alpha = ramp * ramp * (3.0 - 2.0 * ramp);
