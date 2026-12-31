@@ -380,7 +380,7 @@ export const Caps = ({
 					</Link>
 				</div>
 			)}
-			{!showGrid && archivedLink && (
+			{archivedLink && (
 				<div className="flex justify-end mb-5">{archivedLink}</div>
 			)}
 			{showGrid && (
@@ -390,12 +390,7 @@ export const Caps = ({
 						count={shownCount}
 						selectionState={selection.pageState}
 						onToggleSelectAll={selection.togglePage}
-						actions={
-							<>
-								{archivedLink}
-								<PageSizeSelect pageSize={pageSize} />
-							</>
-						}
+						actions={<PageSizeSelect pageSize={pageSize} />}
 					/>
 
 					<SeededThumbnailsProvider value={thumbnails}>

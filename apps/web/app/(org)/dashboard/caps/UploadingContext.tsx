@@ -11,7 +11,11 @@ import { createContext, useContext, useEffect, useState } from "react";
 export type { UploadStatus } from "@cap/recorder-core";
 
 interface UploadingContextType {
-	uploadingStore: Store<{ uploadStatus?: UploadStatus }>;
+	organizationId?: string;
+	uploadingStore: Store<{
+		uploadStatus?: UploadStatus;
+		organizationId?: string;
+	}>;
 	setUploadStatus: (state: UploadStatus | undefined) => void;
 }
 
@@ -29,31 +33,41 @@ export function useUploadingContext() {
 }
 
 export function useUploadingStatus() {
-	const { uploadingStore } = useUploadingContext();
+	const { uploadingStore, organizationId } = useUploadingContext();
 	return useStore(
 		uploadingStore,
 		(s) =>
 			[
-				s.uploadStatus !== undefined,
-				s.uploadStatus && "capId" in s.uploadStatus
+				s.organizationId === organizationId && s.uploadStatus !== undefined,
+				s.organizationId === organizationId &&
+				s.uploadStatus &&
+				"capId" in s.uploadStatus
 					? s.uploadStatus.capId
 					: null,
 			] as const,
 	);
 }
 
-export function UploadingProvider({ children }: { children: React.ReactNode }) {
-	const [uploadingStore] = useState<Store<{ uploadStatus?: UploadStatus }>>(
-		() => new Store({}),
-	);
+export function UploadingProvider({
+	children,
+	organizationId,
+}: {
+	children: React.ReactNode;
+	organizationId?: string;
+}) {
+	const [uploadingStore] = useState<
+		Store<{ uploadStatus?: UploadStatus; organizationId?: string }>
+	>(() => new Store({}));
 
 	return (
 		<UploadingContext.Provider
 			value={{
+				organizationId,
 				uploadingStore,
 				setUploadStatus: (status: UploadStatus | undefined) => {
 					uploadingStore.setState((state) => ({
 						...state,
+						organizationId,
 						uploadStatus: status,
 					}));
 				},

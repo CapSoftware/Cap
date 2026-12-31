@@ -128,12 +128,16 @@ function UploadControls() {
 	return null;
 }
 
-async function renderCaps(data: VideoData = [], archivedCount = 0) {
+async function renderCaps(
+	data: VideoData = [],
+	archivedCount = 0,
+	organizationId = "first",
+) {
 	await act(async () => {
 		root.render(
 			createElement(
 				UploadingProvider,
-				null,
+				{ organizationId },
 				createElement(UploadControls),
 				createElement(Caps, {
 					data,
@@ -161,15 +165,27 @@ afterEach(async () => {
 });
 
 describe("Caps upload placeholder", () => {
+	it("hides an in-flight upload in another organization", async () => {
+		await renderCaps();
+		await act(async () => setUploadStatus({ status: "creating" }));
+		await renderCaps([], 0, "second");
+		expect(container.textContent).not.toContain("Creating");
+		await renderCaps();
+		expect(container.textContent).toContain("Creating");
+	});
 	it("shows a single archive link before, during and after an upload", async () => {
 		await renderCaps([], 2);
 		const links = () =>
 			container.querySelectorAll('a[href="/dashboard/caps/archived"]');
 		expect(links()).toHaveLength(1);
+		const link = links()[0] as HTMLAnchorElement;
+		link.focus();
 		await act(async () => setUploadStatus({ status: "creating" }));
+		expect(document.activeElement).toBe(link);
 		expect(container.textContent).toContain("Creating");
 		expect(links()).toHaveLength(1);
 		await act(async () => setUploadStatus(undefined));
+		expect(document.activeElement).toBe(link);
 		expect(links()).toHaveLength(1);
 	});
 
