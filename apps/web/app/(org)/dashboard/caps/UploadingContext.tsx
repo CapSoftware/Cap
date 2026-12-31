@@ -52,7 +52,7 @@ export function UploadingProvider({
 	children,
 	organizationId,
 }: {
-	children: React.ReactNode;
+	children?: React.ReactNode;
 	organizationId?: string;
 }) {
 	const [uploadingStore] = useState<

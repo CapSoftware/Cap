@@ -138,7 +138,14 @@ export default async function DashboardLayout({
 
 	return (
 		<AuthContextProvider user={runPromise(resolveCurrentUser)}>
-			<UploadingProvider organizationId={activeOrganization?.organization.id}>
+			<UploadingProvider
+				organizationId={
+					activeOrganization?.organization.id ??
+					activeOrganizationId ??
+					user.activeOrganizationId ??
+					undefined
+				}
+			>
 				<DashboardContexts
 					organizationSettings={organizationSettings}
 					userCapsCount={userCapsCount}

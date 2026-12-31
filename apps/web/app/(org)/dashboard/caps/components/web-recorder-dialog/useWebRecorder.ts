@@ -331,6 +331,7 @@ export const useWebRecorder = ({
 	>[0];
 	const router = useRouter();
 	const { setUploadStatus } = useUploadingContext();
+	const recordingUploadStatus = useRef(setUploadStatus);
 
 	const replaceErrorDownload = useCallback((blob: Blob | null) => {
 		if (errorDownloadUrlRef.current) {
@@ -1257,6 +1258,7 @@ export const useWebRecorder = ({
 					upload: creation.upload,
 				};
 				videoCreationRef.current = creationResult;
+				recordingUploadStatus.current = setUploadStatus;
 				setVideoId(creation.id);
 				pendingInstantVideoIdRef.current = creation.id;
 				assertSetupActive();
@@ -1455,7 +1457,7 @@ export const useWebRecorder = ({
 					provider: session.provider,
 					mimeType: pipeline.mimeType,
 					subpath: `raw-upload.${pipeline.fileExtension}`,
-					setUploadStatus,
+					setUploadStatus: recordingUploadStatus.current,
 					sendProgressUpdate: (uploaded, total) =>
 						sendProgressUpdate(creation.id, uploaded, total),
 					onChunkStateChange: setChunkUploads,
