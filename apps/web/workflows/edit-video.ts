@@ -6,6 +6,7 @@ import {
 import { db } from "@cap/database";
 import {
 	comments,
+	organizations,
 	videoEdits,
 	videos,
 	videoUploads,
@@ -843,6 +844,8 @@ export async function saveEditResultAndComplete(
 				.update(videos)
 				.set({
 					source,
+					transcriptionStatus:
+						lockedVideo.transcriptionStatus === "SKIPPED" ? "SKIPPED" : null,
 					width: metadata.width,
 					height: metadata.height,
 					fps: metadata.fps,
@@ -907,17 +910,40 @@ export async function saveEditResultAndComplete(
 			if (!state.resultCommitted || upload.phase !== "complete")
 				throw new FatalError("Edit result has not been committed");
 			let transcriptRemapped = false;
-			const original = await loadOriginalEditTranscript(video, editSpec);
-			if (original) {
-				await rewriteTranscriptObjectsForEdit(video, original, editSpec);
-				transcriptRemapped = true;
-			} else {
-				await clearTranscriptObjects(video);
+			const [org] =
+				video.orgId && video.settings?.disableTranscript == null
+					? await tx
+							.select({ settings: organizations.settings })
+							.from(organizations)
+							.where(eq(organizations.id, video.orgId))
+					: [];
+			const disabled =
+				video.transcriptionStatus === "SKIPPED" ||
+				(video.settings?.disableTranscript ?? org?.settings?.disableTranscript);
+			try {
+				const original = disabled
+					? null
+					: await loadOriginalEditTranscript(video, editSpec);
+				if (original) {
+					await rewriteTranscriptObjectsForEdit(video, original, editSpec);
+					transcriptRemapped = true;
+				} else {
+					await clearTranscriptObjects(video);
+				}
+			} catch (error) {
+				console.warn(
+					"[editVideoWorkflow] Could not refresh captions after publishing",
+					error,
+				);
 			}
 			await tx
 				.update(videos)
 				.set({
-					transcriptionStatus: transcriptRemapped ? "COMPLETE" : null,
+					transcriptionStatus: disabled
+						? "SKIPPED"
+						: transcriptRemapped
+							? "COMPLETE"
+							: null,
 					metadata: {
 						...withoutEditProcessing(video.metadata),
 						completedVideoEdit: { ...operation, transcriptRemapped },

@@ -668,6 +668,7 @@ describe("edited recording publication", () => {
 
 	describe.each([
 		["COMPLETE", false, true],
+		["SKIPPED", false, false],
 		[null, true, false],
 		["PROCESSING", true, false],
 		["COMPLETE", true, false],
@@ -707,11 +708,52 @@ describe("edited recording publication", () => {
 						operation,
 					),
 				).resolves.toEqual({ transcriptRemapped: remapped });
-				expect(video.transcriptionStatus).toBe(remapped ? "COMPLETE" : null);
+				expect(video.transcriptionStatus).toBe(
+					transcriptionStatus === "SKIPPED"
+						? "SKIPPED"
+						: remapped
+							? "COMPLETE"
+							: null,
+				);
+				expect(
+					updates.find((update) => update.source)?.transcriptionStatus,
+				).toBe(transcriptionStatus === "SKIPPED" ? "SKIPPED" : null);
 				expect(mocks.deleteObjects).toHaveBeenCalledTimes(remapped ? 0 : 1);
 			});
 		},
 	);
+
+	it("finishes publication when the stored transcript cannot be read", async () => {
+		video.transcriptionStatus = "COMPLETE";
+		video.metadata.editProcessing = {
+			...operation,
+			ownerId: video.ownerId,
+			bucket: video.bucket,
+			storageIntegrationId: video.storageIntegrationId,
+			sourceKey,
+			source: JSON.stringify(video.source),
+			dispatch: "accepted",
+		};
+		mocks.storedTranscript.mockImplementationOnce(() => {
+			throw new Error("Storage unavailable");
+		});
+		await expect(
+			saveEditResultAndComplete(
+				"video",
+				sourceKey,
+				editSpec,
+				editSpec,
+				metadata,
+				operation,
+			),
+		).resolves.toEqual({ transcriptRemapped: false });
+		expect(mocks.storedTranscript).toHaveBeenCalled();
+		expect(video.transcriptionStatus).toBeNull();
+		expect(video.metadata.editProcessing).toBeUndefined();
+		expect(video.metadata.completedVideoEdit).toMatchObject({
+			transcriptRemapped: false,
+		});
+	});
 
 	it("checks a reprocessed canonical object before clearing its previous immutable publication", async () => {
 		await saveMetadataAndComplete("video", metadata);

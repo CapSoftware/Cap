@@ -42,12 +42,13 @@ const videoRow = vi.hoisted(() => ({
 	settings: null,
 	source: { type: "desktopSegments" },
 	isScreenshot: false,
-	transcriptionStatus: null,
+	transcriptionStatus: "PROCESSING",
 	updatedAt: new Date("2026-08-01T00:00:00.000Z"),
 	metadata: {},
 }));
 
 const state = vi.hoisted(() => ({
+	current: undefined as Record<string, unknown> | undefined,
 	editRows: [] as unknown[],
 	fakeAudioPath: "",
 }));
@@ -63,10 +64,15 @@ vi.mock("@cap/database/schema", () => schemaMocks);
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		transaction<T>(run: (tx: unknown) => Promise<T>) {
+			return run(this);
+		},
 		select: () => ({
 			from: (table: unknown) => {
 				if (table === schemaMocks.videoUploads) {
-					return { where: () => ({ limit: async () => [] }) };
+					return {
+						where: () => ({ limit: async () => [], for: async () => [] }),
+					};
 				}
 				if (table === schemaMocks.videoEdits) {
 					return { where: async () => state.editRows };
@@ -75,7 +81,10 @@ vi.mock("@cap/database", () => ({
 					leftJoin: () => ({
 						where: async () => [{ video: videoRow, orgSettings: null }],
 					}),
-					where: async () => [videoRow],
+					where: () =>
+						Object.assign(Promise.resolve([videoRow]), {
+							for: async () => [state.current ?? videoRow],
+						}),
 				};
 			},
 		}),
@@ -190,6 +199,7 @@ const manifest = {
 
 describe("transcribeVideoWorkflow earlyFromSegments", () => {
 	beforeEach(async () => {
+		state.current = undefined;
 		mocks.updates.length = 0;
 		state.editRows = [];
 		videoRow.duration = null;
@@ -231,6 +241,45 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		);
 	});
 
+	it("keeps the early transcript when the same segments finish publishing", async () => {
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		const outputKey = "user-456/video-123/.recording/outputs/upload/mux.mp4";
+		state.current = {
+			...videoRow,
+			source: { type: "desktopMP4", outputKey },
+			metadata: {
+				desktopRecordingUpload: { artifact: { kind: "segments" }, outputKey },
+			},
+		};
+		await transcribeVideoWorkflow({
+			videoId: videoRow.id,
+			userId: videoRow.ownerId,
+			aiGenerationEnabled: false,
+			earlyFromSegments: true,
+		});
+		expect(mocks.updates).toContainEqual({ transcriptionStatus: "COMPLETE" });
+	});
+
+	it("cleans up only its own temporary audio when a new upload wins", async () => {
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		state.current = {
+			...videoRow,
+			source: { type: "desktopMP4", outputKey: "replacement.mp4" },
+		};
+		const result = await transcribeVideoWorkflow({
+			videoId: videoRow.id,
+			userId: videoRow.ownerId,
+			aiGenerationEnabled: true,
+			earlyFromSegments: true,
+		});
+		expect(result.message).toBe("Transcription superseded");
+		expect(mocks.updates).toEqual([]);
+		const keys = mocks.putObject.mock.calls.map((call) => call[0]);
+		expect(keys).toEqual([expect.stringMatching(/audio-temp-.*[.]mp3$/)]);
+		expect(mocks.deleteObject.mock.calls.map((call) => call[0])).toEqual(keys);
+		expect(mocks.startAiGeneration).not.toHaveBeenCalled();
+	});
+
 	it("transcribes straight from segment audio before any mux exists", async () => {
 		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
 
@@ -258,7 +307,13 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		expect(signedKeys.join()).not.toContain("segments/video");
 
 		const writtenKeys = mocks.putObject.mock.calls.map((call) => call[0]);
-		expect(writtenKeys).toContain("user-456/video-123/audio-temp.mp3");
+		const tempKey = writtenKeys.find((key) => key.includes("/audio-temp-"));
+		expect(tempKey).toMatch(
+			/^user-456\/video-123\/audio-temp-[a-f0-9-]+\.mp3$/,
+		);
+		expect(mocks.deleteObject.mock.calls.map((call) => call[0])).toContain(
+			tempKey,
+		);
 		expect(writtenKeys).toContain("user-456/video-123/transcription.vtt");
 		expect(writtenKeys).toContain(
 			"user-456/video-123/transcription.edit.v3.json",

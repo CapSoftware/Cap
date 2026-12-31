@@ -81,6 +81,7 @@ interface TranscribeWorkflowPayload {
 }
 
 interface VideoData {
+	tempAudioFilename: string;
 	video: typeof videos.$inferSelect;
 	transcriptionDisabled: boolean;
 	aiGenerationLanguage: AiGenerationLanguage;
@@ -107,18 +108,23 @@ export async function transcribeVideoWorkflow(
 	const { videoId, queuedAt } = payload;
 	let { userId, aiGenerationEnabled } = payload;
 
-	let videoData: VideoData;
+	let videoData: VideoData | undefined;
 	try {
 		if (queuedAt && !(await waitForImportTurn(videoId, queuedAt))) {
 			return { success: true, message: "Transcription is no longer queued" };
 		}
 		videoData = await validateVideo(videoId);
+		if (
+			videoData.video.transcriptionStatus !== "PROCESSING" ||
+			(!queuedAt && videoData.video.ownerId !== userId)
+		)
+			return { success: true, message: "Transcription superseded" };
 		if (queuedAt) {
 			// The video can change hands, or its owner be suspended, during the wait.
 			userId = videoData.video.ownerId;
 			const owner = await readOwnerAccess(userId);
 			if (owner.suspended) {
-				await releaseTranscription(videoId);
+				await finishTranscription(videoData.video, null);
 				return {
 					success: false,
 					message: "Transcription is unavailable for this account",
@@ -127,12 +133,13 @@ export async function transcribeVideoWorkflow(
 			aiGenerationEnabled &&= owner.aiGenerationEnabled;
 		}
 	} catch (error) {
-		await markError(videoId);
+		if (videoData) await finishTranscription(videoData.video, "ERROR");
+		else await markError(videoId);
 		throw error;
 	}
 
 	if (videoData.transcriptionDisabled) {
-		await markSkipped(videoId);
+		await finishTranscription(videoData.video, "SKIPPED");
 		return { success: true, message: "Transcription disabled - skipped" };
 	}
 
@@ -145,10 +152,11 @@ export async function transcribeVideoWorkflow(
 				videoId,
 				userId,
 				videoData.video,
+				videoData.tempAudioFilename,
 			);
 
 			if (segments.status === "no-audio") {
-				await markNoAudio(videoId);
+				await finishTranscription(videoData.video, "NO_AUDIO");
 				return {
 					success: true,
 					message: "Video has no audio track - skipped transcription",
@@ -161,9 +169,15 @@ export async function transcribeVideoWorkflow(
 				// the video to the normal path — the post-mux queue may have already
 				// run and been rejected by our claim, so we cannot rely on it firing
 				// again.
-				await cleanupTempAudio(videoId, userId, videoData.video);
-				await releaseTranscription(videoId);
-				await requeueAfterEarlyDefer(videoId, userId, aiGenerationEnabled);
+				await cleanupTempAudio(
+					videoId,
+					userId,
+					videoData.video,
+					videoData.tempAudioFilename,
+				);
+				if (await finishTranscription(videoData.video, null)) {
+					await requeueAfterEarlyDefer(videoId, userId, aiGenerationEnabled);
+				}
 				return {
 					success: true,
 					message: `Early transcription deferred: ${
@@ -177,11 +191,16 @@ export async function transcribeVideoWorkflow(
 				videoDurationMs = segments.durationMs ?? 0;
 			}
 		} else {
-			audioUrl = await extractAudio(videoId, userId, videoData.video);
+			audioUrl = await extractAudio(
+				videoId,
+				userId,
+				videoData.video,
+				videoData.tempAudioFilename,
+			);
 		}
 
 		if (!audioUrl) {
-			await markNoAudio(videoId);
+			await finishTranscription(videoData.video, "NO_AUDIO");
 			return {
 				success: true,
 				message: "Video has no audio track - skipped transcription",
@@ -200,8 +219,15 @@ export async function transcribeVideoWorkflow(
 			videoData.video,
 			transcription,
 		);
-		if (saved === false)
+		if (saved === false) {
+			await cleanupTempAudio(
+				videoId,
+				userId,
+				videoData.video,
+				videoData.tempAudioFilename,
+			);
 			return { success: true, message: "Transcription superseded" };
+		}
 	} catch (error) {
 		if (
 			typeof error === "object" &&
@@ -210,20 +236,35 @@ export async function transcribeVideoWorkflow(
 			typeof error.message === "string" &&
 			error.message.toLowerCase().includes("no spoken audio")
 		) {
-			await markNoAudio(videoId);
-			await cleanupTempAudio(videoId, userId, videoData.video);
+			await finishTranscription(videoData.video, "NO_AUDIO");
+			await cleanupTempAudio(
+				videoId,
+				userId,
+				videoData.video,
+				videoData.tempAudioFilename,
+			);
 			return {
 				success: true,
 				message: "Video has no spoken audio - skipped transcription",
 			};
 		}
 
-		await markError(videoId);
-		await cleanupTempAudio(videoId, userId, videoData.video);
+		await finishTranscription(videoData.video, "ERROR");
+		await cleanupTempAudio(
+			videoId,
+			userId,
+			videoData.video,
+			videoData.tempAudioFilename,
+		);
 		throw error;
 	}
 
-	await cleanupTempAudio(videoId, userId, videoData.video);
+	await cleanupTempAudio(
+		videoId,
+		userId,
+		videoData.video,
+		videoData.tempAudioFilename,
+	);
 
 	if (aiGenerationEnabled) {
 		await queueAiGeneration(videoId, userId);
@@ -415,13 +456,9 @@ async function validateVideo(videoId: string): Promise<VideoData> {
 		result.orgSettings?.disableTranscript ??
 		false;
 
-	await db()
-		.update(videos)
-		.set({ transcriptionStatus: "PROCESSING" })
-		.where(eq(videos.id, videoId as Video.VideoId));
-
 	return {
 		video: result.video,
+		tempAudioFilename: `audio-temp-${randomUUID()}.mp3`,
 		transcriptionDisabled,
 		aiGenerationLanguage: parseAiGenerationLanguage(
 			result.orgSettings?.aiGenerationLanguage,
@@ -517,24 +554,62 @@ async function clearLiveTranscriptFlag(videoId: string): Promise<void> {
 	}
 }
 
-async function markSkipped(videoId: string): Promise<void> {
-	"use step";
-
-	await db()
-		.update(videos)
-		.set({ transcriptionStatus: "SKIPPED" })
-		.where(eq(videos.id, videoId as Video.VideoId));
-	await clearLiveTranscriptFlag(videoId);
+function ownsTranscription(
+	current: typeof videos.$inferSelect,
+	video: typeof videos.$inferSelect,
+) {
+	if (
+		current.ownerId !== video.ownerId ||
+		current.bucket !== video.bucket ||
+		current.storageIntegrationId !== video.storageIntegrationId ||
+		current.transcriptionStatus !== "PROCESSING" ||
+		current.metadata?.editProcessing?.resultCommitted
+	)
+		return false;
+	const key =
+		"outputKey" in current.source ? current.source.outputKey : undefined;
+	if (
+		video.source.type === "desktopSegments" &&
+		current.source.type === "desktopMP4"
+	) {
+		const receipt = current.metadata?.desktopRecordingUpload;
+		return (
+			!key ||
+			key === `${video.ownerId}/${video.id}/result.mp4` ||
+			(receipt?.artifact.kind === "segments" && receipt.outputKey === key)
+		);
+	}
+	return (
+		current.source.type === video.source.type &&
+		key === ("outputKey" in video.source ? video.source.outputKey : undefined)
+	);
 }
 
-async function markNoAudio(videoId: string): Promise<void> {
+async function finishTranscription(
+	video: typeof videos.$inferSelect,
+	status: "NO_AUDIO" | "ERROR" | "SKIPPED" | null,
+) {
 	"use step";
-
-	await db()
-		.update(videos)
-		.set({ transcriptionStatus: "NO_AUDIO" })
-		.where(eq(videos.id, videoId as Video.VideoId));
-	await clearLiveTranscriptFlag(videoId);
+	return db().transaction(async (tx) => {
+		const [current] = await tx
+			.select()
+			.from(videos)
+			.where(eq(videos.id, video.id))
+			.for("update");
+		if (!current || !ownsTranscription(current, video)) return false;
+		await tx
+			.update(videos)
+			.set({
+				transcriptionStatus: status,
+				...(status && current.metadata?.liveTranscript
+					? {
+							metadata: sql`JSON_REMOVE(${videos.metadata}, '$.liveTranscript')`,
+						}
+					: {}),
+			})
+			.where(eq(videos.id, video.id));
+		return true;
+	});
 }
 
 async function markError(videoId: string): Promise<void> {
@@ -550,20 +625,6 @@ async function markError(videoId: string): Promise<void> {
 			),
 		);
 	await clearLiveTranscriptFlag(videoId);
-}
-
-async function releaseTranscription(videoId: string): Promise<void> {
-	"use step";
-
-	await db()
-		.update(videos)
-		.set({ transcriptionStatus: null })
-		.where(
-			and(
-				eq(videos.id, videoId as Video.VideoId),
-				eq(videos.transcriptionStatus, "PROCESSING"),
-			),
-		);
 }
 
 /**
@@ -789,10 +850,16 @@ async function extractAudioFromSegmentsStep(
 	videoId: string,
 	userId: string,
 	video: typeof videos.$inferSelect,
+	tempAudioFilename: string,
 ): Promise<SegmentsAudioExtraction> {
 	"use step";
 
-	return extractAudioFromSegmentsImpl(videoId, userId, video);
+	return extractAudioFromSegmentsImpl(
+		videoId,
+		userId,
+		video,
+		tempAudioFilename,
+	);
 }
 
 /**
@@ -1010,13 +1077,7 @@ async function saveTranscription(
 		if (
 			!current ||
 			current.ownerId !== userId ||
-			current.bucket !== video.bucket ||
-			current.storageIntegrationId !== video.storageIntegrationId ||
-			current.transcriptionStatus !== "PROCESSING" ||
-			current.metadata?.editProcessing?.resultCommitted ||
-			current.source.type !== video.source.type ||
-			("outputKey" in current.source ? current.source.outputKey : undefined) !==
-				("outputKey" in video.source ? video.source.outputKey : undefined)
+			!ownsTranscription(current, video)
 		)
 			return false;
 		await bucket
