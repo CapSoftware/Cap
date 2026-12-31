@@ -90,7 +90,7 @@ export const resolveShareWebUrl = async (
 	}
 };
 
-const findVerifiedDomainOrganization = cache(async (hostname: string) => {
+const lookupVerifiedDomain = async (hostname: string) => {
 	const [organization] = await db()
 		.select({
 			id: organizations.id,
@@ -101,7 +101,23 @@ const findVerifiedDomainOrganization = cache(async (hostname: string) => {
 		.limit(1);
 
 	return organization?.domainVerified ? organization : null;
-});
+};
+
+const domainLookups = cache(
+	() => new Map<string, ReturnType<typeof lookupVerifiedDomain>>(),
+);
+
+function findVerifiedDomainOrganization(hostname: string) {
+	const lookups = domainLookups();
+	const cached = lookups.get(hostname);
+	if (cached) return cached;
+	const pending = lookupVerifiedDomain(hostname).catch((error) => {
+		lookups.delete(hostname);
+		throw error;
+	});
+	lookups.set(hostname, pending);
+	return pending;
+}
 
 const mainOriginUrl = (
 	path: string,

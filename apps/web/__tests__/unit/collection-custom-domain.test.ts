@@ -122,6 +122,19 @@ beforeEach(() => {
 });
 
 describe("collection domain lookup caching", () => {
+	it("does not cache a rejected lookup for the rest of the request", async () => {
+		const { resolveShareWebUrl } = await import("@/lib/share-web-url");
+		const headers = new Headers({ host: "videos.example.org" });
+		mocks.organizations = [{ id: "domain-org", domainVerified: new Date() }];
+		mocks.lookup.mockImplementationOnce(() => {
+			throw new Error("temporary outage");
+		});
+		expect(await resolveShareWebUrl(headers)).toBe("https://cap.so");
+		expect(await resolveShareWebUrl(headers)).toBe(
+			"https://videos.example.org",
+		);
+		expect(mocks.lookup).toHaveBeenCalledTimes(2);
+	});
 	it.each([
 		["a verified host", [{ id: "domain-org", domainVerified: new Date() }]],
 		["an unknown host", []],
