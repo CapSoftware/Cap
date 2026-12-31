@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { videos } from "@cap/database/schema";
 import type { Database, Storage } from "@cap/web-backend";
+import { isUnsupportedIfNoneMatch } from "@cap/web-backend/src/S3Buckets/S3BucketAccess";
 import type { User, Video } from "@cap/web-domain";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect, Either, Option } from "effect";
 import { isStorageObjectNotFound } from "@/lib/storage-not-found";
 
@@ -45,7 +46,10 @@ export const saveMobileManifest = Effect.fn("Mobile.saveManifest")(function* (
 				if (row?.source.type !== "desktopSegments") return "conflict" as const;
 				const next = change(row.source);
 				if (typeof next === "string") return next;
-				await tx.update(videos).set({ source: next }).where(owned);
+				await tx
+					.update(videos)
+					.set({ source: next, updatedAt: sql`${videos.updatedAt}` })
+					.where(owned);
 				return "updated" as const;
 			}),
 		);
@@ -56,15 +60,21 @@ export const saveMobileManifest = Effect.fn("Mobile.saveManifest")(function* (
 	const claim = yield* withSource((source) => {
 		const { mobileManifestWrite: pending, mobileManifestSha256: saved } =
 			source;
-		if (saved && saved !== digest) return "conflict";
 		if (pending && pending.expiresAt > Date.now()) return "busy";
+		if (saved && saved !== digest) return "conflict";
 		return reserve(source);
 	});
 	if (claim !== "updated") return claim;
 
-	const renew = withSource((source) =>
-		source.mobileManifestWrite?.id === id ? reserve(source) : "busy",
-	);
+	const beginWrite = (conditional: boolean) =>
+		withSource((source) => {
+			if (source.mobileManifestWrite?.id !== id) return "busy";
+			// An unconditional PUT can still land after a timeout or lease expiry.
+			// Only retries with identical bytes may follow it.
+			return reserve(
+				conditional ? source : { ...source, mobileManifestSha256: digest },
+			);
+		});
 	const result = yield* Effect.gen(function* () {
 		const existing = yield* bucket
 			.getObject(key)
@@ -78,25 +88,26 @@ export const saveMobileManifest = Effect.fn("Mobile.saveManifest")(function* (
 				? ("saved" as const)
 				: ("conflict" as const);
 		}
-		const current = yield* renew;
-		if (current !== "updated") return current;
-		const conditional = managedBucket && bucket.provider === "s3";
-		if (!conditional) {
-			yield* Effect.forkScoped(
-				Effect.sleep("1 minute").pipe(
-					Effect.zipRight(renew),
-					Effect.catchAll(Effect.logWarning),
-					Effect.forever,
-				),
-			);
-		}
-		yield* bucket.putObject(key, manifest, {
+		const fields = {
 			contentType: "application/json",
 			contentLength: Buffer.byteLength(manifest),
-			...(conditional ? { ifNoneMatch: "*" } : {}),
-		});
+		};
+		if (managedBucket && bucket.provider === "s3") {
+			const current = yield* beginWrite(true);
+			if (current !== "updated") return current;
+			const conditionalFields = { ...fields, ifNoneMatch: "*" };
+			const write = yield* Effect.either(
+				bucket.putObject(key, manifest, conditionalFields),
+			);
+			if (Either.isRight(write)) return "saved" as const;
+			if (!isUnsupportedIfNoneMatch(write.left.cause))
+				return yield* Effect.fail(write.left);
+		}
+		const current = yield* beginWrite(false);
+		if (current !== "updated") return current;
+		yield* bucket.putObject(key, manifest, fields);
 		return "saved" as const;
-	}).pipe(Effect.scoped, Effect.either);
+	}).pipe(Effect.either);
 
 	const finished = yield* withSource(({ mobileManifestWrite, ...source }) => {
 		if (mobileManifestWrite?.id !== id) return "busy";

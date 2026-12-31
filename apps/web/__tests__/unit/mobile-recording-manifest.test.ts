@@ -1,6 +1,8 @@
-import type { videos } from "@cap/database/schema";
+import { videos } from "@cap/database/schema";
 import type { DbClient } from "@cap/web-backend";
-import { StorageError, User, Video } from "@cap/web-domain";
+import { S3Error, StorageError, User, Video } from "@cap/web-domain";
+import { type SQL, sql } from "drizzle-orm";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
 import { Effect, Option } from "effect";
 import { expect, it } from "vitest";
 import { saveMobileManifest } from "@/lib/mobile-recording-manifest";
@@ -24,6 +26,8 @@ function recording(
 		writeError: false,
 		loseResponse: false,
 		writes: 0,
+		conditionalError: undefined as unknown,
+		timestamps: [] as string[],
 		onRead: () => {},
 		beforeWrite: async () => {},
 	};
@@ -40,9 +44,14 @@ function recording(
 			}),
 		}),
 		update: () => ({
-			set: (values: { source: Source }) => ({
+			set: (values: { source: Source; updatedAt?: SQL }) => ({
 				where: () => {
 					state.source = values.source;
+					state.timestamps.push(
+						values.updatedAt
+							? new MySqlDialect().sqlToQuery(values.updatedAt).sql
+							: "automatic",
+					);
 				},
 			}),
 		}),
@@ -78,10 +87,16 @@ function recording(
 		) =>
 			Effect.gen(function* () {
 				expect(locked).toBe(false);
-				expect(fields?.ifNoneMatch).toBe(
-					provider === "s3" && managed ? "*" : undefined,
-				);
 				state.writes++;
+				if (state.conditionalError && fields?.ifNoneMatch === "*")
+					return yield* Effect.fail(
+						new StorageError({ cause: state.conditionalError }),
+					);
+				expect(fields?.ifNoneMatch).toBe(
+					provider === "s3" && managed && !state.conditionalError
+						? "*"
+						: undefined,
+				);
 				yield* Effect.promise(state.beforeWrite);
 				if (!state.writeError) state.stored = String(body);
 				if (state.writeError || state.loseResponse)
@@ -221,4 +236,92 @@ it("skips a missing manifest if publication completes during the read", async ()
 	};
 	expect(await save(original)).toBe("published");
 	expect(state.writes).toBe(0);
+});
+
+it("keeps lease activity out of incremental sync after a failed read", async () => {
+	const { state, save } = recording();
+	state.readError = { name: "SlowDown" };
+	await expect(save(original)).rejects.toThrow();
+	const column = new MySqlDialect().sqlToQuery(sql`${videos.updatedAt}`).sql;
+	expect(state.timestamps).toEqual([column, column]);
+});
+
+it.each(["s3", "googleDrive"] as const)(
+	"prevents late %s writes from replacing a different timeline after lease expiry",
+	async (provider) => {
+		const { state, save } = recording(undefined, provider, false);
+		const started = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		state.beforeWrite = () => {
+			started.resolve();
+			return resume.promise;
+		};
+		const first = save(original);
+		await Promise.race([started.promise, first]);
+		state.beforeWrite = async () => {};
+		if (
+			state.source.type !== "desktopSegments" ||
+			!state.source.mobileManifestWrite
+		)
+			throw new Error("expected a writer");
+		state.source.mobileManifestWrite.expiresAt = 0;
+		try {
+			expect(await save(changed)).toBe("conflict");
+			expect(await save(original)).toBe("saved");
+		} finally {
+			resume.resolve();
+			await first;
+		}
+		expect(state.stored).toBe(original);
+	},
+);
+
+it("only retries the same timeline after an ambiguous fallback failure", async () => {
+	const { state, save } = recording();
+	state.conditionalError = new S3Error({
+		cause: {
+			name: "NotImplemented",
+			Header: "If-None-Match",
+			$metadata: { httpStatusCode: 501 },
+		},
+	});
+	state.writeError = true;
+	await expect(save(original)).rejects.toThrow();
+	expect(state.writes).toBe(2);
+	state.writeError = false;
+	expect(await save(changed)).toBe("conflict");
+	expect(await save(original)).toBe("saved");
+	expect(state.stored).toBe(original);
+});
+
+it.each([
+	...[403, 409, 412, 503].map((httpStatusCode) => ({
+		$metadata: { httpStatusCode },
+	})),
+	{
+		name: "NotImplemented",
+		Header: "Content-MD5",
+		$metadata: { httpStatusCode: 501 },
+	},
+])(
+	"never downgrades conditional writes on other errors (%j)",
+	async (error) => {
+		const { state, save } = recording();
+		state.conditionalError = new S3Error({ cause: error });
+		await expect(save(original)).rejects.toThrow();
+		expect(state.writes).toBe(1);
+		expect(state.stored).toBeUndefined();
+	},
+);
+
+it("writes and reuses the first manifest on a default bucket without conditional PUT", async () => {
+	const { state, save } = recording();
+	state.conditionalError = new S3Error({
+		cause: { Code: "NotImplemented", $metadata: { httpStatusCode: 501 } },
+	});
+	expect(await save(original)).toBe("saved");
+	expect(state.stored).toBe(original);
+	expect(await save(original)).toBe("saved");
+	expect(await save(changed)).toBe("conflict");
+	expect(state.writes).toBe(2);
 });
