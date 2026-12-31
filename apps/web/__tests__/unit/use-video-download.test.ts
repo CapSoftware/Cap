@@ -13,7 +13,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/actions/videos/download", () => ({
 	getVideoDownloadInfo: mocks.getVideoDownloadInfo,
 }));
-vi.mock("sonner", () => ({ toast: { promise: mocks.toastPromise } }));
+vi.mock("@/components/lazy-toast", () => ({
+	toast: { promise: mocks.toastPromise },
+}));
 
 import { useVideoDownload } from "@/app/s/[videoId]/_components/use-video-download";
 

@@ -10,5 +10,5 @@ fi
 
 cargo build --release -p cap-recording --example x11-capture-benchmark
 
-exec xvfb-run -a -s "-screen 0 3840x2160x24" \
+exec xvfb-run -a -s "-screen 0 3840x2160x24 -noreset" \
 	cargo run --release -q -p cap-recording --example x11-capture-benchmark -- "$@"

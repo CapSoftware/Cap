@@ -200,7 +200,9 @@ describe("createAudioMixer", () => {
 		const { context, sources } = makeContext();
 		vi.stubGlobal(
 			"AudioContext",
-			vi.fn(() => context),
+			vi.fn(function (this: unknown) {
+				return context;
+			}),
 		);
 
 		const mixer = await createAudioMixer({ micStream: micStream("mic-a") });
@@ -225,11 +227,15 @@ describe("createAudioMixer", () => {
 		const { context } = makeContext();
 		vi.stubGlobal(
 			"AudioContext",
-			vi.fn(() => context),
+			vi.fn(function (this: unknown) {
+				return context;
+			}),
 		);
 		vi.stubGlobal(
 			"MediaStream",
-			vi.fn((tracks: unknown[]) => ({ tracks })),
+			vi.fn(function (this: unknown, tracks: unknown[]) {
+				return { tracks };
+			}),
 		);
 
 		await createAudioMixer({
@@ -247,7 +253,9 @@ describe("createAudioMixer", () => {
 		context.resume.mockImplementation(() => new Promise(() => {}));
 		vi.stubGlobal(
 			"AudioContext",
-			vi.fn(() => context),
+			vi.fn(function (this: unknown) {
+				return context;
+			}),
 		);
 		const result = createAudioMixer({ micStream: micStream("mic-a") }).catch(
 			(error: unknown) => error,
@@ -270,7 +278,9 @@ describe("createAudioMixer", () => {
 		});
 		vi.stubGlobal(
 			"AudioContext",
-			vi.fn(() => context),
+			vi.fn(function (this: unknown) {
+				return context;
+			}),
 		);
 		await expect(
 			createAudioMixer({ micStream: micStream("mic-a") }),
@@ -283,7 +293,9 @@ describe("createAudioMixer", () => {
 		context.state = "suspended";
 		vi.stubGlobal(
 			"AudioContext",
-			vi.fn(() => context),
+			vi.fn(function (this: unknown) {
+				return context;
+			}),
 		);
 
 		await createAudioMixer({ micStream: micStream("mic-a") });

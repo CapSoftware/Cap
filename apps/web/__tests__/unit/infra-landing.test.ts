@@ -82,6 +82,24 @@ describe("the Cap Infra landing page", () => {
 		env.NEXT_PUBLIC_IS_CAP = "true";
 	});
 
+	it("shares the Infra artwork on Open Graph and X", async () => {
+		const { metadata } = await import("@/app/(infra-site)/infra/page");
+		const url = "/infra/og.png";
+		const png = fs.readFileSync(path.join(process.cwd(), "public", url));
+		const image = {
+			url,
+			width: png.readUInt32BE(16),
+			height: png.readUInt32BE(20),
+			alt: metadata.title,
+		};
+
+		expect(metadata.openGraph).toMatchObject({ images: [image] });
+		expect(metadata.twitter).toMatchObject({
+			card: "summary_large_image",
+			images: [image],
+		});
+	});
+
 	it("shows only requests and responses that are in the REST API docs", async () => {
 		const content = await load("true");
 
@@ -224,6 +242,41 @@ describe("the Cap Infra landing page", () => {
 		const heading = content.LINKS.uploadDocs.split("#")[1];
 		expect(rest).toMatch(/^#+ Multipart Upload$/m);
 		expect(heading).toBe("multipart-upload");
+	});
+
+	it("links each shared part of Cap's pipeline to code that both sides use", async () => {
+		const content = await load("true");
+		const root = path.join(process.cwd(), "../..");
+		const read = (file: string) =>
+			fs.readFileSync(path.join(root, file), "utf8");
+
+		for (const part of content.CAP_PIPELINE) {
+			if (!part.path) continue;
+			expect(fs.existsSync(path.join(root, part.path)), part.path).toBe(true);
+			expect(content.sourceUrl(part.path)).toBe(
+				`https://github.com/CapSoftware/Cap/blob/main/${part.path}`,
+			);
+		}
+
+		for (const encoder of [
+			"apps/media-server/src/lib/media-video.ts",
+			"apps/media-server/src/lib/hls-ladder-encode.ts",
+		]) {
+			expect(read(encoder), encoder).toContain('from "./nvenc-encoder"');
+		}
+
+		for (const speech of [
+			"apps/web/lib/developer-transcript-speech.ts",
+			"apps/web/workflows/transcribe.ts",
+		]) {
+			expect(read(speech), speech).toMatch(
+				/createAssemblyAIClient[\s\S]*getAssemblyAITranscriptionOptions[\s\S]*from "@\/lib\/assemblyai"/,
+			);
+		}
+
+		expect(read("apps/web/lib/developer-video-storage.ts")).toContain(
+			"S3Buckets.getBucketAccess(Option.none())",
+		);
 	});
 });
 

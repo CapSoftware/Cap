@@ -6,7 +6,8 @@ FROM archlinux:latest
 RUN pacman -Syu --noconfirm --needed \
       systemd dbus kwin plasma-workspace plasma-desktop kglobalacceld xdg-desktop-portal xdg-desktop-portal-kde \
       breeze qt6-wayland pipewire wireplumber pipewire-pulse mesa vulkan-swrast vulkan-icd-loader \
-      at-spi2-core python python-gobject glib2 procps-ng psmisc fuse2 ttf-dejavu wl-clipboard \
+      at-spi2-core python python-gobject glib2 procps-ng psmisc fuse2 ttf-dejavu wl-clipboard gjs gtk4 \
+      tesseract tesseract-data-eng python-pillow python-qrcode libkscreen \
     && pacman -Scc --noconfirm
 RUN useradd -m -u 1001 tester \
     && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/tester \

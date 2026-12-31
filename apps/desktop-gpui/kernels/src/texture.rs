@@ -93,7 +93,10 @@ pub fn gradient_position(x: f32, y: f32, width: f32, height: f32, angle: f32) ->
 }
 
 pub fn gradient_color(position: f32, stops: &[(f32, [f32; 3])]) -> [f32; 3] {
-    let mut previous = stops[0];
+    let Some(&first) = stops.first() else {
+        return [0., 0., 0.];
+    };
+    let mut previous = first;
     for stop in stops {
         if position <= stop.0 {
             if stop.0 <= previous.0 {
@@ -268,5 +271,10 @@ mod tests {
         for pixel in preview.pixels() {
             assert_eq!(pixel.0[3], 255);
         }
+    }
+
+    #[test]
+    fn gradient_color_handles_empty_stops() {
+        assert_eq!(gradient_color(0.5, &[]), [0., 0., 0.]);
     }
 }

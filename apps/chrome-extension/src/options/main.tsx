@@ -1,24 +1,25 @@
 import {
-	deleteRecoveredRecordingSpool,
-	recoverOrphanedRecordingSpools,
+	listHeldRecordingSpoolLocks,
+	listRecordingSpoolSessions,
+	recoverRecordingSpoolSession,
 } from "@cap/recorder-core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CapBrand, DoodleBoilFilter } from "../shared/cap-brand";
 import { formatRecordedDuration } from "../shared/format-duration";
 import { mountPageNav } from "../shared/page-nav";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
-	clearAuth,
+	COMPLETED_SPOOLS_KEY,
 	defaultSettings,
 	FAILED_RECORDINGS_KEY,
 	type FailedRecording,
 	loadAuth,
+	loadCompletedSpoolIds,
 	loadFailedRecordings,
 	loadSettings,
 	loadSharedRecordingState,
-	removeFailedRecording,
-	saveSettings,
 } from "../shared/storage";
 import type { ExtensionAuth, ExtensionSettings } from "../shared/types";
 import "./styles.css";
@@ -51,22 +52,36 @@ const isActiveRecordingPhase = (phase: string | undefined) =>
 // hold bytes, and also surfaces spools stranded by a crash before the
 // offscreen sweep could record them (those have no metadata yet).
 const loadRecoveredRecordings = async (): Promise<FailedRecording[]> => {
-	const [failed, spools, recordingState] = await Promise.all([
+	const [failed, sessions, recordingState, completed] = await Promise.all([
 		loadFailedRecordings(),
-		recoverOrphanedRecordingSpools(),
-		loadSharedRecordingState().catch(() => null),
+		listRecordingSpoolSessions(),
+		loadSharedRecordingState().catch(() => undefined),
+		loadCompletedSpoolIds(),
 	]);
+	const held = await listHeldRecordingSpoolLocks();
+	const spools = sessions.filter(
+		(spool) =>
+			spool.chunkCount > 0 &&
+			spool.totalBytes > 0 &&
+			!completed.has(spool.sessionId),
+	);
 	const spoolSessions = new Set(spools.map((spool) => spool.sessionId));
 	const knownSessions = new Set(failed.map((entry) => entry.sessionId));
 	const entries = failed.filter((entry) => spoolSessions.has(entry.sessionId));
 
 	// Skip unknown spools while a recording is live anywhere: an in-flight
 	// recording's spool is indistinguishable from a stranded one from here.
-	if (!isActiveRecordingPhase(recordingState?.status.phase)) {
+	if (
+		recordingState !== undefined &&
+		!isActiveRecordingPhase(recordingState?.status.phase)
+	) {
 		const now = Date.now();
 		for (const spool of spools) {
-			if (knownSessions.has(spool.sessionId)) continue;
-			if (spool.totalBytes <= 0) continue;
+			if (
+				knownSessions.has(spool.sessionId) ||
+				(spool.lockGuarded && (!held || held.has(spool.sessionId)))
+			)
+				continue;
 			if (now - spool.updatedAt < SPOOL_MIN_IDLE_MS) continue;
 			entries.push({
 				sessionId: spool.sessionId,
@@ -100,19 +115,34 @@ function RecoveredRecordingsSection() {
 	const [retryingSession, setRetryingSession] = useState<string | null>(null);
 	const [notice, setNotice] = useState<RecoveryNotice | null>(null);
 
+	const latestRead = useRef(0);
+	const shownRead = useRef(0);
 	const refresh = useCallback(() => {
+		const read = ++latestRead.current;
 		loadRecoveredRecordings()
-			.then(setEntries)
-			.catch(() => setEntries([]));
+			.then((rows) => {
+				if (read < shownRead.current) return;
+				shownRead.current = read;
+				setEntries(rows);
+			})
+			.catch(() => undefined);
 	}, []);
 
 	useEffect(() => {
 		refresh();
+		void sendServiceWorkerMessage({
+			target: "service-worker",
+			type: "refresh-recovery",
+		}).catch(() => undefined);
 		const handleStorageChange = (
 			changes: Record<string, chrome.storage.StorageChange>,
 			areaName: string,
 		) => {
-			if (areaName !== "local" || !changes[FAILED_RECORDINGS_KEY]) return;
+			if (
+				areaName !== "local" ||
+				(!changes[FAILED_RECORDINGS_KEY] && !changes[COMPLETED_SPOOLS_KEY])
+			)
+				return;
 			refresh();
 		};
 		chrome.storage.onChanged.addListener(handleStorageChange);
@@ -141,10 +171,10 @@ function RecoveredRecordingsSection() {
 
 	const download = (entry: FailedRecording) =>
 		runAction(entry.sessionId, async () => {
-			const spools = await recoverOrphanedRecordingSpools();
-			const spool = spools.find(
-				(candidate) => candidate.sessionId === entry.sessionId,
-			);
+			const completed = await loadCompletedSpoolIds();
+			const spool = completed.has(entry.sessionId)
+				? null
+				: await recoverRecordingSpoolSession(entry.sessionId);
 			if (!spool || spool.blob.size === 0) {
 				refresh();
 				throw new Error("The recorded data is no longer available.");
@@ -161,13 +191,24 @@ function RecoveredRecordingsSection() {
 			return null;
 		});
 
-	const remove = (entry: FailedRecording) =>
-		runAction(entry.sessionId, async () => {
-			await deleteRecoveredRecordingSpool(entry.sessionId);
-			await removeFailedRecording(entry.sessionId).catch(() => undefined);
+	const remove = (entry: FailedRecording) => {
+		if (
+			!window.confirm(
+				"Delete this recording from this device? This cannot be undone.",
+			)
+		)
+			return;
+		return runAction(entry.sessionId, async () => {
+			const response = await sendServiceWorkerMessage({
+				target: "service-worker",
+				type: "remove-recovery",
+				sessionId: entry.sessionId,
+			});
+			if (!response.ok) throw new Error(response.error);
 			refresh();
 			return null;
 		});
+	};
 
 	const retry = (entry: FailedRecording) => {
 		const videoId = entry.videoId;
@@ -180,6 +221,7 @@ function RecoveredRecordingsSection() {
 				target: "service-worker",
 				type: "retry-upload",
 				videoId,
+				sessionId: entry.sessionId,
 			});
 			refresh();
 			if (!response.ok) throw new Error(response.error);
@@ -203,8 +245,8 @@ function RecoveredRecordingsSection() {
 		<section className="card card-3">
 			<h2>Recovered recordings</h2>
 			<p className="recovery-lede">
-				These recordings never finished uploading. Their captured data is still
-				on this device, so you can download it or retry the upload.
+				These recordings stay on this device for 14 days. Download a copy or
+				retry the upload.
 			</p>
 			<ul className="recovery-list">
 				{entries.map((entry) => (
@@ -218,22 +260,31 @@ function RecoveredRecordingsSection() {
 								{entry.durationMs > 0
 									? ` · ${formatRecordedDuration(entry.durationMs)}`
 									: ""}
-								{entry.videoId ? "" : " · interrupted before upload"}
+								{entry.partial
+									? " · only part of this recording was saved"
+									: !entry.userId || !entry.apiOrigin
+										? " · download only"
+										: entry.videoId
+											? ""
+											: " · interrupted before upload"}
 							</span>
 						</div>
 						<div className="recovery-actions">
-							{entry.videoId && (
-								<button
-									type="button"
-									className="cta small"
-									disabled={busySession !== null}
-									onClick={() => retry(entry)}
-								>
-									{retryingSession === entry.sessionId
-										? "Uploading…"
-										: "Retry upload"}
-								</button>
-							)}
+							{entry.videoId &&
+								entry.userId &&
+								entry.apiOrigin &&
+								!entry.partial && (
+									<button
+										type="button"
+										className="cta small"
+										disabled={busySession !== null}
+										onClick={() => retry(entry)}
+									>
+										{retryingSession === entry.sessionId
+											? "Uploading…"
+											: "Retry upload"}
+									</button>
+								)}
 							<button
 								type="button"
 								className="cta small ghost"
@@ -310,7 +361,9 @@ const DoodleCheckbox = ({
 function App() {
 	const [settings, setSettings] = useState<ExtensionSettings>(defaultSettings);
 	const [auth, setAuth] = useState<ExtensionAuth | null>(null);
-	const [saved, setSaved] = useState(false);
+	const [savedUrl, setSavedUrl] = useState(defaultSettings.apiBaseUrl);
+	const [saving, setSaving] = useState(false);
+	const [saved, setSaved] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -319,6 +372,7 @@ function App() {
 			.then(([nextSettings, nextAuth]) => {
 				if (disposed) return;
 				setSettings(nextSettings);
+				setSavedUrl(nextSettings.apiBaseUrl);
 				setAuth(nextAuth);
 			})
 			.catch((err: unknown) => {
@@ -332,19 +386,42 @@ function App() {
 	}, []);
 
 	const save = async () => {
+		if (saving) return;
+		setSaving(true);
 		setError(null);
-		setSaved(false);
+		setSaved(null);
 		try {
-			new URL(settings.apiBaseUrl);
-			await saveSettings(settings);
-			await sendServiceWorkerMessage({
+			const result = await sendServiceWorkerMessage({
 				target: "service-worker",
-				type: "settings-updated",
+				type:
+					settings.apiBaseUrl === savedUrl
+						? "settings-updated"
+						: "save-options",
 				settings,
-			}).catch(() => undefined);
-			setSaved(true);
+			});
+			if (!result.ok) throw new Error(result.error);
+			const current = await loadAuth();
+			setAuth(current);
+			if (result.settings) {
+				const { apiBaseUrl } = result.settings;
+				setSavedUrl(apiBaseUrl);
+				setSettings((current) =>
+					current.apiBaseUrl === settings.apiBaseUrl
+						? { ...current, apiBaseUrl }
+						: current,
+				);
+			}
+			if (result.signOutWarning) {
+				setError(result.signOutWarning);
+				return;
+			}
+			setSaved(
+				auth && !current ? "Saved. Sign in to the new Cap server." : "Saved",
+			);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setSaving(false);
 		}
 	};
 
@@ -361,7 +438,7 @@ function App() {
 			setError(response.error);
 			return;
 		}
-		await clearAuth();
+
 		setAuth(null);
 	};
 
@@ -412,7 +489,14 @@ function App() {
 					Tune where Cap uploads and how your camera shows up by default.
 				</p>
 
-				<div className="sheet">
+				<form
+					className="sheet"
+					noValidate
+					onSubmit={(event) => {
+						event.preventDefault();
+						void save();
+					}}
+				>
 					<section className="card card-1">
 						<h2>Connection</h2>
 						<label className="field">
@@ -611,13 +695,18 @@ function App() {
 					<RecoveredRecordingsSection />
 
 					<div className="actions">
-						<button type="button" className="cta" onClick={() => void save()}>
+						<button
+							type="submit"
+							disabled={saving}
+							className="cta"
+							aria-keyshortcuts="Enter"
+						>
 							Save changes
 						</button>
 						<button
 							type="button"
 							className="cta ghost"
-							disabled={!auth}
+							disabled={saving || !auth}
 							onClick={() => void signOut()}
 						>
 							Sign out
@@ -635,12 +724,12 @@ function App() {
 										d="M 4 13 L 9.5 18 L 20 6"
 									/>
 								</svg>
-								Saved
+								{saved}
 							</p>
 						)}
 					</div>
 					{error && <p className="paper-pill error">{error}</p>}
-				</div>
+				</form>
 			</main>
 			<p className="footnote">
 				Changes apply the next time you open the recorder.
@@ -649,4 +738,5 @@ function App() {
 	);
 }
 
+enablePrimaryAction();
 createRoot(document.getElementById("root") as HTMLElement).render(<App />);

@@ -431,7 +431,7 @@ fn reverting_one_choice_keeps_the_others() {
 fn a_voice_left_with_no_line_gives_its_number_to_the_next_person() {
     let mut names = SpeakerNames::new(None);
     let user = info(2, Track::Mic, 0, 1, true);
-    names.observe_speaking(&[user.clone()]);
+    names.observe_speaking(std::slice::from_ref(&user));
     names.observe_speaking(&[user.clone(), info(1, Track::System, 3_700, 1, false)]);
     assert_eq!(names.label(SpeakerId(1)), Some(Label::Person(1)));
     names.observe_speaking(&[user.clone(), info(3, Track::System, 3_700, 1, false)]);

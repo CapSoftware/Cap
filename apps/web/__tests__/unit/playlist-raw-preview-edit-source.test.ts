@@ -94,6 +94,12 @@ vi.mock("@/lib/server", async () => {
 	};
 });
 
+vi.mock("@/lib/edited-video-files", async () => {
+	const { Effect } = await import("effect");
+	return {
+		isEditedVideo: () => Effect.succeed(false),
+	};
+});
 vi.mock("@/lib/shareable-link-quota", () => ({
 	isVideoLockedByShareableLinkLimit: async () => false,
 }));

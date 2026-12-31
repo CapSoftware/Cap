@@ -13,6 +13,10 @@ export type Job = RowDataPacket & {
 	lastSyncedAt: string | null;
 	profileHash: string | null;
 	teammateJoinedAt: string | null;
+	payerSubscriptionId?: string | null;
+	payerPaidAt?: string | null;
+	payerRenewsAt?: string | null;
+	payerRevision?: number | null;
 };
 
 export async function claimJobs(

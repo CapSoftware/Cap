@@ -188,7 +188,9 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 								]);
 								const fileExtension = allowedExt.get(contentType);
 								if (!fileExtension)
-									throw new Error("Unsupported icon content type");
+									return yield* Effect.fail(
+										new Error("Unsupported icon content type"),
+									);
 
 								yield* imageUploads.applyUpdate({
 									payload: Option.some({
@@ -279,11 +281,11 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 							.where(Dz.eq(Db.users.id, currentUser.id)),
 					);
 
-					const shouldUsePlaceholder = !user.name?.trim();
-					const userName = shouldUsePlaceholder ? "Your name" : user.name;
-					const orgName = shouldUsePlaceholder
-						? "Your Organization"
-						: `${user.name}'s organization`;
+					const storedName = user.name?.trim() ? user.name : undefined;
+					const userName = storedName ?? "Your name";
+					const orgName = storedName
+						? `${storedName}'s organization`
+						: "Your Organization";
 
 					yield* db.use((db) =>
 						db.transaction(async (tx) => {

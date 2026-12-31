@@ -23,6 +23,14 @@ Three things are charged: stored video, delivered video and speech to text. Uplo
 
 `GET /api/developer/v1/usage` returns the same rates in its `rates` field, so a client does not need to hard-code them.
 
+## Test keys
+
+Every app has a test key next to its live secret key. It starts with `csk_test_`, and its public key with `cpk_test_`. Create or rotate it on the app's API keys page, or with `cap developers keys rotate <app> --test`.
+
+Test videos are free and never touch the credit balance. Each account can create 10 test videos in any 24 hours across all of its apps, each up to two minutes long. They play at up to 720p, show a small Test mark in the hosted player, and are deleted with their files 24 hours after they are created.
+
+A video made with a test key has `"test": true` in the API and in its webhook events. A test key sees only test videos and its own transcripts, and a live key never sees test videos. A test key can upload files and transcribe each test video twice, but cannot import a video from a URL, transcribe a file or URL, or manage webhooks. Events for test videos go to the app's endpoints with `test` set to `true`. A test video longer than two minutes is refused when the upload completes or, if the length the client sent was wrong, once Cap has measured the file.
+
 ## Credits
 
 Balances are kept in micro-credits. 100,000 micro-credits are one dollar, so one micro-credit is $0.00001.

@@ -1,6 +1,14 @@
 use cap_export::{ExporterBase, mov::MovExportSettings};
 use cap_project::{ProjectConfiguration, XY};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 fn create_project(path: &Path) {
     fs::create_dir_all(path).unwrap();
@@ -65,15 +73,47 @@ async fn export(
     )
     .await
     .unwrap();
-    Box::pin(
-        MovExportSettings {
-            fps: 10,
-            resolution_base: XY::new(64, 64),
-            cursor_only: true,
-        }
-        .export(base, on_progress),
+    Box::pin(settings().export(base, on_progress)).await
+}
+
+fn settings() -> MovExportSettings {
+    MovExportSettings {
+        fps: 10,
+        resolution_base: XY::new(64, 64),
+        cursor_only: true,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn mov_cancelled_on_the_last_frame_preserves_the_previous_export() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_project(&project);
+    let output = directory.path().join("export.mov");
+    fs::write(&output, b"previous").unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let base = Box::pin(
+        ExporterBase::builder(project)
+            .with_config(ProjectConfiguration::default())
+            .with_output_path(output.clone())
+            .build_video_only_with_cancellation(cancel.clone()),
     )
     .await
+    .unwrap();
+    let settings = settings();
+    let total = base.total_frames(settings.fps);
+    let result = Box::pin(settings.export(base, move |frame| {
+        if frame + 1 == total {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        true
+    }))
+    .await;
+
+    assert_eq!(result.unwrap_err(), "Export cancelled");
+    assert_eq!(fs::read(&output).unwrap(), b"previous");
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
 }
 
 #[tokio::test]

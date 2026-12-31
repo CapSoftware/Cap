@@ -17,6 +17,7 @@ import {
 	AgentsSection,
 	AiSection,
 	InstantSection,
+	NotesSection,
 	OwnershipSection,
 	ScreenshotSection,
 	StudioSection,
@@ -55,6 +56,8 @@ export function HomeTwoPage() {
 					<MidCta />
 					<ScreenshotSection />
 					<AiSection />
+					<SectionView section="notes" />
+					<NotesSection />
 					<OwnershipSection />
 					<SectionView section="platforms" />
 					<PlatformsSection />

@@ -282,6 +282,27 @@ impl Editor {
         self.commit(false, false)
     }
 
+    /// Puts back every block that differs from `before` at the same place,
+    /// as one undoable step, so the edits made before it can still be
+    /// undone. Nothing when the blocks were added or removed since.
+    pub fn restore_blocks(&mut self, before: &Document) -> Change {
+        if before.blocks.len() != self.doc.blocks.len() {
+            return Change::default();
+        }
+        let changed: Vec<usize> = (0..before.blocks.len())
+            .filter(|&index| self.doc.blocks[index] != before.blocks[index])
+            .collect();
+        if changed.is_empty() {
+            return Change::default();
+        }
+        self.begin();
+        for index in changed {
+            self.replace_block(index, before.blocks[index].clone());
+        }
+        self.selection = self.clamp_selection(self.selection);
+        self.commit(false, false)
+    }
+
     pub fn replace_all(&mut self, query: &str, case_sensitive: bool, replacement: &str) -> Change {
         let found = self.find(query, case_sensitive);
         if found.is_empty() {
@@ -366,6 +387,38 @@ mod rename_tests {
                 .contains("Person 2: send the deck")
         );
         assert!(!editor.rename_token("Nobody", "X").changed());
+    }
+
+    #[test]
+    fn restoring_blocks_keeps_the_edits_before_it_undoable() {
+        let doc = crate::Document::from_markdown(
+            "### Decisions\n\n- Person 2 proposed it\n- Kristen approved it\n",
+        );
+        let mut editor = crate::Editor::new(doc);
+        assert!(editor.rename_token("approved", "signed off").changed());
+        let typed = editor.document().clone();
+        assert!(editor.rename_token("Person 2", "Kristen").changed());
+        assert!(editor.restore_blocks(&typed).changed());
+        assert_eq!(*editor.document(), typed, "both names as they were");
+        editor.undo();
+        assert!(
+            editor
+                .document()
+                .to_markdown()
+                .contains("Kristen proposed it"),
+            "the restore is its own step"
+        );
+        editor.undo();
+        editor.undo();
+        assert!(
+            editor
+                .document()
+                .to_markdown()
+                .contains("Kristen approved it"),
+            "the edit before it still undoes"
+        );
+        let same = editor.document().clone();
+        assert!(!editor.restore_blocks(&same).changed());
     }
 
     #[test]

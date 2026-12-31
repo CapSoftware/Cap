@@ -35,6 +35,7 @@ on:
       - "crates/camera-ffmpeg/**"
       - "crates/recording/src/recovery.rs"
       - "crates/recording/src/sources/screen_capture/macos.rs"
+      - "crates/scap-screencapturekit/**"
       - "crates/enc-ffmpeg/src/mux/segmented_stream.rs"
       - "crates/enc-ffmpeg/src/mux/dash_audio.rs"
       - ".github/workflows/instant-reliability.yml"
@@ -91,7 +92,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
-          instant='^(apps/desktop-gpui/src/(upload\.rs|upload/.*|recording\.rs|session\.rs|library\.rs|main_window\.rs|auth\.rs|store\.rs|feeds\.rs|camera_window\.rs)|crates/recording/src/(upload_resume|upload_verification|instant_recording|recovery)\.rs|crates/recording/src/sources/screen_capture/macos\.rs|crates/recording/src/instant_recording/.*|crates/camera(-ffmpeg)?/.*|crates/enc-ffmpeg/src/mux/(segmented_stream|dash_audio)\.rs)$'
+          instant='^(apps/desktop-gpui/src/(upload\.rs|upload/.*|recording\.rs|session\.rs|library\.rs|main_window\.rs|auth\.rs|store\.rs|feeds\.rs|camera_window\.rs)|crates/recording/src/(upload_resume|upload_verification|instant_recording|recovery)\.rs|crates/recording/src/sources/screen_capture/macos\.rs|crates/recording/src/instant_recording/.*|crates/scap-screencapturekit/.*|crates/camera(-ffmpeg)?/.*|crates/enc-ffmpeg/src/mux/(segmented_stream|dash_audio)\.rs)$'
           if grep -qE "$instant" "$RUNNER_TEMP/changed.txt"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
@@ -156,6 +157,25 @@ jobs:
           echo "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui" > "$RUNNER_TEMP/app-binary"
           cat "$RUNNER_TEMP/test-binary" "$RUNNER_TEMP/app-binary"
 
+      # The recorder's own tests of a stream stop that is never acknowledged
+      # run the real actor on a real stream, so they need this job's capture
+      # permissions. The root workspace pins its own toolchain, which cargo
+      # picks up from the repository root.
+      - name: Build the recorder's real stream tests
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --target "$TARGET"
+          cargo test --locked -p cap-recording --lib --no-run --message-format=json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              if not line.startswith("{"):
+                  continue
+              m = json.loads(line)
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"].replace("-", "_") == "cap_recording" and "lib" in m["target"]["kind"] and m["profile"]["test"]:
+                  print(m["executable"])' > "$RUNNER_TEMP/recording-test-binary"
+          test -s "$RUNNER_TEMP/recording-test-binary"
+          cat "$RUNNER_TEMP/recording-test-binary"
+
       # Blacksmith runs a logged-in GUI session, but ScreenCaptureKit is denied
       # until TCC grants the capturing binaries and the runner ancestry, the
       # display starts asleep, and there is no audio device (the start chime
@@ -175,7 +195,7 @@ jobs:
           done
           SwitchAudioSource -s "BlackHole 2ch" -t output
           SwitchAudioSource -s "BlackHole 2ch" -t input
-          cat "$RUNNER_TEMP/test-binary" "$RUNNER_TEMP/app-binary" > "$RUNNER_TEMP/capture-binaries"
+          cat "$RUNNER_TEMP/test-binary" "$RUNNER_TEMP/app-binary" "$RUNNER_TEMP/recording-test-binary" > "$RUNNER_TEMP/capture-binaries"
           p=$$
           while [ "$p" -gt 1 ]; do
             ps -o comm= -p "$p"
@@ -207,6 +227,9 @@ jobs:
           export CAP_GPUI_REAL_APP_ARTIFACTS="$RUNNER_TEMP/real-app"
           export CAP_GPUI_REAL_APP_DISPLAY_SLEEP=1
           "$(cat "$RUNNER_TEMP/test-binary")" real_app --ignored --test-threads=1 --nocapture
+
+      - name: Stream stop that is never acknowledged (real stream)
+        run: cargo test --locked -p cap-recording --lib -- --ignored --test-threads=1 --nocapture unacknowledged_stream_stop
 
       - name: Upload sandboxes
         if: failure()
@@ -253,11 +276,13 @@ jobs:
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
 
+      # The restored cache holds CI's `--target` build, so without the flag
+      # every dependency compiles again.
       - name: Build the app and its tests
         run: |
           set -euo pipefail
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui
-          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui --no-run --message-format=json \
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target x86_64-unknown-linux-gnu --bin cap-gpui
+          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target x86_64-unknown-linux-gnu --bin cap-gpui --no-run --message-format=json \
             | python3 -c 'import json, sys
           for line in sys.stdin:
               m = json.loads(line)
@@ -268,7 +293,7 @@ jobs:
       - name: Package the build for the camera job
         run: |
           mkdir -p "$RUNNER_TEMP/build/libs"
-          cp apps/desktop-gpui/target/debug/cap-gpui "$RUNNER_TEMP/build/cap-gpui"
+          cp apps/desktop-gpui/target/x86_64-unknown-linux-gnu/debug/cap-gpui "$RUNNER_TEMP/build/cap-gpui"
           cp "$(cat "$RUNNER_TEMP/test-binary")" "$RUNNER_TEMP/build/real-app-tests"
           strip --strip-debug "$RUNNER_TEMP/build/cap-gpui" "$RUNNER_TEMP/build/real-app-tests"
           cp -a target/native-deps/lib/. "$RUNNER_TEMP/build/libs/"
@@ -285,7 +310,7 @@ jobs:
       - name: Real-app Instant upload and recovery on Xvfb
         run: |
           set -euo pipefail
-          sudo apt-get install -y -qq xvfb x11-utils dbus pulseaudio pulseaudio-utils libasound2-plugins >/dev/null
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh xvfb x11-utils dbus pulseaudio pulseaudio-utils libasound2-plugins
           # An output device for the start cue, which the start-cue case waits on.
           pulse_dir=$(mktemp -d)
           pulseaudio -n --daemonize=yes --exit-idle-time=-1 \
@@ -294,12 +319,12 @@ jobs:
           export PULSE_SERVER="unix:$pulse_dir/native"
           for _ in $(seq 40); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
           pactl set-default-sink cap_output
-          Xvfb :78 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          Xvfb :78 -screen 0 1920x1080x24 -noreset >/dev/null 2>&1 &
           sleep 1
           DISPLAY=:78 xmessage -geometry 640x360+200+200 "A window to record" >/dev/null 2>&1 &
           env -u WAYLAND_DISPLAY DISPLAY=:78 XDG_SESSION_TYPE=x11 \
             LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib" \
-            CAP_GPUI_REAL_APP_BIN="$GITHUB_WORKSPACE/apps/desktop-gpui/target/debug/cap-gpui" \
+            CAP_GPUI_REAL_APP_BIN="$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-unknown-linux-gnu/debug/cap-gpui" \
             CAP_GPUI_REAL_APP_ARTIFACTS="$RUNNER_TEMP/real-app" \
             CAP_GPUI_AUTO_OVERLAY=window CAP_GPUI_AUTO_WINDOW=xmessage \
             dbus-run-session -- "$(cat "$RUNNER_TEMP/test-binary")" --ignored --test-threads=1 --nocapture \
@@ -338,15 +363,17 @@ jobs:
 
       - name: Install camera test dependencies
         timeout-minutes: 10
+        env:
+          APT_ATTEMPT_SECONDS: "120"
+          APT_INSTALL_RECOMMENDS: "1"
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
           if ! sudo modprobe videodev 2>/dev/null; then
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
             sudo modprobe videodev
           fi
-          sudo apt-get install -y -qq "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb x11-utils xdotool \
-            dbus ffmpeg pulseaudio pulseaudio-utils libasound2-plugins >/dev/null
+          bash .github/actions/install-desktop-deps/apt-install.sh "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb x11-utils xdotool \
+            dbus ffmpeg pulseaudio pulseaudio-utils libasound2-plugins
 
       - name: Instant with a camera on Xvfb
         run: |
@@ -364,7 +391,7 @@ jobs:
           export PULSE_SERVER="unix:$pulse_dir/native"
           for _ in $(seq 40); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
           pactl set-default-sink cap_output
-          Xvfb :78 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          Xvfb :78 -screen 0 1920x1080x24 -noreset >/dev/null 2>&1 &
           sleep 1
           # The recorded window covers the screen, so the camera preview is
           # inside the capture wherever it opens; Instant refuses one outside.

@@ -31,7 +31,7 @@ export default defineConfig({
 						"@virtual-grid/react",
 					],
 				},
-				web: {
+				client: {
 					enabled: true,
 					include: [
 						"next/link",
@@ -50,7 +50,7 @@ export default defineConfig({
 			},
 		},
 		environment: "node",
-		include: ["__tests__/**/*.test.ts"],
+		include: ["__tests__/**/*.test.{ts,tsx}"],
 		exclude: ["**/node_modules/**", "**/dist/**", "**/.next/**"],
 		globals: true,
 		setupFiles: ["./__tests__/setup.ts"],
