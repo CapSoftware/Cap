@@ -129,7 +129,12 @@ pub(super) fn marker_press(
             .find(|marker| (marker.time - at).abs() < 0.5 / EDITOR_PREVIEW_FPS as f64)
             .map(|marker| MarkerPress::Select(marker.index))
     };
-    if let Some(selection) = hit(time) {
+    if !timeline
+        .hold_windows()
+        .iter()
+        .any(|&(start, end)| time >= start && time < end)
+        && let Some(selection) = hit(time)
+    {
         return Some(selection);
     }
     let (recording_clip, source) = timeline.source_for_output_time(time)?;
@@ -139,7 +144,10 @@ pub(super) fn marker_press(
     {
         return Some(selection);
     }
-    Some(MarkerPress::Add(TimelineMarker::new(recording_clip, source)))
+    Some(MarkerPress::Add(TimelineMarker::new(
+        recording_clip,
+        source,
+    )))
 }
 
 /// Splits the clip under each output time. Splits never move footage, so
