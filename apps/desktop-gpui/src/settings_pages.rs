@@ -1957,13 +1957,17 @@ impl SettingsWindow {
     /// registry swap reads the store this just wrote; resuming re-registers
     /// from the store, and so does a reload when nothing was paused.
     fn shortcuts_commit(&mut self, action: &'static str, cx: &mut Context<Self>) -> bool {
-        self.save_shortcut_change(ShortcutSaveTarget::Binding(action), cx, |bindings, pending| {
-            if let Some(hotkey) = pending.get(action).and_then(store::hotkey_from_value) {
-                assign_shortcut(bindings, action, &hotkey);
-            } else {
-                bindings.remove(action);
-            }
-        })
+        self.save_shortcut_change(
+            ShortcutSaveTarget::Binding(action),
+            cx,
+            |bindings, pending| {
+                if let Some(hotkey) = pending.get(action).and_then(store::hotkey_from_value) {
+                    assign_shortcut(bindings, action, &hotkey);
+                } else {
+                    bindings.remove(action);
+                }
+            },
+        )
     }
 
     fn save_shortcut_change(
@@ -1973,11 +1977,15 @@ impl SettingsWindow {
         change: impl FnOnce(&mut Map<String, Value>, &Map<String, Value>),
     ) -> bool {
         let saved = store::update_store_section(store::HOTKEYS, |section| {
-            let bindings = section.entry("hotkeys").or_insert_with(|| Value::Object(Map::new()));
+            let bindings = section
+                .entry("hotkeys")
+                .or_insert_with(|| Value::Object(Map::new()));
             if !bindings.is_object() {
                 *bindings = Value::Object(Map::new());
             }
-            let Some(bindings) = bindings.as_object_mut() else { return false };
+            let Some(bindings) = bindings.as_object_mut() else {
+                return false;
+            };
             change(bindings, &self.pages.hotkeys);
             self.pages.hotkeys.clone_from(bindings);
             true
@@ -2513,9 +2521,16 @@ impl SettingsWindow {
                     ))
                 },
             )
-            .when(self.pages.shortcut_save_failed == Some(ShortcutSaveTarget::Defaults), |row| {
-                row.child(div().text_color(self.theme.red_11).child(tr::settings::shortcuts::save_failed()))
-            })
+            .when(
+                self.pages.shortcut_save_failed == Some(ShortcutSaveTarget::Defaults),
+                |row| {
+                    row.child(
+                        div()
+                            .text_color(self.theme.red_11)
+                            .child(tr::settings::shortcuts::save_failed()),
+                    )
+                },
+            )
             .child(self.button(
                 "shortcuts-restore-defaults",
                 (ui::ButtonVariant::Gray, None),
@@ -2544,7 +2559,9 @@ impl SettingsWindow {
             }
             this.update(cx, |this, cx| {
                 this.pages.shortcut_saved = None;
-                this.save_shortcut_change(ShortcutSaveTarget::Defaults, cx, |bindings, _| restore_default_bindings(bindings));
+                this.save_shortcut_change(ShortcutSaveTarget::Defaults, cx, |bindings, _| {
+                    restore_default_bindings(bindings)
+                });
             })
             .ok();
         })
