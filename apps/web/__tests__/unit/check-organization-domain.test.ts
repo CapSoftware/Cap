@@ -47,10 +47,12 @@ const txtVerification = [
 
 function providerResponses({
 	misconfigured = false,
+	configStatus = 200,
 	domain = () => Response.json({ verified: true }),
 	verify = () => Response.json({ verified: true }),
 }: {
 	misconfigured?: boolean;
+	configStatus?: number;
 	domain?: () => Response;
 	verify?: () => Response;
 } = {}) {
@@ -58,7 +60,7 @@ function providerResponses({
 		"fetch",
 		vi.fn(async (url: string) => {
 			if (url.includes("/config?")) {
-				return Response.json({ misconfigured });
+				return Response.json({ misconfigured }, { status: configStatus });
 			}
 			if (url.includes("/records?")) return Response.json({ records: [] });
 			if (url.includes("/verify?")) return verify();
@@ -149,22 +151,26 @@ describe("checkOrganizationDomain", () => {
 		expect(mocks.update).not.toHaveBeenCalled();
 	});
 
-	it("revokes verification when the provider no longer has the domain", async () => {
-		providerResponses({
-			domain: () =>
-				Response.json(
-					{ error: { code: "not_found", message: "Domain not found" } },
-					{ status: 404 },
-				),
-		});
+	it.each([200, 503])(
+		"revokes a missing domain with config HTTP %i",
+		async (configStatus) => {
+			providerResponses({
+				configStatus,
+				domain: () =>
+					Response.json(
+						{ error: { code: "not_found", message: "Domain not found" } },
+						{ status: 404 },
+					),
+			});
 
-		await expect(
-			checkOrganizationDomain(organizationId),
-		).resolves.toMatchObject({ verified: false });
-		expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
-			domainVerified: null,
-		});
-	});
+			await expect(
+				checkOrganizationDomain(organizationId),
+			).resolves.toMatchObject({ verified: false });
+			expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+				domainVerified: null,
+			});
+		},
+	);
 
 	it("revokes verification when the provider confirms misconfiguration", async () => {
 		providerResponses({ misconfigured: true });

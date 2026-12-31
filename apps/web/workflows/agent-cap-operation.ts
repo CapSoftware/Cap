@@ -425,13 +425,22 @@ async function addOrganizationDomain(domain: string) {
 			throw new FatalError(response.error.message ?? "Could not add domain");
 		}
 	}
-	const status = await checkDomainStatus(domain);
-	if (status.error) throw new Error(status.error);
-	return status;
+	return !response.error;
 }
 
-async function removeOrganizationDomainFromVercel(domain: string) {
+async function removeOrganizationDomainFromVercel(
+	domain: string,
+	onlyIfUnused = false,
+) {
 	"use step";
+	if (onlyIfUnused) {
+		const [owner] = await db()
+			.select({ id: Db.organizations.id })
+			.from(Db.organizations)
+			.where(eq(Db.organizations.customDomain, domain))
+			.limit(1);
+		if (owner) return;
+	}
 
 	const response = await fetch(
 		`https://api.vercel.com/v9/projects/${process.env.VERCEL_PROJECT_ID}/domains/${domain.toLowerCase()}?teamId=${process.env.VERCEL_TEAM_ID}`,
@@ -527,11 +536,19 @@ async function updateOrganizationDomain(
 		if (!isAiGenerationEnabledForUser(context)) {
 			throw new FatalError("Cap Pro is required for custom domains");
 		}
-		const status = await addOrganizationDomain(payload.domain);
-		await finishOrganizationDomain(operationId, payload, {
-			domain: payload.domain,
-			verified: status.verified,
-		});
+		const created = await addOrganizationDomain(payload.domain);
+		try {
+			const status = await verifyOrganizationDomainStatus(payload.domain);
+			await finishOrganizationDomain(operationId, payload, {
+				domain: payload.domain,
+				verified: status.verified,
+			});
+		} catch (error) {
+			if (created && context.customDomain !== payload.domain) {
+				await removeOrganizationDomainFromVercel(payload.domain, true);
+			}
+			throw error;
+		}
 		return;
 	}
 	const domain = context.customDomain;

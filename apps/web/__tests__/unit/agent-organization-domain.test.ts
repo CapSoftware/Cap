@@ -70,6 +70,31 @@ function prepare(kind: string) {
 	);
 }
 
+it("rolls back a newly attached hostname if verification cannot finish", async () => {
+	prepare("set_organization_domain");
+	rows[1] = [
+		{ userId: "owner", ownerId: "owner", customDomain: "other.example.com" },
+	];
+	rows[2] = [];
+	const remove = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+	vi.stubGlobal("fetch", remove);
+	try {
+		mocks.checkDomainStatus.mockResolvedValue({
+			verified: false,
+			error: "lookup failed",
+		});
+		await expect(
+			agentCapOperationWorkflow({ operationId: "operation" }),
+		).rejects.toThrow("lookup failed");
+		expect(remove).toHaveBeenCalledWith(
+			expect.stringContaining("/domains/videos.example.com?"),
+			expect.objectContaining({ method: "DELETE" }),
+		);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
 describe.each(["set_organization_domain", "verify_organization_domain"])(
 	"agent %s",
 	(kind) => {
