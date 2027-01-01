@@ -263,6 +263,14 @@ fn sync_file(path: &Path) {
     }
 }
 
+fn sync_dir(path: &Path) {
+    if let Ok(dir) = std::fs::File::open(path)
+        && let Err(e) = dir.sync_all()
+    {
+        tracing::warn!("Directory fsync failed for {}: {e}", path.display());
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SegmentCompletedEvent {
     pub path: PathBuf,
@@ -1549,14 +1557,14 @@ impl SegmentLedger {
     }
 
     fn flush_pending_segments(&mut self) {
-        let first_index = self.current_index;
         self.collect_pending_segments();
-        if self.current_index != first_index && !self.is_cancelled() {
+        if !self.is_cancelled() {
             self.write_in_progress_manifest_throttled();
         }
     }
 
     fn collect_pending_segments(&mut self) {
+        let first_index = self.current_index;
         loop {
             let index = self.current_index;
             let segment_path = self.base_path.join(format!("segment_{index:03}.m4s"));
@@ -1595,6 +1603,9 @@ impl SegmentLedger {
                 media_type: SegmentMediaType::Video,
             });
             self.current_index += 1;
+        }
+        if self.current_index != first_index {
+            sync_dir(&self.base_path);
         }
     }
 
@@ -1771,6 +1782,7 @@ impl SegmentLedger {
 
         orphaned.sort_by_key(|(idx, _)| *idx);
 
+        let collected_before = self.completed_segments.len();
         for (index, segment_path) in orphaned {
             let metadata = match read_fragment_metadata(&segment_path) {
                 Ok(metadata) => metadata,
@@ -1796,6 +1808,9 @@ impl SegmentLedger {
             });
         }
 
+        if self.completed_segments.len() != collected_before {
+            sync_dir(&self.base_path);
+        }
         self.completed_segments.sort_by_key(|s| s.index);
     }
 
@@ -4619,6 +4634,27 @@ mod tests {
         let forced = std::fs::read(&manifest_path).unwrap();
         assert_ne!(forced, first);
         let parsed: serde_json::Value = serde_json::from_slice(&forced).unwrap();
+        assert_eq!(parsed["segments"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn flush_retries_throttled_manifest_after_interval_without_new_segment() {
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut ledger = dummy_ledger(base_path.clone());
+        push_dummy_segment(&mut ledger, 1);
+        ledger.flush_pending_segments();
+        let manifest_path = base_path.join("manifest.json");
+        let first = std::fs::read(&manifest_path).unwrap();
+        push_dummy_segment(&mut ledger, 2);
+        ledger.flush_pending_segments();
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), first);
+        *lock(&ledger.last_in_progress_manifest_write) =
+            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        ledger.flush_pending_segments();
+        let retried = std::fs::read(&manifest_path).unwrap();
+        assert_ne!(retried, first);
+        let parsed: serde_json::Value = serde_json::from_slice(&retried).unwrap();
         assert_eq!(parsed["segments"].as_array().unwrap().len(), 3);
     }
 

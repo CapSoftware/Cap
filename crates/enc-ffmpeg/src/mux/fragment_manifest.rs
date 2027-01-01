@@ -47,6 +47,14 @@ fn sync_file(path: &Path) {
     }
 }
 
+fn sync_dir(path: &Path) {
+    if let Ok(dir) = std::fs::File::open(path)
+        && let Err(e) = dir.sync_all()
+    {
+        tracing::warn!("Directory fsync failed for {}: {e}", path.display());
+    }
+}
+
 #[derive(Serialize, Clone)]
 struct CodecInfo {
     width: u32,
@@ -220,8 +228,9 @@ impl FragmentManifestTracker {
         }
 
         if self.current_index != first_index {
-            self.write_in_progress_manifest_throttled();
+            sync_dir(&self.base_path);
         }
+        self.write_in_progress_manifest_throttled();
     }
 
     fn current_segment_path(&self) -> PathBuf {
@@ -304,7 +313,9 @@ impl FragmentManifestTracker {
         self.finalize_pending_tmp_files();
         self.flush_pending_segments();
         self.collect_orphaned_segments();
-        self.finalize_manifest();
+        if self.finalize_manifest().is_err() {
+            self.write_in_progress_manifest();
+        }
     }
 
     fn finalize_pending_tmp_files(&self) {
@@ -406,6 +417,7 @@ impl FragmentManifestTracker {
 
         orphaned.sort_by_key(|(idx, _)| *idx);
 
+        let collected_before = self.completed_segments.len();
         for (index, segment_path) in orphaned {
             let metadata = match read_fragment_metadata(&segment_path) {
                 Ok(metadata) => metadata,
@@ -431,10 +443,13 @@ impl FragmentManifestTracker {
             });
         }
 
+        if self.completed_segments.len() != collected_before {
+            sync_dir(&self.base_path);
+        }
         self.completed_segments.sort_by_key(|s| s.index);
     }
 
-    fn finalize_manifest(&self) {
+    fn finalize_manifest(&self) -> std::io::Result<()> {
         let total_duration: Duration = self.completed_segments.iter().map(|s| s.duration).sum();
 
         let manifest = Manifest {
@@ -463,12 +478,12 @@ impl FragmentManifestTracker {
         };
 
         let manifest_path = self.base_path.join("manifest.json");
-        if let Err(e) = atomic_write_json(&manifest_path, &manifest) {
+        atomic_write_json(&manifest_path, &manifest).inspect_err(|e| {
             tracing::warn!(
                 "Failed to write final manifest to {}: {e}",
                 manifest_path.display()
             );
-        }
+        })
     }
 
     pub fn completed_segments(&self) -> &[VideoSegmentInfo] {
@@ -636,5 +651,50 @@ mod tests {
         tracker.current_index = 3;
         tracker.write_in_progress_manifest();
         assert_ne!(std::fs::read(&manifest_path).unwrap(), initial);
+    }
+
+    #[test]
+    fn flush_retries_throttled_manifest_after_interval_without_new_segment() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().to_path_buf();
+        let mut tracker =
+            FragmentManifestTracker::new(base.clone(), &test_video_info(), Duration::from_secs(2));
+        tracker.write_initial_manifest();
+        let manifest_path = base.join("manifest.json");
+        let initial = std::fs::read(&manifest_path).unwrap();
+        tracker.completed_segments.push(VideoSegmentInfo {
+            path: base.join("segment_001.m4s"),
+            index: 1,
+            duration: Duration::from_secs(2),
+            file_size: Some(10),
+        });
+        tracker.current_index = 2;
+        tracker.flush_pending_segments();
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), initial);
+        *tracker
+            .last_in_progress_manifest_write
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        tracker.flush_pending_segments();
+        let retried: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(retried["segments"][0]["is_complete"], true);
+        assert_eq!(retried["segments"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn finalize_with_blocked_manifest_tmp_keeps_in_progress_checkpoint() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().to_path_buf();
+        let mut tracker =
+            FragmentManifestTracker::new(base.clone(), &test_video_info(), Duration::from_secs(2));
+        tracker.write_initial_manifest();
+        std::fs::create_dir(base.join("manifest.json.tmp")).unwrap();
+        assert!(tracker.finalize_manifest().is_err());
+        tracker.finalize(Duration::ZERO);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(base.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["is_complete"], false);
     }
 }

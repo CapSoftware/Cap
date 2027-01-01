@@ -54,6 +54,14 @@ fn sync_file(path: &Path) {
     }
 }
 
+fn sync_dir(path: &Path) {
+    if let Ok(dir) = std::fs::File::open(path)
+        && let Err(e) = dir.sync_all()
+    {
+        tracing::warn!("Directory fsync failed for {}: {e}", path.display());
+    }
+}
+
 pub struct DashAudioSegmentEncoder {
     base_path: PathBuf,
     encoder: AACEncoder,
@@ -404,8 +412,9 @@ impl AudioSegmentMux {
         }
 
         if self.current_index != first_index {
-            self.write_in_progress_manifest_throttled();
+            sync_dir(&self.base_path);
         }
+        self.write_in_progress_manifest_throttled();
     }
 
     fn presentation_duration(&self, index: u32, duration: Duration) -> Duration {
@@ -519,7 +528,8 @@ impl AudioSegmentMux {
             self.write_in_progress_manifest();
             return Err(error.into());
         }
-        self.finalize_manifest(packets_lost == 0)?;
+        self.finalize_manifest(packets_lost == 0)
+            .inspect_err(|_| self.write_in_progress_manifest())?;
         if packets_lost != 0 {
             return Err(FinishError::PacketsLost(packets_lost));
         }
@@ -593,6 +603,7 @@ impl AudioSegmentMux {
 
         orphaned.sort_by_key(|(idx, _)| *idx);
 
+        let collected_before = self.completed_segments.len();
         for (index, segment_path) in orphaned {
             let metadata = match read_fragment_metadata(&segment_path) {
                 Ok(metadata) => metadata,
@@ -619,6 +630,9 @@ impl AudioSegmentMux {
             });
         }
 
+        if self.completed_segments.len() != collected_before {
+            sync_dir(&self.base_path);
+        }
         self.completed_segments.sort_by_key(|s| s.index);
     }
 
@@ -1089,5 +1103,58 @@ mod tests {
             .mux
             .with_target(|mux| mux.write_in_progress_manifest());
         assert_ne!(std::fs::read(&manifest_path).unwrap(), first);
+    }
+
+    #[test]
+    fn flush_retries_throttled_audio_manifest_after_interval_without_new_segment() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = DashAudioSegmentEncoder::init(
+            base_path.clone(),
+            test_audio_info(),
+            DashAudioSegmentEncoderConfig::default(),
+        )
+        .unwrap();
+        let manifest_path = base_path.join("manifest.json");
+        encoder.mux.with_target(|mux| {
+            mux.completed_segments.push(AudioSegmentInfo {
+                path: base_path.join("segment_001.m4s"),
+                index: 1,
+                duration: Duration::from_secs(3),
+                file_size: Some(10),
+            });
+            mux.current_index = 2;
+            mux.flush_pending_segments();
+        });
+        let first = std::fs::read(&manifest_path).unwrap();
+        encoder.mux.with_target(|mux| {
+            mux.completed_segments.push(AudioSegmentInfo {
+                path: base_path.join("segment_002.m4s"),
+                index: 2,
+                duration: Duration::from_secs(3),
+                file_size: Some(10),
+            });
+            mux.current_index = 3;
+            mux.flush_pending_segments();
+        });
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), first);
+        encoder.mux.with_target(|mux| {
+            *mux.last_in_progress_manifest_write
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
+                .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+                .map(|written_at| (written_at, 1));
+            mux.flush_pending_segments();
+        });
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        let complete = manifest["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|segment| segment["is_complete"].as_bool().unwrap())
+            .count();
+        assert_eq!(complete, 2);
     }
 }
