@@ -3387,9 +3387,10 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
-    // A text edit on one piece of a caption a cut split rewrites that
-    // piece's words only, so the caption keeps its timing and the words its
-    // other pieces show.
+    // A text edit on one piece of a caption a cut split (same timing as the
+    // projection, new text) rewrites that piece's words only, so the caption
+    // keeps its timing and the words its other pieces show. A drag keeps its
+    // text and moves the whole caption onto the piece, as before.
     if let Some(nth) = track_id
         .rsplit_once("::edl")
         .and_then(|(_, index)| index.parse::<usize>().ok())
@@ -3403,7 +3404,10 @@ pub fn write_caption_edit_to_source(
         )
         .iter()
         .any(|segment| {
-            segment.id == track_id && segment.start == track_start && segment.end == track_end
+            segment.id == track_id
+                && segment.start == track_start
+                && segment.end == track_end
+                && segment.text != track_text
         })
     {
         if source.words.is_empty() {
