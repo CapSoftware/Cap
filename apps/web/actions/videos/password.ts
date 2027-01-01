@@ -139,8 +139,20 @@ export async function verifyVideoPassword(
 			spacePasswords,
 		});
 
-		for (const passwordHash of passwordHashes) {
-			const valid = await verifyPlainPassword(passwordHash, password);
+		// Space passwords are saved trimmed, so a pasted one with stray spaces
+		// is also checked trimmed against them; the video's own password is
+		// only ever matched exactly.
+		const trimmed = password.trim();
+		const attempts: Array<[hash: string, input: string]> = [
+			...passwordHashes.map((hash): [string, string] => [hash, password]),
+			...(trimmed !== password && trimmed !== ""
+				? collectPasswordHashes({ spacePasswords }).map(
+						(hash): [string, string] => [hash, trimmed],
+					)
+				: []),
+		];
+		for (const [passwordHash, input] of attempts) {
+			const valid = await verifyPlainPassword(passwordHash, input);
 			if (valid) {
 				await setVerifiedPasswordCookie(passwordHash);
 				return { success: true, value: "Password verified" };

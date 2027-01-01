@@ -128,6 +128,20 @@ const resolveRangeBounds = async (
 	return { from, to, bucket: config.bucket };
 };
 
+// The daily tables hold whole days, so an hourly range reads only raw events.
+const dailyOrRaw = <Row>(
+	bucket: "hour" | "day",
+	daily: Effect.Effect<Row[], never, never>,
+	raw: Effect.Effect<Row[], never, never>,
+) =>
+	bucket === "hour"
+		? raw
+		: daily.pipe(
+				Effect.flatMap((rows) =>
+					rows.length > 0 ? Effect.succeed(rows) : raw,
+				),
+			);
+
 const withTinybirdFallback = <Row>(
 	effect: Effect.Effect<unknown, unknown, never>,
 ) =>
@@ -144,21 +158,6 @@ const withTinybirdFallback = <Row>(
 			) as Row[];
 		}),
 	);
-
-const queryWithFallback = <Row>(
-	tinybird: TinybirdService,
-	rawSql: string,
-	aggregatedSql?: string,
-) => {
-	const rawEffect = withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql));
-	return aggregatedSql
-		? withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)).pipe(
-				Effect.flatMap((rows) =>
-					rows.length > 0 ? Effect.succeed(rows) : rawEffect,
-				),
-			)
-		: rawEffect;
-};
 
 // The "All <organization>" entry uses the organization's own id as its space
 // id, and Caps shared with the whole organization live in shared_videos.
@@ -653,10 +652,10 @@ const queryViewSeries = (
 	`;
 
 	type Row = { bucket: string; views: number };
-	return queryWithFallback<Row>(
-		tinybird,
-		rawSql,
-		bucket === "hour" ? undefined : aggregatedSql,
+	return dailyOrRaw(
+		bucket,
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
 		Effect.map((rows: Row[]) =>
 			rows.map((row: Row) => ({
@@ -706,10 +705,10 @@ const queryCountries = (
 	`;
 
 	type Row = { name: string; views: number };
-	return queryWithFallback<Row>(
-		tinybird,
-		rawSql,
-		bucket === "hour" ? undefined : aggregatedSql,
+	return dailyOrRaw(
+		bucket,
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
 		Effect.map((rows: Row[]) =>
 			rows.map((row: Row) => ({
@@ -761,10 +760,10 @@ const queryCities = (
 	`;
 
 	type Row = { country: string; city: string; views: number };
-	return queryWithFallback<Row>(
-		tinybird,
-		rawSql,
-		bucket === "hour" ? undefined : aggregatedSql,
+	return dailyOrRaw(
+		bucket,
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
 		Effect.map((rows: Row[]) =>
 			rows.map((row: Row) => ({
@@ -813,11 +812,16 @@ const queryBrowsers = (
 	`;
 
 	type Row = { name: string; views: number };
-	return queryWithFallback<Row>(
-		tinybird,
-		rawSql,
-		pathnameFilter || bucket === "hour" ? undefined : aggregatedSql,
-	).pipe(
+	const rawEffect = withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql));
+	const effect = pathnameFilter
+		? rawEffect
+		: dailyOrRaw(
+				bucket,
+				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
+				rawEffect,
+			);
+
+	return effect.pipe(
 		Effect.map((rows: Row[]) =>
 			rows.map((row: Row) => ({
 				name: row.name,
@@ -864,11 +868,16 @@ const queryDevices = (
 	`;
 
 	type Row = { name: string; views: number };
-	return queryWithFallback<Row>(
-		tinybird,
-		rawSql,
-		pathnameFilter || bucket === "hour" ? undefined : aggregatedSql,
-	).pipe(
+	const rawEffect = withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql));
+	const effect = pathnameFilter
+		? rawEffect
+		: dailyOrRaw(
+				bucket,
+				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
+				rawEffect,
+			);
+
+	return effect.pipe(
 		Effect.map((rows: Row[]) =>
 			rows.map((row: Row) => ({
 				name: row.name,
@@ -915,11 +924,16 @@ const queryOperatingSystems = (
 	`;
 
 	type Row = { name: string; views: number };
-	return queryWithFallback<Row>(
-		tinybird,
-		rawSql,
-		pathnameFilter || bucket === "hour" ? undefined : aggregatedSql,
-	).pipe(
+	const rawEffect = withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql));
+	const effect = pathnameFilter
+		? rawEffect
+		: dailyOrRaw(
+				bucket,
+				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
+				rawEffect,
+			);
+
+	return effect.pipe(
 		Effect.map((rows: Row[]) =>
 			rows.map((row: Row) => ({
 				name: row.name,
@@ -968,10 +982,10 @@ const queryTopCaps = (
 	`;
 
 	type Row = { pathname: string; views: number };
-	return queryWithFallback<Row>(
-		tinybird,
-		rawSql,
-		bucket === "hour" ? undefined : aggregatedSql,
+	return dailyOrRaw(
+		bucket,
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
 		Effect.map((rows: Row[]) =>
 			rows

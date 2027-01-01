@@ -234,13 +234,14 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 describe("dashboard analytics loader", () => {
 	it.each([
-		{ spaceId: undefined, capId: undefined },
-		{ spaceId: "space-1", capId: undefined },
-		{ spaceId: undefined, capId: "cap-3" },
+		{ time: "23:00:00", spaceId: undefined, capId: undefined },
+		{ time: "12:34:56", spaceId: undefined, capId: undefined },
+		{ time: "12:34:56", spaceId: "space-1", capId: undefined },
+		{ time: "12:34:56", spaceId: undefined, capId: "cap-3" },
 	])(
 		"uses the exact 24-hour window for every breakdown: %o",
-		async ({ spaceId, capId }) => {
-			vi.setSystemTime(new Date("2026-01-08T12:34:56Z"));
+		async ({ time, spaceId, capId }) => {
+			vi.setSystemTime(new Date(`2026-01-08T${time}Z`));
 			await getOrgAnalyticsData("org-1", "24h", spaceId, capId);
 
 			expect(mocks.tinybirdQuery).toHaveBeenCalledTimes(capId ? 6 : 7);
@@ -249,7 +250,7 @@ describe("dashboard analytics loader", () => {
 				expect(statement).toContain("action = 'page_hit'");
 				expect(statement).toContain("tenant_id = 'org-1'");
 				expect(statement).toContain(
-					"timestamp BETWEEN toDateTime('2026-01-07 12:34:56') AND toDateTime('2026-01-08 12:34:56')",
+					`timestamp BETWEEN toDateTime('2026-01-07 ${time}') AND toDateTime('2026-01-08 ${time}')`,
 				);
 				if (spaceId || capId) {
 					expect(statement).toContain("AND pathname IN (");
