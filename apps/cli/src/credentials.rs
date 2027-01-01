@@ -255,18 +255,32 @@ fn agent_grants_path() -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "Could not locate the user configuration directory".to_string())
 }
 
-fn with_keyring<T: Send>(
-    operation: impl FnOnce() -> keyring::Result<T> + Send,
+// A stalled Secret Service (headless box, locked keyring, no provider) must
+// not hang every CLI invocation: operations time out and existing fallbacks
+// (permission-restricted file on unix, then the desktop store) take over. The
+// detached worker may still complete against the store later; CLI processes
+// are short-lived and exit without it.
+const KEYRING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn with_keyring<T: Send + 'static>(
+    operation: impl FnOnce() -> keyring::Result<T> + Send + 'static,
 ) -> Result<T, String> {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("cap-keyring".to_string())
-            .spawn_scoped(scope, operation)
-            .map_err(|error| error.to_string())?
-            .join()
-            .map_err(|_| "The OS credential store panicked".to_string())?
-            .map_err(|error| error.to_string())
-    })
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("cap-keyring".to_string())
+        .spawn(move || {
+            let _ = tx.send(operation().map_err(|error| error.to_string()));
+        })
+        .map_err(|error| error.to_string())?;
+    match rx.recv_timeout(KEYRING_TIMEOUT) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err("The OS credential store timed out".to_string())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("The OS credential store panicked".to_string())
+        }
+    }
 }
 
 fn load_agent_keyring() -> Result<StoredAgentCredential, String> {
@@ -401,9 +415,10 @@ pub fn store_agent_access_grant(
         },
     );
     let serialized = serde_json::to_string(&grants).map_err(|error| error.to_string())?;
-    let keyring_result = with_keyring(|| {
+    let keyring_serialized = serialized.clone();
+    let keyring_result = with_keyring(move || {
         keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_GRANTS_KEYRING_USER)?
-            .set_password(&serialized)
+            .set_password(&keyring_serialized)
     });
     if keyring_result.is_ok() {
         let _ = std::fs::remove_file(agent_grants_path()?);
@@ -432,8 +447,10 @@ pub fn store_agent(
     require_stored_auth()?;
     validate_agent_server(credential.server.clone())?;
     let serialized = serde_json::to_string(credential).map_err(|error| error.to_string())?;
-    let keyring_result = with_keyring(|| {
-        keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_KEYRING_USER)?.set_password(&serialized)
+    let keyring_serialized = serialized.clone();
+    let keyring_result = with_keyring(move || {
+        keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_KEYRING_USER)?
+            .set_password(&keyring_serialized)
     });
     if keyring_result.is_ok() {
         let _ = std::fs::remove_file(agent_credential_path()?);
@@ -878,6 +895,17 @@ mod tests {
             with_keyring(|| Err::<(), _>(keyring::Error::NoEntry)),
             Err(keyring::Error::NoEntry.to_string())
         );
+    }
+
+    #[test]
+    fn keyring_operations_time_out_instead_of_blocking_forever() {
+        let started = std::time::Instant::now();
+        let result = with_keyring(|| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            Ok(42)
+        });
+        assert_eq!(result, Err("The OS credential store timed out".to_string()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]
