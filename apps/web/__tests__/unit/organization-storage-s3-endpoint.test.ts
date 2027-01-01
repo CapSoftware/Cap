@@ -135,9 +135,10 @@ describe("organization storage S3 endpoint policy", () => {
 		"http://localhost:9000",
 		"http://[::1]:9000",
 	])("refuses to save %s on Cap Cloud", async (endpoint) => {
-		await expect(saveOrganizationS3Config(input(endpoint))).rejects.toThrow(
-			blockedS3EndpointMessage,
-		);
+		await expect(saveOrganizationS3Config(input(endpoint))).resolves.toEqual({
+			success: false,
+			error: blockedS3EndpointMessage,
+		});
 		expect(state.insert).not.toHaveBeenCalled();
 	});
 
@@ -146,9 +147,10 @@ describe("organization storage S3 endpoint policy", () => {
 		"http://10.0.0.5",
 		"http://minio.localhost",
 	])("refuses to test %s on Cap Cloud", async (endpoint) => {
-		await expect(testOrganizationS3Config(input(endpoint))).rejects.toThrow(
-			blockedS3EndpointMessage,
-		);
+		await expect(testOrganizationS3Config(input(endpoint))).resolves.toEqual({
+			success: false,
+			error: blockedS3EndpointMessage,
+		});
 		expect(state.s3Configs).toHaveLength(0);
 		expect(state.send).not.toHaveBeenCalled();
 	});
@@ -214,9 +216,10 @@ describe("organization storage S3 endpoint policy", () => {
 		"https://ngrok-free.app",
 		"https://x.a.pinggy.io",
 	])("refuses to save restricted host %s on Cap Cloud", async (endpoint) => {
-		await expect(saveOrganizationS3Config(input(endpoint))).rejects.toThrow(
-			blockedS3EndpointMessage,
-		);
+		await expect(saveOrganizationS3Config(input(endpoint))).resolves.toEqual({
+			success: false,
+			error: blockedS3EndpointMessage,
+		});
 		expect(state.insert).not.toHaveBeenCalled();
 	});
 
@@ -229,8 +232,27 @@ describe("organization storage S3 endpoint policy", () => {
 	it("requires https endpoints when saving on Cap Cloud", async () => {
 		await expect(
 			saveOrganizationS3Config(input("http://s3.example.com")),
-		).rejects.toThrow(customStorageHttpsRequiredMessage);
+		).resolves.toEqual({
+			success: false,
+			error: customStorageHttpsRequiredMessage,
+		});
 		expect(state.insert).not.toHaveBeenCalled();
+	});
+
+	it("says when only one credential is entered", async () => {
+		const error =
+			"Enter both access key ID and secret access key to change credentials";
+		const partial = { ...input("https://s3.example.com"), secretAccessKey: "" };
+		await expect(saveOrganizationS3Config(partial)).resolves.toEqual({
+			success: false,
+			error,
+		});
+		await expect(testOrganizationS3Config(partial)).resolves.toEqual({
+			success: false,
+			error,
+		});
+		expect(state.insert).not.toHaveBeenCalled();
+		expect(state.send).not.toHaveBeenCalled();
 	});
 
 	it("keeps the upgrade error for non-Pro managers", async () => {
@@ -247,7 +269,10 @@ describe("organization storage S3 endpoint policy", () => {
 		state.row = { value: CUSTOM_STORAGE_SAVE_LIMIT };
 		await expect(
 			saveOrganizationS3Config(input("https://s3.example.com")),
-		).rejects.toThrow(customStorageRateLimitMessage);
+		).resolves.toEqual({
+			success: false,
+			error: customStorageRateLimitMessage,
+		});
 		expect(state.insert).not.toHaveBeenCalled();
 
 		state.row = { value: CUSTOM_STORAGE_SAVE_LIMIT - 1 };
@@ -264,7 +289,10 @@ describe("organization storage S3 endpoint policy", () => {
 		};
 		await expect(
 			saveOrganizationS3Config(input("https://s3.example.com")),
-		).rejects.toThrow(customStorageUnavailableMessage);
+		).resolves.toEqual({
+			success: false,
+			error: customStorageUnavailableMessage,
+		});
 		expect(state.insert).not.toHaveBeenCalled();
 	});
 });
