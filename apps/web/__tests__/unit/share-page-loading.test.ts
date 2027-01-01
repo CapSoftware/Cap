@@ -514,7 +514,14 @@ describe("share page loading", () => {
 		arrangeRows([{ ...createVideo(), transcriptionStatus: "SKIPPED" }]);
 		const on = await renderAuthorizedContent();
 		expect(on.props.children.props.data.transcriptionStatus).toBe("PROCESSING");
-		expect(mocks.transcribe).toHaveBeenCalledOnce();
+		expect(mocks.transcribe.mock.calls).toEqual([
+			[
+				expect.anything(),
+				expect.anything(),
+				expect.anything(),
+				{ reopenSkipped: true },
+			],
+		]);
 	});
 
 	it("does not expose videos belonging to a deleted organization", async () => {

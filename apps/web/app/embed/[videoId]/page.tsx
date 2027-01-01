@@ -347,7 +347,9 @@ async function EmbedContent({
 				const enabled = videoOwner
 					? await isAiGenerationEnabled(videoOwner)
 					: false;
-				await transcribeVideo(video.id, video.ownerId, enabled);
+				await transcribeVideo(video.id, video.ownerId, enabled, {
+					reopenSkipped: true,
+				});
 			} catch (error) {
 				console.error(
 					`[EmbedVideoPage] Error transcribing video ${video.id}:`,

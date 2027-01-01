@@ -21,6 +21,9 @@ export type TranscribeVideoOptions = {
 	 * post-mux queue if that isn't possible.
 	 */
 	earlyFromSegments?: boolean;
+	/** Transcribe a Cap that was skipped. Only for callers that have checked
+	 * the rules of the spaces it is shared in. */
+	reopenSkipped?: boolean;
 };
 
 const TRANSCRIPTION_ALREADY_HANDLED_MESSAGE =
@@ -121,6 +124,7 @@ export async function transcribeVideo(
 	if (
 		video.transcriptionStatus === "COMPLETE" ||
 		video.transcriptionStatus === "PROCESSING" ||
+		(video.transcriptionStatus === "SKIPPED" && !options.reopenSkipped) ||
 		video.transcriptionStatus === "NO_AUDIO" ||
 		video.transcriptionStatus === "ERROR"
 	) {
@@ -190,7 +194,9 @@ export async function transcribeVideo(
 					eq(videos.id, videoId),
 					or(
 						isNull(videos.transcriptionStatus),
-						eq(videos.transcriptionStatus, "SKIPPED"),
+						options.reopenSkipped
+							? eq(videos.transcriptionStatus, "SKIPPED")
+							: undefined,
 					),
 				),
 			);

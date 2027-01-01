@@ -55,9 +55,14 @@ describe.runIf(hasTestDatabase)("turning transcripts back on", () => {
 
 			await allowTranscripts(true);
 			await transcribeVideo(videoId, ownerId);
+			expect(await status()).toBe("SKIPPED");
+
+			const reopen = () =>
+				transcribeVideo(videoId, ownerId, false, { reopenSkipped: true });
+			await reopen();
 			expect(await status()).toBe("PROCESSING");
 
-			await transcribeVideo(videoId, ownerId);
+			await reopen();
 			expect(fixture.start).toHaveBeenCalledTimes(1);
 		}));
 });
