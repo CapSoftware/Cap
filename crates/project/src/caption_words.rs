@@ -18,8 +18,7 @@ pub const MIN_FINAL_CAPTION_WORDS: usize = 3;
 fn caption_char_attaches_to_previous(value: char) -> bool {
     matches!(
         value,
-        ',' | '.'
-            | '!'
+        ',' | '!'
             | '?'
             | ';'
             | ':'
@@ -27,8 +26,6 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
             | ')'
             | ']'
             | '}'
-            | '\''
-            | '’'
             | '、'
             | '。'
             | '！'
@@ -39,11 +36,24 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
     )
 }
 
-fn caption_token_attaches_to_previous(text: &str) -> bool {
-    text.trim()
-        .chars()
-        .next()
-        .is_some_and(caption_char_attaches_to_previous)
+/// A full stop or a contraction ending joins the word before it. Words that only
+/// start with the same mark (".NET", "'90s", "'hello") stand on their own.
+pub fn caption_token_attaches_to_previous(text: &str) -> bool {
+    let mut rest = text.trim().chars();
+    match rest.next() {
+        Some('.') => !rest.next().is_some_and(char::is_alphanumeric),
+        Some('\'' | '’') => {
+            let ending = rest
+                .as_str()
+                .trim_end_matches(|c: char| !c.is_alphanumeric());
+            ending.is_empty()
+                || ["s", "t", "re", "ve", "ll", "d", "m"]
+                    .iter()
+                    .any(|contraction| contraction.eq_ignore_ascii_case(ending))
+        }
+        Some(first) => caption_char_attaches_to_previous(first),
+        None => false,
+    }
 }
 
 /// A caption segment should not end on a one letter word or a short connector
@@ -315,6 +325,31 @@ mod tests {
 
         assert_eq!(caption_text_from_words(&words), "test, test.");
         assert_eq!(words.len(), 2);
+    }
+
+    #[test]
+    fn words_starting_with_a_dot_or_quote_keep_their_space() {
+        for (spoken, expected) in [
+            ("Open the .env file", "Open the .env file"),
+            ("Built with .NET and React .", "Built with .NET and React."),
+            (
+                "He said, 'hello there' to me",
+                "He said, 'hello there' to me",
+            ),
+            ("Give 'em the ’90s", "Give 'em the ’90s"),
+            ("that 's it , we ’re done ...", "that's it, we’re done..."),
+            ("the dogs ' bowl", "the dogs' bowl"),
+        ] {
+            let words: Vec<_> = spoken
+                .split(' ')
+                .enumerate()
+                .map(|(index, text)| word(text, index))
+                .collect();
+            assert_eq!(caption_text_from_words(&words), expected);
+            let words = normalize_caption_words(words);
+            let texts: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
+            assert_eq!(texts.join(" "), expected);
+        }
     }
 
     #[test]
