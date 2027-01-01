@@ -28,6 +28,7 @@ jobs:
       gpui: ${{ steps.filter.outputs.rust-without-cli == 'true' || steps.filter.outputs.gpui == 'true' }}
       gpui-patches: ${{ steps.filter.outputs.gpui-patches }}
       ios: ${{ steps.filter.outputs.ios }}
+      android: ${{ steps.filter.outputs.android }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -87,6 +88,10 @@ jobs:
               - 'scripts/prepare-gpui-dependency.sh'
             ios:
               - 'apps/mobile-ios/**'
+            android:
+              - '.github/workflows/ci.yml'
+              - 'apps/mobile-android/**'
+              - 'apps/mobile-ios/CapKit/Tests/CapKitTests/Fixtures/**'
 
   typecheck:
     name: Typecheck
@@ -188,6 +193,28 @@ jobs:
           -destination "generic/platform=iOS Simulator"
           -derivedDataPath "$RUNNER_TEMP/cap-ios"
           CODE_SIGNING_ALLOWED=NO build
+
+  android:
+    name: Android
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Check, test and build
+        working-directory: apps/mobile-android
+        run: ./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 
   format-biome:
     name: Format (Biome)
