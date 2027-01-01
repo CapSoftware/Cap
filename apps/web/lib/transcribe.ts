@@ -2,7 +2,7 @@ import { db } from "@cap/database";
 import { organizations, videos, videoUploads } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import type { User, Video } from "@cap/web-domain";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
@@ -177,6 +177,9 @@ export async function transcribeVideo(
 	const queuedAt = video.metadata?.transcribeOnView
 		? new Date().toISOString()
 		: null;
+	const previousStatus =
+		video.transcriptionStatus === "SKIPPED" ? "SKIPPED" : null;
+	let claimed = false;
 
 	try {
 		const transitionResult = await db()
@@ -192,12 +195,9 @@ export async function transcribeVideo(
 			.where(
 				and(
 					eq(videos.id, videoId),
-					or(
-						isNull(videos.transcriptionStatus),
-						options.reopenSkipped
-							? eq(videos.transcriptionStatus, "SKIPPED")
-							: undefined,
-					),
+					previousStatus === "SKIPPED"
+						? eq(videos.transcriptionStatus, previousStatus)
+						: isNull(videos.transcriptionStatus),
 				),
 			);
 
@@ -207,6 +207,7 @@ export async function transcribeVideo(
 				message: TRANSCRIPTION_ALREADY_HANDLED_MESSAGE,
 			};
 		}
+		claimed = true;
 
 		console.log(
 			`[transcribeVideo] Triggering transcription workflow for video ${videoId}`,
@@ -229,10 +230,17 @@ export async function transcribeVideo(
 	} catch (error) {
 		console.error("[transcribeVideo] Failed to trigger workflow:", error);
 
-		await db()
-			.update(videos)
-			.set({ transcriptionStatus: null })
-			.where(eq(videos.id, videoId));
+		if (claimed) {
+			await db()
+				.update(videos)
+				.set({ transcriptionStatus: previousStatus })
+				.where(
+					and(
+						eq(videos.id, videoId),
+						eq(videos.transcriptionStatus, "PROCESSING"),
+					),
+				);
+		}
 
 		return {
 			success: false,

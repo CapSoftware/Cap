@@ -36,6 +36,8 @@ vi.mock("@/workflows/transcribe", () => ({
 let mockQueryResult: unknown[] = [];
 let mockUploadQueryResult: unknown[] = [];
 let mockUpdateResult: unknown = [{ affectedRows: 1 }];
+const mockWhereUpdate = vi.fn(async () => mockUpdateResult);
+const mockSet = vi.fn(() => ({ where: mockWhereUpdate }));
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
@@ -59,9 +61,7 @@ vi.mock("@cap/database", () => ({
 			},
 		}),
 		update: () => ({
-			set: () => ({
-				where: vi.fn().mockResolvedValue(mockUpdateResult),
-			}),
+			set: mockSet,
 		}),
 	}),
 }));
@@ -77,7 +77,6 @@ vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...conditions) => ({ conditions })),
 	eq: vi.fn((field, value) => ({ field, value })),
 	isNull: vi.fn((field) => ({ field, operator: "isNull" })),
-	or: vi.fn((...conditions) => ({ conditions, operator: "or" })),
 }));
 
 import type { Video } from "@cap/web-domain";
@@ -471,6 +470,34 @@ describe("transcribeVideo", () => {
 
 			expect(result.success).toBe(false);
 			expect(result.message).toBe("Failed to start transcription workflow");
+		});
+
+		it("restores SKIPPED when reopening a transcript fails to start", async () => {
+			mockQueryResult = [
+				{ video: { id: "video-123", transcriptionStatus: "SKIPPED" } },
+			];
+			mockStart.mockRejectedValueOnce(
+				new Error("Workflow service unavailable"),
+			);
+
+			const result = await transcribeVideo(
+				"video-123" as Video.VideoId,
+				"user-456",
+				false,
+				{ reopenSkipped: true },
+			);
+
+			expect(result.success).toBe(false);
+			expect(mockSet.mock.calls).toEqual([
+				[{ transcriptionStatus: "PROCESSING" }],
+				[{ transcriptionStatus: "SKIPPED" }],
+			]);
+			expect(mockWhereUpdate).toHaveBeenLastCalledWith({
+				conditions: [
+					{ field: "id", value: "video-123" },
+					{ field: "transcriptionStatus", value: "PROCESSING" },
+				],
+			});
 		});
 	});
 });
