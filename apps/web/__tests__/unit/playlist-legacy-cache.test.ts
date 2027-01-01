@@ -176,6 +176,9 @@ vi.mock("@/lib/shareable-link-quota", () => ({
 
 import { GET } from "@/app/api/playlist/route";
 
+const NO_STORE_CACHE_CONTROL =
+	"no-store, no-cache, must-revalidate, proxy-revalidate";
+
 const request = (type = "video", suffix = "") =>
 	GET(
 		new Request(
@@ -220,7 +223,7 @@ describe("legacy playlist pagination and HEAD cache", () => {
 		const keys = freshLegacyKeys(2400);
 		const first = await request("video");
 		expect(first.status).toBe(200);
-		expect(first.headers.get("Cache-Control")).toContain("no-store");
+		expect(first.headers.get("Cache-Control")).toBe(NO_STORE_CACHE_CONTROL);
 		const firstText = await first.text();
 		expect(firstText.match(/#EXTINF/g)).toHaveLength(2400);
 		expect(firstText).toContain(keys[2399]);
@@ -270,7 +273,7 @@ describe("legacy playlist pagination and HEAD cache", () => {
 	});
 });
 
-describe("completed playlist cache headers", () => {
+describe("playlist no-store headers", () => {
 	beforeEach(() => {
 		mocks.manifest = {
 			version: 2,
@@ -292,15 +295,17 @@ describe("completed playlist cache headers", () => {
 	});
 	afterAll(() => mocks.dispose());
 
-	it("caches a complete segments playlist privately but not an incomplete one", async () => {
+	it("serves a complete segments playlist with no-store, like an incomplete one", async () => {
 		const complete = await request("segments-video", "");
 		expect(complete.status).toBe(200);
 		expect(await complete.text()).toContain("#EXT-X-PLAYLIST-TYPE:VOD");
-		expect(complete.headers.get("Cache-Control")).toBe("private, max-age=300");
+		expect(complete.headers.get("Cache-Control")).toBe(NO_STORE_CACHE_CONTROL);
 		mocks.manifest.is_complete = false;
 		const incomplete = await request("segments-video", "");
 		expect(incomplete.status).toBe(200);
-		expect(incomplete.headers.get("Cache-Control")).toContain("no-store");
+		expect(incomplete.headers.get("Cache-Control")).toBe(
+			NO_STORE_CACHE_CONTROL,
+		);
 	});
 
 	it("does not cache an abandoned-ended incomplete segments playlist", async () => {
@@ -309,52 +314,54 @@ describe("completed playlist cache headers", () => {
 		const response = await request("segments-video", "");
 		expect(response.status).toBe(200);
 		expect(await response.text()).toContain("#EXT-X-ENDLIST");
-		expect(response.headers.get("Cache-Control")).toContain("no-store");
+		expect(response.headers.get("Cache-Control")).toBe(NO_STORE_CACHE_CONTROL);
 	});
 
-	it("caches a complete segments master privately but not an incomplete one", async () => {
+	it("serves a complete segments master with no-store, like an incomplete one", async () => {
 		const complete = await request("segments-master", "");
 		expect(complete.status).toBe(200);
-		expect(complete.headers.get("Cache-Control")).toBe("private, max-age=300");
+		expect(complete.headers.get("Cache-Control")).toBe(NO_STORE_CACHE_CONTROL);
 		mocks.manifest.is_complete = false;
 		const incomplete = await request("segments-master", "");
 		expect(incomplete.status).toBe(200);
-		expect(incomplete.headers.get("Cache-Control")).toContain("no-store");
+		expect(incomplete.headers.get("Cache-Control")).toBe(
+			NO_STORE_CACHE_CONTROL,
+		);
 	});
 
-	it("caches a default-storage stored playlist privately", async () => {
+	it("serves a default-storage stored playlist with no-store", async () => {
 		mocks.customBucket = false;
 		mocks.storedPlaylist =
 			"#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:3.000,\nseg1.ts\n#EXTINF:3.000,\nseg2.ts\n#EXT-X-ENDLIST\n";
 		const response = await request("video");
 		expect(response.status).toBe(200);
-		expect(response.headers.get("Cache-Control")).toBe("private, max-age=300");
+		expect(response.headers.get("Cache-Control")).toBe(NO_STORE_CACHE_CONTROL);
 		const text = await response.text();
 		expect(text).toContain("combined-source/seg1.ts");
 		expect(text).toContain("combined-source/seg2.ts");
 		expect(mocks.sign.mock.calls.length).toBe(2);
 	});
 
-	it("caches a local combined-source playlist privately and preserves line order", async () => {
+	it("serves a local combined-source playlist with no-store and preserves line order", async () => {
 		mocks.source = { type: "local" };
 		mocks.storedPlaylist =
 			"#EXTM3U\n#EXTINF:3.000,\nseg1.ts\n# a comment\nseg2.ts\n";
 		const response = await request("video");
 		expect(response.status).toBe(200);
-		expect(response.headers.get("Cache-Control")).toBe("private, max-age=300");
+		expect(response.headers.get("Cache-Control")).toBe(NO_STORE_CACHE_CONTROL);
 		const lines = (await response.text()).split("\n");
 		expect(lines[2]).toContain("combined-source/seg1.ts");
 		expect(lines[3]).toBe("# a comment");
 		expect(lines[4]).toContain("combined-source/seg2.ts");
 	});
 
-	it("caches a legacy master playlist derived from first-segment metadata", async () => {
+	it("serves a legacy master playlist derived from first-segment metadata with no-store", async () => {
 		const videoKeys = freshLegacyKeys(1, "video");
 		const audioKeys = freshLegacyKeys(1, "audio");
 		mocks.storedObjects = [...videoKeys, ...audioKeys];
 		const response = await request("master");
 		expect(response.status).toBe(200);
-		expect(response.headers.get("Cache-Control")).toBe("private, max-age=300");
+		expect(response.headers.get("Cache-Control")).toBe(NO_STORE_CACHE_CONTROL);
 		const text = await response.text();
 		expect(text).toContain("RESOLUTION=1280x720");
 		expect(text).toContain("videoType=video");

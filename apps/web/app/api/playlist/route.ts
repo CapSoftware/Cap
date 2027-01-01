@@ -59,10 +59,6 @@ export const dynamic = "force-dynamic";
 
 const MAX_LEGACY_PLAYLIST_URIS = 10_000;
 
-const PLAYLIST_CACHE_CONTROL_HEADERS = {
-	"Cache-Control": "private, max-age=300",
-};
-
 type LegacyHeadMetadata = {
 	duration: string;
 	bandwidth: string;
@@ -549,9 +545,7 @@ const getPlaylistResponse = (
 
 				return HttpServerResponse.text(playlist, {
 					headers: {
-						...(manifest.is_complete
-							? PLAYLIST_CACHE_CONTROL_HEADERS
-							: CACHE_CONTROL_HEADERS),
+						...CACHE_CONTROL_HEADERS,
 						"Content-Type": "application/vnd.apple.mpegurl",
 					},
 				});
@@ -649,9 +643,7 @@ const getPlaylistResponse = (
 
 			return HttpServerResponse.text(playlist, {
 				headers: {
-					...(manifest.is_complete
-						? PLAYLIST_CACHE_CONTROL_HEADERS
-						: CACHE_CONTROL_HEADERS),
+					...CACHE_CONTROL_HEADERS,
 					"Content-Type": "application/vnd.apple.mpegurl",
 				},
 			});
@@ -742,7 +734,7 @@ const getPlaylistResponse = (
 
 			return HttpServerResponse.text(lines.join("\n"), {
 				headers: {
-					...PLAYLIST_CACHE_CONTROL_HEADERS,
+					...CACHE_CONTROL_HEADERS,
 					"Content-Type": "application/vnd.apple.mpegurl",
 				},
 			});
@@ -832,7 +824,7 @@ const getPlaylistResponse = (
 
 				return HttpServerResponse.text(playlist, {
 					headers: {
-						...PLAYLIST_CACHE_CONTROL_HEADERS,
+						...CACHE_CONTROL_HEADERS,
 						"Content-Type": "application/vnd.apple.mpegurl",
 					},
 				});
@@ -873,7 +865,7 @@ const getPlaylistResponse = (
 
 				return HttpServerResponse.text(generatedPlaylist, {
 					headers: {
-						...PLAYLIST_CACHE_CONTROL_HEADERS,
+						...CACHE_CONTROL_HEADERS,
 						"Content-Type": "application/vnd.apple.mpegurl",
 					},
 				});
