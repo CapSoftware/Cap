@@ -94,6 +94,10 @@ export function audioExtractionArgs(
 		"-i",
 		videoUrl,
 		"-vn",
+		// MP3 has no timestamps, so a late start or a gap has to become silence
+		// or every word after it is transcribed too early.
+		"-af",
+		"aresample=async=1:first_pts=0",
 		"-acodec",
 		"libmp3lame",
 		"-b:a",

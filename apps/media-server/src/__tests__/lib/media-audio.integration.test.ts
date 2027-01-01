@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { $ } from "bun";
 import {
 	checkHasAudioTrack,
 	extractAudio,
@@ -224,6 +225,24 @@ describe("mediaAudio integration tests", () => {
 
 			expect(audioData).toBeInstanceOf(Uint8Array);
 			expectMp3(audioData);
+		});
+
+		test("keeps sound at its place in the video when audio starts late", async () => {
+			const dirPath = await mkdtemp(join(tmpdir(), "cap-audio-late-"));
+			const videoPath = join(dirPath, "late.mp4");
+			const audioPath = join(dirPath, "late.mp3");
+			try {
+				await $`ffmpeg -v error -f lavfi -i color=s=64x64:d=4 -itsoffset 2 -f lavfi -i sine=d=1 -c:v libx264 -c:a aac ${videoPath}`;
+				await Bun.write(audioPath, await extractAudio(`file://${videoPath}`));
+				const { stderr } =
+					await $`ffmpeg -hide_banner -i ${audioPath} -af silencedetect=d=0.5 -f null -`.quiet();
+				const soundStart = Number(
+					stderr.toString().match(/silence_end: ([\d.]+)/)?.[1],
+				);
+				expect(soundStart).toBeCloseTo(2, 1);
+			} finally {
+				await rm(dirPath, { recursive: true, force: true });
+			}
 		});
 
 		test("throws error for video without audio track", async () => {
