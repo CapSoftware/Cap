@@ -123,9 +123,7 @@ describe("upgrade modal checkout", () => {
 	it.each([400, 500])(
 		"keeps onboarding in place when checkout returns HTTP %s",
 		async (status) => {
-			mocks.fetch.mockResolvedValue(
-				Response.json({ error: true, url: "#invalid" }, { status }),
-			);
+			mocks.fetch.mockResolvedValue(Response.json({ error: true }, { status }));
 			await clickUpgrade();
 
 			expect(onCheckout).not.toHaveBeenCalled();

@@ -261,7 +261,7 @@ const UpgradeModalImpl = ({
 				if (data.subscription === true) {
 					toast.success("You are already on the Cap Pro plan");
 					onOpenChange(false);
-				} else if (!response?.ok || typeof data.url !== "string" || !data.url) {
+				} else if (!data.url) {
 					toast.error(
 						response?.status === 429
 							? CHECKOUT_RATE_LIMITED_MESSAGE
@@ -278,9 +278,6 @@ const UpgradeModalImpl = ({
 			} finally {
 				if (!navigated) checkoutTab?.close();
 			}
-		},
-		onError: () => {
-			toast.error(CHECKOUT_FAILED_MESSAGE);
 		},
 	});
 
