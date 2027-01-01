@@ -5,44 +5,39 @@ import type { SeoPageContent } from "../../seo/types";
 
 export const googleChromeScreenRecorderContent: SeoPageContent = {
 	title:
-		"Google Chrome Screen Recorder: Record Your Screen Right From the Browser",
+		"Google Chrome screen recorder: record your screen right from the browser",
 	description:
-		"Cap is a free, open-source screen recorder for Google Chrome. Add the extension, click record, and get an instant shareable link — no downloads, no watermarks, no sign-up required.",
+		"Cap is a free, open source screen recorder for Google Chrome. Add the extension from the Chrome Web Store and record a tab, a window, the full screen, or your camera.",
 
-	featuresTitle: "Why Cap Is the Best Chrome Screen Recorder",
+	featuresTitle: "A screen recorder for Google Chrome",
 	featuresDescription:
-		"Professional screen recording built right into Google Chrome — lightweight, private, and 100% free locally.",
+		"Cap is an open source screen recorder with instant share links, and its Chrome extension is available on the Chrome Web Store.",
 
 	features: [
 		{
-			title: "One-Click Recording in Chrome",
+			title: "Add Cap to Chrome",
 			description:
-				"Pin the Cap extension, click the icon, and start capturing your screen in seconds. No app install or setup needed to record a quick video.",
+				"Get the Cap extension from the Chrome Web Store and record your screen in Google Chrome.",
 		},
 		{
-			title: "Instant Shareable Links",
+			title: "Instant share links",
 			description:
-				"The moment you stop recording, Cap gives you a link you can paste into Slack, email, or a ticket. Viewers watch in their browser — no extension required on their end.",
+				"Share your recording with a link, or invite specific viewers by email without adding them to your organization.",
 		},
 		{
-			title: "Record Tab, Window, or Full Screen",
+			title: "Record a tab, a window or the full screen",
 			description:
-				"Capture a single Chrome tab, a specific application window, or your entire desktop. Perfect for focused demos or full walkthroughs.",
+				"Capture a single Chrome tab, a window, or your full screen, depending on what you want to show.",
 		},
 		{
-			title: "Webcam + Screen Together",
+			title: "Camera on its own or with your screen",
 			description:
-				"Add your webcam to put a face to your recording. Great for async updates, feedback, and onboarding videos that feel personal.",
+				"The Chrome extension can show a webcam overlay on the recorded tab on pages where Chrome allows extension overlays, or record the camera on its own. In Cap Desktop, Studio Mode lets you switch scenes in the editor, including camera only, split screen and hidden camera.",
 		},
 		{
-			title: "No Watermarks, No Time Limits",
+			title: "Free and open source",
 			description:
-				"Unlike most browser recorders, Cap never stamps a watermark on your video and never cuts you off. Record as long as you need, for free.",
-		},
-		{
-			title: "Free & Open Source",
-			description:
-				"Cap is fully <a href='/open-source-screen-recorder'>open source</a>. Your recordings stay yours — keep them local, use your own storage, or self-host.",
+				"Cap is <a href='/open-source-screen-recorder'>open source</a> and has a free plan for personal use. Teams that need full control can self-host Cap so recordings never leave their own infrastructure.",
 		},
 	],
 
@@ -50,114 +45,65 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 		title: "See the Cap Chrome Extension in Action",
 	},
 
-	comparisonTitle: "Does Chrome Have a Built-In Screen Recorder?",
+	comparisonTitle: "Record your screen in Chrome",
 	comparisonDescription:
-		"Google Chrome has no native screen recorder. You can capture screenshots and share your screen on a call, but to <a href='/record-screen'>record and save a video</a> you need an extension. Here's how Cap stacks up.",
+		"Cap's Chrome extension, available on the Chrome Web Store, can record a browser tab, a window, the full screen, or the camera on its own. You can also <a href='/record-screen'>record your screen</a> straight from the browser in the Cap dashboard.",
 	comparison: [
 		{
-			title: "Built Into Your Browser",
+			title: "A desktop app when you want one",
 			description:
-				"Cap lives in your Chrome toolbar, so recording is always one click away — no switching apps, no juggling windows.",
+				"Cap Desktop is a native app for macOS, Windows and Linux, with Instant, Studio and Screenshot modes. <a href='/download'>Download Cap</a> to record outside the browser.",
 		},
 		{
-			title: "Own Your Recordings",
+			title: "Own your recordings",
 			description:
-				"Most Chrome recorders lock your videos behind their cloud. Cap lets you keep recordings local, connect your own storage, or share with a link on your terms.",
+				"Recordings can live in Cap Cloud, or with Cap Pro, in your own S3-compatible bucket or Google Drive. Studio Mode in Cap Desktop records to your computer.",
 		},
 	],
 
-	comparisonTable: {
-		title: "Cap vs. Other Chrome Screen Recorders",
-		headers: ["Feature", "Cap", "Loom", "Screencastify"],
-		rows: [
-			[
-				"Free with no watermark",
-				{ text: "Yes", status: "positive" },
-				{ text: "Watermark on free", status: "negative" },
-				{ text: "Watermark on free", status: "negative" },
-			],
-			[
-				"Recording length (free)",
-				{ text: "Unlimited (with desktop app)", status: "positive" },
-				{ text: "5 minutes", status: "warning" },
-				{ text: "5 minutes", status: "warning" },
-			],
-			[
-				"Instant shareable link",
-				{ text: "Yes", status: "positive" },
-				{ text: "Yes", status: "positive" },
-				{ text: "Yes", status: "positive" },
-			],
-			[
-				"Recording quality",
-				{ text: "Up to 4K", status: "positive" },
-				{ text: "1080p", status: "warning" },
-				{ text: "1080p", status: "warning" },
-			],
-			[
-				"Desktop app for studio editing",
-				{ text: "Yes", status: "positive" },
-				{ text: "Yes", status: "positive" },
-				{ text: "No", status: "negative" },
-			],
-			[
-				"Open source",
-				{ text: "Yes", status: "positive" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-			],
-			[
-				"Own your data / self-host",
-				{ text: "Yes", status: "positive" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-			],
-		],
-	},
-
-	useCasesTitle: "What People Record With Cap on Chrome",
+	useCasesTitle: "What people record with Cap on Chrome",
 	useCasesDescription:
-		"From quick bug reports to polished demos, Cap fits how teams work in the browser.",
+		"Bug reports, updates, support walkthroughs and demos, recorded in the browser and shared with a link.",
 
 	useCases: [
 		{
-			title: "Bug Reports & QA",
+			title: "Bug reports and QA",
 			description:
-				"Reproduce a bug on screen and share the link instead of writing paragraphs. Engineers see exactly what happened, faster.",
+				"Record the bug in a Chrome tab, a window or the full screen, and share the recording with a link.",
 		},
 		{
-			title: "Async Standups & Updates",
+			title: "Async standups and updates",
 			description:
-				"Skip the meeting. Record a two-minute update with your screen and webcam, drop the link in your team channel, and move on.",
+				"Record an update of your screen in Chrome and share it with your team as a link.",
 		},
 		{
-			title: "Customer Support & Onboarding",
+			title: "Customer support and onboarding",
 			description:
-				"Walk a customer through a workflow with a short recording they can rewatch anytime — far clearer than a wall of text.",
+				"Walk a customer through a workflow in a recording and send them the link.",
 		},
 		{
-			title: "Tutorials & Demos",
+			title: "Tutorials and demos",
 			description:
-				"Show your product, design, or web app in action. Cap makes <a href='/screen-recorder'>screen recordings</a> look polished without any editing.",
+				"Show your product, design, or web app in action. For more polished <a href='/screen-recorder'>screen recordings</a>, Studio Mode in Cap Desktop includes an editor with backgrounds, zooms that follow your cursor and captions.",
 		},
 	],
 
-	faqsTitle: "Frequently Asked Questions",
+	faqsTitle: "Frequently asked questions",
 	faqs: [
 		{
-			question: "Does Google Chrome have a built-in screen recorder?",
+			question: "Is there a screen recorder for Google Chrome?",
 			answer:
-				"No. Chrome can take screenshots and share your screen during a video call, but it has no native tool to record and save a screen video. To record your screen in Chrome you need an extension like Cap, which adds one-click recording and instant shareable links to your browser.",
+				"Yes. Cap has a Chrome extension, available on the Chrome Web Store, that can record a browser tab, a window, the full screen, or the camera on its own. Cap is open source and has a free plan for personal use.",
 		},
 		{
 			question: "How do I record my screen on Google Chrome?",
 			answer:
-				"Add the Cap extension from the Chrome Web Store, pin it to your toolbar, then click the Cap icon and choose what to record — a tab, a window, or your full screen. Click stop when you're done and Cap instantly generates a shareable link.",
+				"Add the Cap extension from the Chrome Web Store, then choose what to record: a tab, a window, the full screen, or the camera on its own. You can also record your screen straight from the browser in the Cap dashboard.",
 		},
 		{
 			question: "Is the Cap Chrome extension free?",
 			answer:
-				"Yes. Cap's Chrome extension is free to use with no watermarks and no recording time limits. Cap Pro is available if you want custom domains, longer cloud sharing, and advanced collaboration features, but recording and sharing work without it.",
+				"Yes. Cap has a free plan for personal use with no credit card required. Cap Pro adds unlimited shareable links, custom domains, password protected shares, viewer analytics and Cap AI.",
 		},
 		{
 			question: "Can I record a single tab instead of my whole screen?",
@@ -165,27 +111,26 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 				"Yes. Cap lets you choose a specific Chrome tab, an individual application window, or your entire desktop before you start recording, so you only capture what you want to show.",
 		},
 		{
-			question: "Do viewers need the extension to watch my recording?",
+			question: "Who can watch my recording?",
 			answer:
-				"No. Recordings play in any browser through the link you share — your viewers don't need to install anything. They just click the link and watch.",
+				"Share the link with the people you want to watch it, or invite specific viewers by email without adding them to your organization. Cap Pro adds password protected shares.",
 		},
 		{
 			question: "Can I record my webcam and screen at the same time?",
 			answer:
-				"Yes. Cap can capture your webcam alongside your screen, so you can add a personal face-to-camera layer to demos, updates, and onboarding videos.",
+				"Yes. When recording a Chrome tab on a page where Chrome allows extension overlays, the Cap Chrome extension can show a webcam overlay on the recorded tab, and it can also record the camera on its own. For editable screen-and-camera layouts across any app or display, Cap Desktop Studio Mode records both and lets you switch scenes in the editor, including camera only, split screen and hidden camera.",
 		},
 		{
-			question:
-				"Does it work on Edge, Brave, Arc, and other Chromium browsers?",
+			question: "Can I record in other Chromium-based browsers?",
 			answer:
-				"Yes. Because Cap is a Chromium extension, it installs and runs on Chrome and other Chromium-based browsers including Microsoft Edge, Brave, Arc, Opera, and Vivaldi. Prefer a native app? Cap also has a free desktop app for Mac and Windows.",
+				"Yes. Cap can record your screen straight from the browser in the Cap dashboard, and Chrome and other Chromium-based browsers are recommended for it. For a native app, Cap Desktop runs on macOS, Windows and Linux.",
 		},
 	],
 
 	cta: {
-		title: "Start Recording in Chrome — Free",
+		title: "Start recording in Chrome for free",
 		subtitle:
-			"Add Cap to Chrome and capture your first recording in seconds. No account required.",
+			"Add Cap from the Chrome Web Store and record a tab, a window, the full screen, or your camera.",
 		buttonText: "Add to Chrome",
 		buttonHref: CAP_CHROME_EXTENSION_URL,
 		buttonTarget: "_blank",

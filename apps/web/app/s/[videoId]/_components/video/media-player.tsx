@@ -40,6 +40,8 @@ import {
 	VolumeXIcon,
 	ZapIcon,
 } from "lucide-react";
+import { createMediaStore } from "media-chrome/media-store/media-store";
+import { stateMediator } from "media-chrome/media-store/state-mediator";
 import {
 	MediaActionTypes,
 	MediaContext,
@@ -48,18 +50,17 @@ import {
 	timeUtils,
 	useMediaDispatch,
 } from "media-chrome/react/media-store";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import * as React from "react";
 import { forwardRef, useEffect } from "react";
 import * as ReactDOM from "react-dom";
 import { useComposedRefs } from "@/app/lib/compose-refs";
 import { cn } from "@/app/lib/utils";
-import {
-	formatPlaybackDuration,
-	normalizePlaybackSpeed,
-	PLAYBACK_SPEEDS,
-} from "@/lib/playback-speed";
+import { formatPlaybackDuration, PLAYBACK_SPEEDS } from "@/lib/playback-speed";
 import { seekLength } from "../early-length";
+import { EnteringDiv, entering } from "../MotionFeatures";
+import { displayedMediaTime } from "../media-source-refresh";
 import { Badge } from "./badge";
 import { Button as PlayerButton } from "./button";
 import {
@@ -78,6 +79,13 @@ const SEEK_NAME = "MediaPlayerSeek";
 const SETTINGS_NAME = "MediaPlayerSettings";
 const VOLUME_NAME = "MediaPlayerVolume";
 const PLAYBACK_SPEED_NAME = "MediaPlayerPlaybackSpeed";
+
+// The dial's spring settles in about this time and shape.
+const DIAL_ENTRANCE = { opacity: 0, y: 6, scale: 0.94 };
+const DIAL_TIMING = {
+	duration: 220,
+	easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+};
 
 const FLOATING_MENU_SIDE_OFFSET = 10;
 const SPEEDS: number[] = [...PLAYBACK_SPEEDS];
@@ -149,6 +157,14 @@ const selectRenditionList = (s: S) =>
 const selectRenditionSelected = (s: S) => s.mediaRenditionSelected;
 
 const EMPTY_MEDIA_STATE = Object.freeze({}) as Partial<MediaState>;
+
+const playerStateMediator: typeof stateMediator = {
+	...stateMediator,
+	mediaCurrentTime: {
+		...stateMediator.mediaCurrentTime,
+		get: ({ media }) => (media ? displayedMediaTime(media) : 0),
+	},
+};
 
 function useMediaOwnerRef<T extends HTMLElement>(type: string) {
 	const store = React.useContext(MediaContext);
@@ -295,6 +311,7 @@ interface MediaPlayerContextValue {
 	disabled: boolean;
 	isVideo: boolean;
 	withoutTooltip: boolean;
+	onControlsShow: () => void;
 }
 
 const MediaPlayerContext = React.createContext<MediaPlayerContextValue | null>(
@@ -343,9 +360,17 @@ function MediaPlayerRoot(props: MediaPlayerRootProps) {
 		() => createStore(listenersRef, stateRef),
 		[listenersRef, stateRef],
 	);
+	const mediaStore = React.useMemo(
+		() =>
+			createMediaStore({
+				documentElement: globalThis.document,
+				stateMediator: playerStateMediator,
+			}),
+		[],
+	);
 
 	return (
-		<MediaProvider>
+		<MediaProvider mediaStore={mediaStore}>
 			<StoreContext.Provider value={store}>
 				<MediaPlayerRootImpl {...props} />
 			</StoreContext.Provider>
@@ -855,6 +880,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		}),
 		[
 			mediaId,
@@ -867,6 +893,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		],
 	);
 
@@ -1588,6 +1615,36 @@ function MediaPlayerSeekForward(props: MediaPlayerSeekForwardProps) {
 	);
 }
 
+// The slider captures every pointer on a bar and reports a key's change after
+// its commit, so only a change with a pointer down belongs to a drag.
+function createBarDrag(store: Store) {
+	const pointers = new Set<number>();
+	let started = false;
+	const end = (event: React.PointerEvent) => {
+		pointers.delete(event.pointerId);
+		if (pointers.size || !started) return;
+		started = false;
+		store.setState("dragging", false);
+	};
+
+	return {
+		start: () => {
+			if (!pointers.size) return false;
+			started = true;
+			store.setState("dragging", true);
+			return true;
+		},
+		handlers: {
+			onPointerDown: (event: React.PointerEvent) => {
+				pointers.add(event.pointerId);
+			},
+			onPointerUp: end,
+			onPointerCancel: end,
+			onLostPointerCapture: end,
+		},
+	};
+}
+
 interface SeekState {
 	isHovering: boolean;
 	pendingSeekTime: number | null;
@@ -1633,6 +1690,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 
 	const context = useMediaPlayerContext(SEEK_NAME);
 	const store = useStoreContext(SEEK_NAME);
+	const [drag] = React.useState(() => createBarDrag(store));
 	const dispatch = useMediaDispatch();
 	const mediaCurrentTime = useMediaSelector(selectCurrentTime);
 	const mediaDuration = useMediaSelector(selectDuration);
@@ -2124,13 +2182,13 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 
 	const onSeek = React.useCallback(
 		(value: number[]) => {
+			if (!drag.start()) {
+				context.onControlsShow();
+				return;
+			}
 			const time = value[0] ?? 0;
 
 			setSeekState((prev) => ({ ...prev, pendingSeekTime: time }));
-
-			if (!store.getState().dragging) {
-				store.setState("dragging", true);
-			}
 
 			if (seekThrottleRef.current) {
 				cancelAnimationFrame(seekThrottleRef.current);
@@ -2144,7 +2202,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				seekThrottleRef.current = null;
 			});
 		},
-		[dispatch, store.getState, store.setState],
+		[context.onControlsShow, dispatch, drag],
 	);
 
 	const onSeekCommit = React.useCallback(
@@ -2201,6 +2259,30 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		},
 		[dispatch, store.getState, store.setState],
 	);
+
+	const onSeekKeyDown = (event: React.KeyboardEvent<HTMLSpanElement>) => {
+		if (isDisabled) return;
+		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+		if (hasBrowserShortcutModifier(event)) return;
+
+		const mediaElement = context.mediaRef.current;
+		if (!mediaElement) return;
+
+		event.preventDefault();
+		context.onControlsShow();
+		if (seekThrottleRef.current) {
+			cancelAnimationFrame(seekThrottleRef.current);
+			seekThrottleRef.current = null;
+		}
+		setSeekState((prev) => ({ ...prev, pendingSeekTime: null }));
+		const { currentTime } = mediaElement;
+		const time =
+			event.key === "ArrowLeft"
+				? Math.max(seekableStart, currentTime - SEEK_STEP_SHORT)
+				: Math.min(effectiveDuration, currentTime + SEEK_STEP_SHORT);
+		if (time === currentTime && seekState.pendingSeekTime === null) return;
+		dispatch({ type: MediaActionTypes.MEDIA_SEEK_REQUEST, detail: time });
+	};
 
 	React.useEffect(() => {
 		return () => {
@@ -2296,6 +2378,8 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				value={[displayValue]}
 				onValueChange={onSeek}
 				onValueCommit={onSeekCommit}
+				onKeyDown={onSeekKeyDown}
+				{...drag.handlers}
 				onPointerEnter={onPointerEnter}
 				onPointerLeave={onPointerLeave}
 				onPointerMove={onPointerMove}
@@ -2319,7 +2403,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 								}}
 							/>
 						)}
-					<SliderPrimitive.Range className="absolute h-full bg-white will-change-[width]" />
+					<SliderPrimitive.Range className="player-brand-range absolute h-full bg-white will-change-[width]" />
 					{seekState.isHovering && effectiveDuration > 0 && (
 						<div
 							data-slot="media-player-seek-hover-range"
@@ -2332,7 +2416,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 					)}
 					{chapterSeparators}
 				</SliderPrimitive.Track>
-				<SliderPrimitive.Thumb className="relative z-10 block size-3 shrink-0 rounded-full bg-white shadow-sm  transition-[color,box-shadow] will-change-transform focus-visible:outline-hidden outline-0 disabled:pointer-events-none disabled:opacity-50" />
+				<SliderPrimitive.Thumb className="player-brand-thumb relative z-10 block size-3 shrink-0 rounded-full bg-white shadow-sm  transition-[color,box-shadow] will-change-transform focus-visible:outline-hidden outline-0 disabled:pointer-events-none disabled:opacity-50" />
 			</SliderPrimitive.Root>
 			{!withoutTooltip &&
 				!context.withoutTooltip &&
@@ -2441,6 +2525,7 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 
 	const context = useMediaPlayerContext(VOLUME_NAME);
 	const store = useStoreContext(VOLUME_NAME);
+	const [drag] = React.useState(() => createBarDrag(store));
 	const dispatch = useMediaDispatch();
 	const mediaVolume = useMediaSelector(selectVolume);
 	const mediaMuted = useMediaSelector(selectMuted);
@@ -2486,16 +2571,14 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 		(value: number[]) => {
 			const volume = value[0] ?? 0;
 
-			if (!store.getState().dragging) {
-				store.setState("dragging", true);
-			}
+			if (!drag.start()) context.onControlsShow();
 
 			dispatch({
 				type: MediaActionTypes.MEDIA_VOLUME_REQUEST,
 				detail: volume,
 			});
 		},
-		[dispatch, store.getState, store.setState],
+		[context.onControlsShow, dispatch, drag],
 	);
 
 	const onVolumeCommit = React.useCallback(
@@ -2573,6 +2656,7 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 				value={[effectiveVolume]}
 				onValueChange={onVolumeChange}
 				onValueCommit={onVolumeCommit}
+				{...drag.handlers}
 			>
 				{/* Gray-scale rather than literal white/zinc so the slider follows
 				    whatever tone the controls are scoped to. */}
@@ -2790,7 +2874,6 @@ function MediaPlayerPlaybackSpeed(props: MediaPlayerPlaybackSpeedProps) {
 }
 
 interface MediaPlayerPlaybackSpeedDialProps {
-	defaultSpeed?: number;
 	fallbackDuration?: number | null;
 	speeds?: number[];
 	show?: boolean;
@@ -2800,13 +2883,7 @@ interface MediaPlayerPlaybackSpeedDialProps {
 function MediaPlayerPlaybackSpeedDial(
 	props: MediaPlayerPlaybackSpeedDialProps,
 ) {
-	const {
-		defaultSpeed,
-		fallbackDuration,
-		speeds = SPEEDS,
-		show = false,
-		className,
-	} = props;
+	const { fallbackDuration, speeds = SPEEDS, show = false, className } = props;
 
 	const dispatch = useMediaDispatch();
 	const mediaPlaybackRate = useMediaSelector(selectPlaybackRate);
@@ -2850,19 +2927,6 @@ function MediaPlayerPlaybackSpeedDial(
 		return 0;
 	}, [mediaDuration, seekableEnd, fallbackDuration]);
 
-	const appliedDefaultRef = React.useRef(false);
-	React.useEffect(() => {
-		if (appliedDefaultRef.current) return;
-		appliedDefaultRef.current = true;
-		const normalized = normalizePlaybackSpeed(defaultSpeed);
-		if (normalized !== 1) {
-			dispatch({
-				type: MediaActionTypes.MEDIA_PLAYBACK_RATE_REQUEST,
-				detail: normalized,
-			});
-		}
-	}, [defaultSpeed, dispatch]);
-
 	const onSelectSpeed = React.useCallback(
 		(rate: number) => {
 			dispatch({
@@ -2883,10 +2947,11 @@ function MediaPlayerPlaybackSpeedDial(
 			<div className="translate-y-[3.5rem] xs:translate-y-20 md:translate-y-28">
 				<AnimatePresence>
 					{show && (
-						<motion.div
+						<EnteringDiv
 							ref={dialRef}
 							data-slot="media-player-speed-dial"
-							initial={{ opacity: 0, y: 6, scale: 0.94 }}
+							from={DIAL_ENTRANCE}
+							timing={DIAL_TIMING}
 							animate={{ opacity: 1, y: 0, scale: 1 }}
 							exit={{ opacity: 0, y: 6, scale: 0.94 }}
 							transition={{
@@ -2895,8 +2960,11 @@ function MediaPlayerPlaybackSpeedDial(
 								damping: 34,
 								mass: 0.7,
 							}}
-							onHoverStart={() => setHovered(true)}
-							onHoverEnd={() => {
+							onPointerEnter={(event) => {
+								if (event.pointerType !== "touch") setHovered(true);
+							}}
+							onPointerLeave={(event) => {
+								if (event.pointerType === "touch") return;
 								setHovered(false);
 								setPreviewSpeed(null);
 							}}
@@ -2919,7 +2987,7 @@ function MediaPlayerPlaybackSpeedDial(
 											<motion.div
 												key="speeds"
 												layout="position"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: 0.13, ease: "easeOut" }}
@@ -2936,8 +3004,14 @@ function MediaPlayerPlaybackSpeedDial(
 																setPinned(false);
 																setPreviewSpeed(null);
 															}}
-															onHoverStart={() => setPreviewSpeed(speed)}
-															onHoverEnd={() => setPreviewSpeed(null)}
+															onPointerEnter={(event) => {
+																if (event.pointerType !== "touch")
+																	setPreviewSpeed(speed);
+															}}
+															onPointerLeave={(event) => {
+																if (event.pointerType !== "touch")
+																	setPreviewSpeed(null);
+															}}
 															whileHover={{ scale: 1.18 }}
 															whileTap={{ scale: 0.92 }}
 															transition={{
@@ -2962,7 +3036,7 @@ function MediaPlayerPlaybackSpeedDial(
 												key="current"
 												type="button"
 												layout="position"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: 0.13, ease: "easeOut" }}
@@ -3005,7 +3079,7 @@ function MediaPlayerPlaybackSpeedDial(
 									</motion.div>
 								)}
 							</motion.div>
-						</motion.div>
+						</EnteringDiv>
 					)}
 				</AnimatePresence>
 			</div>

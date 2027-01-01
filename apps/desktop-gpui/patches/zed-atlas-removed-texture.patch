@@ -1,0 +1,160 @@
+diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atlas.rs
+--- a/crates/gpui_wgpu/src/wgpu_atlas.rs
++++ b/crates/gpui_wgpu/src/wgpu_atlas.rs
+@@ -103,12 +103,22 @@
+         lock.flush_uploads();
+     }
+ 
+-    pub fn get_texture_info(&self, id: AtlasTextureId) -> WgpuTextureInfo {
++    /// The view of an atlas texture, or `None` once every tile on it has been
++    /// removed. A scene drawn before `Window::drop_image` freed one of its
++    /// textures can still be presented again, or replayed by a cached view;
++    /// its sprites on that texture are skipped, as a removed stream's are.
++    pub fn get_texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
++        if id.kind == AtlasTextureKind::Stream {
++            return None;
++        }
+         let lock = self.0.lock();
+-        let texture = &lock.storage[id];
+-        WgpuTextureInfo {
++        let texture = lock.storage[id.kind]
++            .textures
++            .get(id.index as usize)?
++            .as_ref()?;
++        Some(WgpuTextureInfo {
+             view: texture.view.clone(),
+-        }
++        })
+     }
+ 
+     /// The view of a streaming image's texture, or `None` once the stream has
+@@ -480,21 +490,6 @@
+     }
+ }
+ 
+-impl ops::Index<AtlasTextureId> for WgpuAtlasStorage {
+-    type Output = WgpuAtlasTexture;
+-    fn index(&self, id: AtlasTextureId) -> &Self::Output {
+-        let textures = match id.kind {
+-            AtlasTextureKind::Monochrome => &self.monochrome_textures,
+-            AtlasTextureKind::Subpixel => &self.subpixel_textures,
+-            AtlasTextureKind::Polychrome => &self.polychrome_textures,
+-            AtlasTextureKind::Stream => unreachable!(),
+-        };
+-        textures[id.index as usize]
+-            .as_ref()
+-            .expect("texture must exist")
+-    }
+-}
+-
+ impl WgpuAtlasStream {
+     fn write(&mut self, queue: &wgpu::Queue, frame: &StreamFrame) {
+         let width = self.size.width.0 as u32;
+@@ -660,6 +655,70 @@
+         Ok(())
+     }
+ 
++    #[test]
++    fn texture_info_is_none_once_its_last_tile_is_removed() -> anyhow::Result<()> {
++        let (device, queue) = test_device_and_queue()?;
++        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
++        let key = AtlasKey::Image(RenderImageParams {
++            image_id: ImageId(1),
++            frame_index: 0,
++        });
++        let size = Size {
++            width: DevicePixels(1),
++            height: DevicePixels(1),
++        };
++        let tile = atlas
++            .get_or_insert_with(&key, &mut || {
++                Ok(Some((size, Cow::Owned(vec![0, 0, 0, 255]))))
++            })?
++            .expect("tile should be created");
++        assert!(atlas.get_texture_info(tile.texture_id).is_some());
++
++        // A scene drawn before the image was dropped still names the
++        // texture. Before the fix, looking it up panicked.
++        atlas.remove(&key);
++        assert!(atlas.get_texture_info(tile.texture_id).is_none());
++        Ok(())
++    }
++
++    #[test]
++    fn a_freed_image_is_drawn_again_once_it_is_requested_again() -> anyhow::Result<()> {
++        let (device, queue) = test_device_and_queue()?;
++        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
++        let key = AtlasKey::Image(RenderImageParams {
++            image_id: ImageId(1),
++            frame_index: 0,
++        });
++        let size = Size {
++            width: DevicePixels(1),
++            height: DevicePixels(1),
++        };
++        let mut build = || Ok(Some((size, Cow::Owned(vec![0, 0, 255, 255]))));
++        let first = atlas
++            .get_or_insert_with(&key, &mut build)?
++            .expect("tile should be created");
++        atlas.before_frame();
++
++        // The image is dropped while a drawn scene still names its texture:
++        // that frame skips the sprite.
++        atlas.remove(&key);
++        assert!(atlas.get_texture_info(first.texture_id).is_none());
++
++        // The next frame paints the image again: it gets a texture of its
++        // own, uploaded before that frame draws, and nothing stays blank.
++        let again = atlas
++            .get_or_insert_with(&key, &mut build)?
++            .expect("tile should be created again");
++        atlas.before_frame();
++        assert!(atlas.get_texture_info(again.texture_id).is_some());
++        assert!(
++            atlas
++                .get_or_insert_with(&key, &mut || anyhow::bail!("the image is already in the atlas"))?
++                .is_some()
++        );
++        Ok(())
++    }
++
+     #[test]
+     fn remove_deallocates_tile_space_for_reuse() -> anyhow::Result<()> {
+         let (device, queue) = test_device_and_queue()?;
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -1858,7 +1858,9 @@
+         instance_offset: &mut u64,
+         pass: &mut wgpu::RenderPass<'_>,
+     ) -> bool {
+-        let tex_info = self.atlas.get_texture_info(texture_id);
++        let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++            return true;
++        };
+         let data = unsafe { Self::instance_bytes(sprites) };
+         self.draw_instances_with_texture(
+             data,
+@@ -1877,7 +1879,9 @@
+         instance_offset: &mut u64,
+         pass: &mut wgpu::RenderPass<'_>,
+     ) -> bool {
+-        let tex_info = self.atlas.get_texture_info(texture_id);
++        let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++            return true;
++        };
+         let data = unsafe { Self::instance_bytes(sprites) };
+         let resources = self.resources();
+         let pipeline = resources
+@@ -1908,7 +1912,10 @@
+             };
+             tex_info
+         } else {
+-            self.atlas.get_texture_info(texture_id)
++            let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++                return true;
++            };
++            tex_info
+         };
+         let data = unsafe { Self::instance_bytes(sprites) };
+         self.draw_instances_with_texture(

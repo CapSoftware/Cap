@@ -200,10 +200,15 @@ pub(crate) mod tests {
                             cursor: None,
                             keyboard: None,
                             display_notch: None,
+                            audio_only: false,
+                            cursor_shape_version: None,
                         })
                         .collect(),
                     cursors: Default::default(),
                     status: Some(StudioRecordingStatus::Complete),
+                    cursor_shape_version: 0,
+                    audio_only: false,
+                    blank: false,
                 },
             })),
         }

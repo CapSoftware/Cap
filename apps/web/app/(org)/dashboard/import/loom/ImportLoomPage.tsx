@@ -30,7 +30,7 @@ import { faFileCsv } from "@fortawesome/free-solid-svg-icons/faFileCsv";
 import { faLink } from "@fortawesome/free-solid-svg-icons/faLink";
 import { faTriangleExclamation } from "@fortawesome/free-solid-svg-icons/faTriangleExclamation";
 import { faUpload } from "@fortawesome/free-solid-svg-icons/faUpload";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { motion } from "framer-motion";
 import Link from "next/link";
@@ -54,6 +54,7 @@ import {
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { UpgradeModal } from "@/components/UpgradeModal";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	formatLoomCsvCell,
 	isLoomCsvResultsFile,
@@ -74,6 +75,7 @@ import {
 } from "@/lib/permissions/roles";
 import { LoomAgentPromptRow } from "./LoomAgentPromptRow";
 import { LoomConciergeRow } from "./LoomConciergeRow";
+import { LoomImportStatus } from "./LoomImportStatus";
 
 type Mode = "single" | "csv";
 
@@ -194,9 +196,10 @@ function retryableBatchRows(
 }
 
 function importErrorMessage(error: unknown) {
-	return error instanceof Error && error.message
-		? error.message
-		: "The import request failed for this batch.";
+	return getClientErrorMessage(
+		error,
+		"The import request failed for this batch.",
+	);
 }
 
 function buildResultsCsv(
@@ -300,6 +303,7 @@ export const ImportLoomPage = ({
 }) => {
 	const { user, activeOrganization, spacesData } = useDashboardContext();
 	const router = useRouter();
+	const queryClient = useQueryClient();
 	const searchParams = useSearchParams();
 	const prefilledLoomUrl = searchParams?.get("url")?.trim() ?? "";
 	const prefilledMode: Mode =
@@ -541,9 +545,7 @@ export const ImportLoomPage = ({
 			setResult(null);
 			setCsvImportProgress(0);
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Could not parse CSV.",
-			);
+			toast.error(getClientErrorMessage(error, "Could not parse CSV."));
 		}
 	};
 
@@ -670,6 +672,9 @@ export const ImportLoomPage = ({
 					)} started.`,
 				);
 				router.refresh();
+				void queryClient.invalidateQueries({
+					queryKey: ["loom-import-overview"],
+				});
 			} else {
 				toast.error(finalResult.error || "No Loom videos were imported.");
 			}
@@ -1240,6 +1245,12 @@ export const ImportLoomPage = ({
 							</div>
 						)}
 					</div>
+				)}
+
+				{canUseCsvImport && activeOrganization?.organization.id && (
+					<LoomImportStatus
+						organizationId={activeOrganization.organization.id}
+					/>
 				)}
 
 				{canUseCsvImport &&

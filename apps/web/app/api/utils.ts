@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
 import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
 import { isCrossSiteCookieWrite } from "@cap/database/auth/request-site";
 import type { getCurrentUser } from "@cap/database/auth/session";
@@ -9,8 +10,9 @@ import {
 	developerVideos,
 	users,
 } from "@cap/database/schema";
+import type { DeveloperKeyMode } from "@cap/database/types";
 import { buildEnv } from "@cap/env";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { createMiddleware } from "hono/factory";
@@ -21,7 +23,7 @@ import {
 	apiMethodNotAllowedBody,
 	apiNotFoundBody,
 } from "@/lib/api-errors";
-import { hashKey } from "@/lib/developer-key-hash";
+import { keyHashCandidates } from "@/lib/developer-key-hash";
 import {
 	DEVELOPER_KEY_REQUESTS_PER_MINUTE,
 	DEVELOPER_OWNER_REQUESTS_PER_MINUTE,
@@ -38,6 +40,7 @@ import {
 	uploadTokenRefusal,
 	verifyDeveloperUploadToken,
 } from "@/lib/developer-upload-token";
+import { developerKeyMode } from "@/lib/infra-test-mode";
 import {
 	isRateLimited,
 	RATE_LIMIT_IDS,
@@ -318,17 +321,24 @@ const bearerCredential = (c: Context) =>
 // credential outside this shape is refused without being hashed or looked up.
 const SECRET_KEY_SHAPE = /^csk_[A-Za-z0-9_-]{1,124}$/;
 
-type DeveloperSecretKey = { appId: string; keyId: string; ownerId: string };
+type DeveloperSecretKey = {
+	appId: string;
+	keyId: string;
+	ownerId: string;
+	mode: DeveloperKeyMode;
+};
 
 async function findDeveloperSecretKey(
 	credential: string,
 ): Promise<DeveloperSecretKey | null> {
-	const keyHash = await hashKey(credential);
+	const keyHashes = await keyHashCandidates(credential);
 	const [row] = await db()
 		.select({
 			appId: developerApps.id,
 			keyId: developerApiKeys.id,
 			ownerId: developerApps.ownerId,
+			ownerEmail: users.email,
+			mode: developerApiKeys.mode,
 		})
 		.from(developerApiKeys)
 		.innerJoin(
@@ -338,17 +348,22 @@ async function findDeveloperSecretKey(
 				isNull(developerApps.deletedAt),
 			),
 		)
+		.innerJoin(users, eq(developerApps.ownerId, users.id))
 		.where(
 			and(
-				eq(developerApiKeys.keyHash, keyHash),
+				inArray(developerApiKeys.keyHash, keyHashes),
 				eq(developerApiKeys.keyType, "secret"),
 				isNull(developerApiKeys.revokedAt),
 			),
 		)
 		.limit(1);
-	if (!row) return null;
-	debouncedLastUsedUpdate(keyHash);
-	return row;
+	if (!row || isBlockedAccountEmail(row.ownerEmail)) return null;
+	// The prefix and the stored mode must agree, so a key can never act in
+	// the other mode whatever its row says.
+	const mode = row.mode === "test" ? "test" : "live";
+	if (mode !== developerKeyMode(credential)) return null;
+	debouncedLastUsedUpdate(row.keyId);
+	return { appId: row.appId, keyId: row.keyId, ownerId: row.ownerId, mode };
 }
 
 const unknownSecretKey = () =>
@@ -363,6 +378,7 @@ type DeveloperSecretVariables = {
 	developerKeyId: string;
 	developerOwnerId: string;
 	developerKeyType: "secret";
+	developerKeyMode: DeveloperKeyMode;
 };
 
 // Every path that accepts a secret key sets the same variables, so a route
@@ -375,6 +391,7 @@ function setDeveloperSecretKey(
 	c.set("developerKeyId", key.keyId);
 	c.set("developerOwnerId", key.ownerId);
 	c.set("developerKeyType", "secret");
+	c.set("developerKeyMode", key.mode);
 }
 
 // A request without a well formed key costs nothing here and is answered by
@@ -467,19 +484,19 @@ export const developerUploadRateLimiter = createMiddleware(async (c, next) => {
 const LAST_USED_DEBOUNCE_MS = 5 * 60 * 1000;
 const lastUsedWriteTimes = new Map<string, number>();
 
-function debouncedLastUsedUpdate(keyHash: string) {
+function debouncedLastUsedUpdate(keyId: string) {
 	const now = Date.now();
-	const lastWrite = lastUsedWriteTimes.get(keyHash);
+	const lastWrite = lastUsedWriteTimes.get(keyId);
 	if (lastWrite && now - lastWrite < LAST_USED_DEBOUNCE_MS) return;
-	lastUsedWriteTimes.set(keyHash, now);
+	lastUsedWriteTimes.set(keyId, now);
 	db()
 		.update(developerApiKeys)
 		.set({ lastUsedAt: new Date() })
-		.where(eq(developerApiKeys.keyHash, keyHash))
+		.where(eq(developerApiKeys.id, keyId))
 		.catch((err) => console.error("Failed to update lastUsedAt:", err));
 }
 
-async function getAuth(c: Context) {
+export async function getAuth(c: Context) {
 	const authHeader = c.req.header("authorization")?.split(" ")[1];
 
 	let user: Awaited<ReturnType<typeof getCurrentUser>> | undefined;
@@ -489,7 +506,7 @@ async function getAuth(c: Context) {
 			.select()
 			.from(users)
 			.leftJoin(authApiKeys, eq(users.id, authApiKeys.userId))
-			.where(eq(authApiKeys.id, authHeader));
+			.where(authApiKeyRowFor(authHeader));
 		user = res[0]?.users;
 		if (user && isBlockedAccountEmail(user.email)) user = undefined;
 	} else if (!isCrossSiteCookieWrite(c.req.raw)) {
@@ -607,6 +624,7 @@ export const withDeveloperUploadToken = createMiddleware<{
 			deletedAt: developerVideos.deletedAt,
 			keyId: developerApiKeys.id,
 			keyRevokedAt: developerApiKeys.revokedAt,
+			ownerEmail: users.email,
 		})
 		.from(developerVideos)
 		.innerJoin(
@@ -616,6 +634,7 @@ export const withDeveloperUploadToken = createMiddleware<{
 				isNull(developerApps.deletedAt),
 			),
 		)
+		.innerJoin(users, eq(developerApps.ownerId, users.id))
 		.leftJoin(
 			developerApiKeys,
 			and(
@@ -640,6 +659,10 @@ export const withDeveloperUploadToken = createMiddleware<{
 		);
 	}
 
+	if (isBlockedAccountEmail(video.ownerEmail)) {
+		return c.json(uploadTokenRefusal("invalid"), 401);
+	}
+
 	if (keyId === undefined) {
 		const [revoked] = await db()
 			.select({ id: developerApiKeys.id })
@@ -648,6 +671,7 @@ export const withDeveloperUploadToken = createMiddleware<{
 				and(
 					eq(developerApiKeys.appId, appId),
 					eq(developerApiKeys.keyType, "secret"),
+					eq(developerApiKeys.mode, "live"),
 					gt(
 						developerApiKeys.revokedAt,
 						new Date(check.token.expiresAt - UPLOAD_TOKEN_MAX_SECONDS * 1000),

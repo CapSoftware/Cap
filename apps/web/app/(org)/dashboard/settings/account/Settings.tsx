@@ -13,7 +13,7 @@ import {
 import { type ImageUpload, Organisation } from "@cap/web-domain";
 import { useMutation } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Effect, Option } from "effect";
+import { Effect, Exit, Option } from "effect";
 import { LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
@@ -29,10 +29,17 @@ import {
 	SettingsSection,
 	settingsFieldClass,
 } from "../organization/_components/settings-ui";
+import { ChangeEmail } from "./components/ChangeEmail";
 import { ProfileImage } from "./components/ProfileImage";
 import { patchAccountSettings, signOutAllDevices } from "./server";
 
-export const Settings = () => {
+export const Settings = ({
+	canUsePasskey = false,
+	emailManaged = false,
+}: {
+	canUsePasskey?: boolean;
+	emailManaged?: boolean;
+}) => {
 	const router = useRouter();
 	const { organizationData, user } = useDashboardContext();
 	const [firstName, setFirstName] = useState(user?.name || "");
@@ -63,16 +70,18 @@ export const Settings = () => {
 	}, [initialProfileImage, profileImageOverride]);
 
 	// Track if form has unsaved changes
+	const savedFirstName = user?.name || "";
+	const savedLastName = user?.lastName || "";
 	const hasChanges =
-		firstName !== (user?.name || "") ||
-		lastName !== (user?.lastName || "") ||
-		defaultOrgId !== user?.defaultOrgId;
+		(firstName !== savedFirstName && firstName.trim() !== savedFirstName) ||
+		(lastName !== savedLastName && lastName.trim() !== savedLastName) ||
+		defaultOrgId !== (user?.defaultOrgId || undefined);
 
 	const { mutate: updateName, isPending: updateNamePending } = useMutation({
 		mutationFn: async () => {
 			await patchAccountSettings(
 				firstName.trim(),
-				lastName.trim() ? lastName.trim() : undefined,
+				lastName.trim(),
 				defaultOrgId,
 			);
 		},
@@ -133,6 +142,8 @@ export const Settings = () => {
 		onError: (error) => {
 			console.error("Error uploading profile image:", error);
 			setProfileImageOverride(undefined);
+			// The new image can be saved even when removing the old one fails.
+			router.refresh();
 			toast.error(
 				error instanceof Error
 					? error.message
@@ -163,11 +174,12 @@ export const Settings = () => {
 		uploadProfileImageMutation.isPending ||
 		removeProfileImageMutation.isPending;
 
-	const handleProfileImageChange = (file: File | null) => {
-		if (!file || isProfileImageMutating) {
+	const handleProfileImageChange = async (file: File) => {
+		if (isProfileImageMutating) {
 			return;
 		}
-		uploadProfileImageMutation.mutate(file);
+		const result = await uploadProfileImageMutation.mutateAsync(file);
+		if (Exit.isFailure(result)) throw result.cause;
 	};
 
 	const handleProfileImageRemove = () => {
@@ -234,19 +246,31 @@ export const Settings = () => {
 							title={
 								<label htmlFor={contactEmailId}>Contact email address</label>
 							}
-							description="This is the email address you used to sign up to Cap with."
+							description={
+								emailManaged
+									? "Your organization manages this address."
+									: "This is the email address you sign in to Cap with."
+							}
 							control={
-								<Input
-									type="email"
-									className={clsx(
-										settingsFieldClass,
-										"w-full sm:w-[17rem] disabled:bg-gray-2 disabled:text-gray-10",
+								<div className="flex gap-2 w-full sm:w-auto">
+									<Input
+										type="email"
+										className={clsx(
+											settingsFieldClass,
+											"w-full sm:w-[17rem] disabled:bg-gray-2 disabled:text-gray-10",
+										)}
+										value={user?.email as string}
+										id={contactEmailId}
+										name="contactEmail"
+										disabled
+									/>
+									{!emailManaged && user?.email && (
+										<ChangeEmail
+											email={user.email}
+											canUsePasskey={canUsePasskey}
+										/>
 									)}
-									value={user?.email as string}
-									id={contactEmailId}
-									name="contactEmail"
-									disabled
-								/>
+								</div>
 							}
 						/>
 						<SettingsRow
@@ -299,7 +323,7 @@ export const Settings = () => {
 				<SettingsCard>
 					<SettingsRow
 						title="Sign out of all devices"
-						description="Invalidate every Cap web session, desktop app authentication token, and CLI API key connected to your account."
+						description="Invalidate every Cap web session, desktop app authentication token, CLI API key, and passkey connected to your account."
 						control={
 							<Button
 								type="button"
@@ -322,7 +346,7 @@ export const Settings = () => {
 				<DialogContent>
 					<DialogHeader
 						icon={<LogOut className="size-4" />}
-						description="This will immediately invalidate existing Cap web sessions, desktop session tokens, desktop API keys, and CLI API keys for your account."
+						description="This will immediately invalidate existing Cap web sessions, desktop session tokens, desktop API keys, CLI API keys, and passkeys for your account."
 					>
 						<DialogTitle>Sign out of all devices?</DialogTitle>
 					</DialogHeader>

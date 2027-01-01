@@ -123,13 +123,11 @@ export async function updateSpace(formData: FormData) {
 
 	await db().update(spaces).set(spaceUpdate).where(eq(spaces.id, id));
 
-	const organizationMemberIds = await filterUsersInOrganization(
+	// The creator stays an admin only while they are still in the organization.
+	const memberIds = await filterUsersInOrganization(
 		access.organizationId,
 		access.organizationOwnerId,
-		members,
-	);
-	const memberIds = Array.from(
-		new Set([...organizationMemberIds, space.createdById]),
+		[...members, space.createdById],
 	);
 	const existingMembers = await db()
 		.select({ userId: spaceMembers.userId, role: spaceMembers.role })
@@ -143,22 +141,23 @@ export async function updateSpace(formData: FormData) {
 	);
 
 	await db().delete(spaceMembers).where(eq(spaceMembers.spaceId, id));
-	await db()
-		.insert(spaceMembers)
-		.values(
-			memberIds.map((userId) => {
-				const role: SpaceMemberRole =
-					userId === space.createdById
-						? "admin"
-						: (existingRoleByUserId.get(userId) ?? "member");
-				return {
-					id: SpaceMemberId.make(nanoId()),
-					spaceId: id,
-					userId,
-					role,
-				};
-			}),
-		);
+	if (memberIds.length > 0)
+		await db()
+			.insert(spaceMembers)
+			.values(
+				memberIds.map((userId) => {
+					const role: SpaceMemberRole =
+						userId === space.createdById
+							? "admin"
+							: (existingRoleByUserId.get(userId) ?? "member");
+					return {
+						id: SpaceMemberId.make(nanoId()),
+						spaceId: id,
+						userId,
+						role,
+					};
+				}),
+			);
 
 	if (formData.get("removeIcon") === "true") {
 		const spaceArr = await db().select().from(spaces).where(eq(spaces.id, id));

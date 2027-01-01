@@ -5,7 +5,8 @@ import type { ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, useReducedMotion } from "motion/react";
+import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -24,6 +25,7 @@ import {
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
+import type { SpaceUpNext } from "@/lib/space-up-next";
 import {
 	VideoStatusNotFoundError,
 	videoStatusQueryOptions,
@@ -31,11 +33,13 @@ import {
 import { CaptionProvider } from "./_components/CaptionContext";
 import { DashboardBackLink } from "./_components/DashboardBackLink";
 import { seekLength } from "./_components/early-length";
+import { entering } from "./_components/MotionFeatures";
 import { PlaybackProvider } from "./_components/playback/PlaybackContext";
 import { RelativeTime } from "./_components/RelativeTime";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
+import type { RenderedSummary } from "./_components/SummaryText";
 import { Toolbar } from "./_components/Toolbar";
 import { formatTimeAgo } from "./_components/tabs/Activity/utils";
 import { TimelineSkeleton } from "./_components/timeline/TimelineSkeleton";
@@ -45,9 +49,8 @@ import type { VideoData } from "./types";
 const importTimelineView = () => import("./_components/timeline/TimelineView");
 const TimelineView = dynamic(importTimelineView, { ssr: false });
 
-// Carries react-markdown; split out and only rendered once AI data actually
-// exists, so videos without a summary never download it. SSR still renders
-// the summary into the initial HTML when the data is already there.
+// Only rendered once AI data exists, so videos without any never download it.
+// SSR still renders it into the initial HTML when the data is already there.
 const SummaryChapters = dynamic(() => import("./_components/SummaryChapters"));
 
 /**
@@ -186,15 +189,16 @@ type TranscriptionStatus =
 
 interface ShareProps {
 	data: VideoData;
+	upNext?: Promise<SpaceUpNext | null> | null;
 	initialPlaybackUrl?: Promise<string | null>;
 	serverPlaybackUrl?: string | null;
+	posterUrl?: string | null;
 	comments: MaybePromise<CommentWithAuthor[]>;
 	views: MaybePromise<number>;
 	screenshotImageUrl?: string | null;
 	customDomain: string | null;
 	domainVerified: boolean;
 	videoSettings?: OrganizationSettings | null;
-	userOrganizations?: { id: string; name: string }[];
 	viewerId?: string | null;
 	isEditProcessing: boolean;
 	recordingStopped?: boolean;
@@ -206,6 +210,7 @@ interface ShareProps {
 		chapters?: { title: string; start: number }[] | null;
 		aiGenerationStatus?: AiGenerationStatus | null;
 	} | null;
+	renderedSummary?: RenderedSummary | null;
 	aiGenerationAvailable: boolean;
 	transcriptionGenerationAvailable: boolean;
 	/** Server-resolved `?view=` so the first paint already has the right layout. */
@@ -324,10 +329,12 @@ export const Share = ({
 	data,
 	initialPlaybackUrl,
 	serverPlaybackUrl = null,
+	posterUrl = null,
 	comments,
 	views,
 	screenshotImageUrl,
 	initialAiData,
+	renderedSummary,
 	videoSettings,
 	viewerId,
 	isEditProcessing,
@@ -342,6 +349,7 @@ export const Share = ({
 	viewerSignedIn = false,
 	header,
 	dashboardDestination = null,
+	upNext = null,
 }: ShareProps) => {
 	const isScreenshot = data.isScreenshot === true;
 	// Memoized: a fresh Date each render would defeat the memoized `data`
@@ -582,6 +590,7 @@ export const Share = ({
 		startTransition(() => {
 			setCommentsData((prev) => [...prev, realComment]);
 		});
+		if (realComment.parentCommentId) return;
 		setTimeout(() => {
 			activityRef.current?.scrollToBottom();
 		}, 100);
@@ -622,7 +631,8 @@ export const Share = ({
 	const timelineAvailable =
 		!isScreenshot &&
 		!areCommentStampsDisabled &&
-		data.ownerIsOverShareLimit !== true;
+		data.ownerIsOverShareLimit !== true &&
+		data.ownerIsOverDurationLimit !== true;
 
 	// Where the timeline's filmstrip frames come from. Mirrors the source split
 	// in `ShareVideo`: instant recordings have a result.mp4 a bare <video> can
@@ -969,6 +979,7 @@ export const Share = ({
 													<ShareVideo
 														initialPlaybackUrl={initialPlaybackUrl}
 														serverPlaybackUrl={serverPlaybackUrl}
+														posterUrl={posterUrl}
 														data={shareVideoData}
 														comments={comments}
 														areChaptersDisabled={areChaptersDisabled}
@@ -1007,6 +1018,7 @@ export const Share = ({
 														defaultPlaybackSpeed={defaultPlaybackSpeed}
 														viewerIsOwner={viewerId === data.owner.id}
 														callToAction={data.callToAction}
+														upNext={upNext}
 														ref={playerRef}
 													/>
 												)}
@@ -1019,7 +1031,7 @@ export const Share = ({
 											<motion.div
 												key="toolbar"
 												className="lg:col-span-full lg:row-start-2"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
@@ -1099,7 +1111,7 @@ export const Share = ({
 											<motion.div
 												key="summary"
 												className="hidden lg:block lg:col-span-full lg:row-start-3"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
@@ -1150,6 +1162,7 @@ export const Share = ({
 															handleSeek={handleSeek}
 															aiData={aiData}
 															aiLoading={aiLoading}
+															renderedSummary={renderedSummary}
 														/>
 													)}
 											</motion.div>
@@ -1198,6 +1211,7 @@ export const Share = ({
 									isScreenshot={isScreenshot}
 									videoId={data.id}
 									aiData={aiData}
+									renderedSummary={renderedSummary}
 									aiGenerationEnabled={aiGenerationAvailable}
 									recordingStopped={recordingStopped}
 									canRecordMedia={canRecordMedia}

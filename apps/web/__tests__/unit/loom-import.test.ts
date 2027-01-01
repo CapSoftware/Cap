@@ -60,6 +60,7 @@ vi.mock("@cap/database/helpers", () => ({
 }));
 
 vi.mock("@cap/database/schema", () => ({
+	agentApiOperations: { id: "operationId", state: "operationState" },
 	folders: {
 		id: "folderId",
 		name: "folderName",
@@ -138,6 +139,7 @@ vi.mock("@cap/database/schema", () => ({
 		thirdPartyStripeSubscriptionId: "thirdPartyStripeSubscriptionId",
 	},
 	videos: {
+		ownerId: "videoOwnerId",
 		id: "id",
 		orgId: "orgId",
 	},
@@ -375,6 +377,229 @@ describe("importFromLoom", () => {
 			id: "user-123",
 		});
 		vi.stubGlobal("fetch", vi.fn());
+	});
+
+	describe("agent import retries", () => {
+		const restartExistingLoomImport = async (
+			request: Parameters<
+				typeof import("@/lib/loom-csv-import").restartExistingLoomImport
+			>[0],
+		) =>
+			(await import("@/lib/loom-csv-import")).restartExistingLoomImport(
+				request,
+			);
+		const input = {
+			loomVideoId: "loom-abc1234567",
+			orgId: "org-1" as Organisation.OrganisationId,
+			ownerId: "user-123" as import("@cap/web-domain").User.UserId,
+			agent: {
+				operationId: "retry-operation",
+				requestHash: "first-request",
+				initialVideoId: "new-film" as import("@cap/web-domain").Video.VideoId,
+			},
+		};
+		const failed = {
+			videoId: "existing-video",
+			ownerId: "user-123",
+			bucketId: "bucket-1",
+			phase: "error",
+			rawFileKey: "original-key",
+			uploadUpdatedAt: new Date(),
+		};
+		const lock = (
+			rows: { id: string; metadata?: { loomImportRun: { runId: string } } }[],
+		) => ({
+			limit: () => ({ for: async () => rows }),
+		});
+
+		it("queues an operation on the claimed upload and passes its ID to the workflow", async () => {
+			whereMock
+				.mockResolvedValueOnce([failed])
+				.mockReturnValueOnce(withLimit([]))
+				.mockReturnValueOnce(lock([{ id: failed.videoId }]))
+				.mockResolvedValueOnce([{ affectedRows: 1 }]);
+			await expect(restartExistingLoomImport(input)).resolves.toEqual({
+				success: true,
+				videoId: failed.videoId,
+			});
+			expect(mockDb.insert).toHaveBeenCalledTimes(1);
+			expect(valuesMock).toHaveBeenCalledWith(
+				expect.objectContaining({
+					id: input.agent.operationId,
+					userId: input.ownerId,
+					kind: "import_loom",
+					resourceId: input.orgId,
+					resultResourceId: failed.videoId,
+					payload: expect.objectContaining({
+						videoId: failed.videoId,
+						ownerId: input.ownerId,
+					}),
+				}),
+			);
+			expect(startMock).toHaveBeenCalledWith(expect.anything(), [
+				expect.objectContaining({
+					videoId: failed.videoId,
+					userId: input.ownerId,
+					bucketId: failed.bucketId,
+					rawFileKey: failed.rawFileKey,
+					reuseExistingRawUpload: true,
+					agentOperationId: input.agent.operationId,
+				}),
+			]);
+			expect(fetch).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			{ phase: "complete" },
+			{ phase: "processing" },
+			{ ownerId: "other-user" },
+		])("leaves a duplicate untouched: %j", async (override) => {
+			whereMock
+				.mockResolvedValueOnce([{ ...failed, ...override }])
+				.mockReturnValueOnce(withLimit([]));
+			await expect(restartExistingLoomImport(input)).resolves.toMatchObject({
+				success: false,
+			});
+			expect(mockDb.transaction).not.toHaveBeenCalled();
+			expect(startMock).not.toHaveBeenCalled();
+		});
+
+		it.each(["uploading", "processing", null, "error"])(
+			"leaves the original key to the first import handler at phase %s",
+			async (phase) => {
+				whereMock
+					.mockResolvedValueOnce([
+						{ ...failed, videoId: input.agent.initialVideoId, phase },
+					])
+					.mockReturnValueOnce(withLimit([]));
+				await expect(restartExistingLoomImport(input)).resolves.toBeNull();
+				expect(mockDb.transaction).not.toHaveBeenCalled();
+			},
+		);
+
+		it.each(["processing", null, "error"])(
+			"recovers a committed retry after an uncertain queue response at phase %s",
+			async (phase) => {
+				whereMock
+					.mockResolvedValueOnce([{ ...failed, phase }])
+					.mockReturnValueOnce(
+						withLimit([
+							{
+								orgId: input.orgId,
+								videoId: failed.videoId,
+								payload: { requestHash: input.agent.requestHash },
+							},
+						]),
+					);
+				await expect(restartExistingLoomImport(input)).resolves.toEqual({
+					success: true,
+					videoId: failed.videoId,
+				});
+				expect(getLoomImportRunStateMock).not.toHaveBeenCalled();
+				expect(mockDb.transaction).not.toHaveBeenCalled();
+				expect(startMock).not.toHaveBeenCalled();
+			},
+		);
+
+		it.each(["new-film", failed.videoId])(
+			"checks the request before reusing the operation for %s",
+			async (videoId) => {
+				whereMock
+					.mockResolvedValueOnce([{ ...failed, videoId }])
+					.mockReturnValueOnce(
+						withLimit([
+							{
+								orgId: input.orgId,
+								videoId,
+								payload: { requestHash: "other" },
+							},
+						]),
+					);
+				await expect(restartExistingLoomImport(input)).resolves.toMatchObject({
+					success: false,
+					errorCode: "idempotency_conflict",
+				});
+				expect(startMock).not.toHaveBeenCalled();
+			},
+		);
+		it("rejects a run that changed while checking the previous workflow", async () => {
+			whereMock
+				.mockResolvedValueOnce([failed])
+				.mockReturnValueOnce(withLimit([]))
+				.mockReturnValueOnce(
+					lock([
+						{
+							id: failed.videoId,
+							metadata: { loomImportRun: { runId: "changed" } },
+						},
+					]),
+				);
+			await expect(restartExistingLoomImport(input)).resolves.toMatchObject({
+				success: false,
+			});
+			expect(mockDb.update).not.toHaveBeenCalled();
+			expect(startMock).not.toHaveBeenCalled();
+		});
+
+		it.each(["active", "pending", "unconfirmed"])(
+			"does not restart a %s workflow",
+			async (state) => {
+				whereMock
+					.mockResolvedValueOnce([failed])
+					.mockReturnValueOnce(withLimit([]));
+				getLoomImportRunStateMock.mockResolvedValueOnce(state);
+				await expect(restartExistingLoomImport(input)).resolves.toMatchObject({
+					success: false,
+				});
+				expect(mockDb.transaction).not.toHaveBeenCalled();
+			},
+		);
+
+		it.each([false, true])(
+			"does not queue after the mapping or claim changes: %s",
+			async (mapped) => {
+				whereMock
+					.mockResolvedValueOnce([failed])
+					.mockReturnValueOnce(withLimit([]))
+					.mockReturnValueOnce(lock(mapped ? [{ id: failed.videoId }] : []))
+					.mockResolvedValueOnce([{ affectedRows: 0 }]);
+				await expect(restartExistingLoomImport(input)).resolves.toMatchObject({
+					success: false,
+				});
+				expect(mockDb.insert).not.toHaveBeenCalled();
+				expect(startMock).not.toHaveBeenCalled();
+			},
+		);
+
+		it("does not provision a different owner or change the destination", async () => {
+			whereMock
+				.mockResolvedValueOnce([failed])
+				.mockReturnValueOnce(withLimit([{ userId: "other-user" }]))
+				.mockReturnValueOnce(withLimit([]));
+			await expect(
+				restartExistingLoomImport({
+					...input,
+					agent: { ...input.agent, ownerEmail: "other@example.org" },
+				}),
+			).resolves.toMatchObject({ success: false });
+			whereMock
+				.mockResolvedValueOnce([failed])
+				.mockReturnValueOnce(withLimit([]))
+				.mockReturnValueOnce(lock([{ id: failed.videoId }]))
+				.mockReturnValueOnce(withLimit([]));
+			await expect(
+				restartExistingLoomImport({
+					...input,
+					agent: { ...input.agent, spaceName: "Elsewhere" },
+				}),
+			).resolves.toMatchObject({
+				success: false,
+				error: "This Loom video isn't in that space.",
+			});
+			expect(mockDb.update).not.toHaveBeenCalled();
+			expect(mockDb.insert).not.toHaveBeenCalled();
+			expect(startMock).not.toHaveBeenCalled();
+		});
 	});
 
 	it("restarts a failed import without creating another video", async () => {
@@ -1086,9 +1311,10 @@ describe("importFromLoom", () => {
 		expect(valuesMock).not.toHaveBeenCalled();
 	});
 
-	it("provisions missing CSV users and starts imports for them", async () => {
+	it("provisions missing CSV users on the importer's domain and starts imports for them", async () => {
 		whereMock
 			.mockReturnValueOnce(withLimit([]))
+			.mockReturnValueOnce(withLimit([{ email: "admin@example.com" }]))
 			.mockReturnValueOnce(withLimit([]))
 			.mockReturnValueOnce(withLimit([]))
 			.mockReturnValueOnce(withLimit([]))
@@ -1185,6 +1411,44 @@ describe("importFromLoom", () => {
 			"video-123",
 			"org-1",
 		);
+	});
+
+	it("asks for an invite first when a CSV owner is outside the importer's domain", async () => {
+		whereMock
+			.mockReturnValueOnce(withLimit([]))
+			.mockReturnValueOnce(withLimit([{ email: "admin@example.com" }]))
+			.mockReturnValueOnce(withLimit([]));
+
+		const fetchMock = vi.mocked(fetch);
+		const { importFromLoomCsv } = await import("@/actions/loom");
+
+		const result = await importFromLoomCsv({
+			orgId: "org-1" as never,
+			rows: [
+				{
+					rowNumber: 2,
+					loomUrl: "https://www.loom.com/share/loom-abc1234567",
+					userEmail: "someone@elsewhere.dev",
+				},
+			],
+		});
+
+		expect(result).toMatchObject({
+			importedCount: 0,
+			failedCount: 1,
+			results: [
+				{
+					rowNumber: 2,
+					userEmail: "someone@elsewhere.dev",
+					success: false,
+					error:
+						"Invite this person to the organization first. Their videos can be imported once they accept.",
+				},
+			],
+		});
+		expect(valuesMock).not.toHaveBeenCalled();
+		expect(mockDb.update).not.toHaveBeenCalled();
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it("imports a CSV row without calling the Vercel firewall", async () => {

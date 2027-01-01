@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { LoomDownloader } from "@/components/tools/LoomDownloader";
 import { ToolsPageTemplate } from "@/components/tools/ToolsPageTemplate";
 import type { ToolPageContent } from "@/components/tools/types";
@@ -12,10 +13,9 @@ const ogImage = ogImageUrl({
 });
 
 export const metadata: Metadata = {
-	title:
-		"Loom Video Downloader — Download Loom Videos Free + Migrate to Cap | Cap",
+	title: "Loom video downloader: download Loom videos | Cap",
 	description:
-		"Download any Loom video for free with Cap's online Loom video downloader. Then migrate your entire Loom library to Cap — the open source Loom alternative — with 20% off using code MIGRATE20.",
+		"Download a Loom video from its share link. Cap is an open source screen recorder with instant share links, and Cap Pro can import Loom videos into Cap.",
 	keywords: [
 		"loom video downloader",
 		"download loom video",
@@ -35,9 +35,9 @@ export const metadata: Metadata = {
 		"switch from loom",
 	],
 	openGraph: {
-		title: "Loom Video Downloader — Free Download + Migrate to Cap",
+		title: "Loom video downloader: download Loom videos | Cap",
 		description:
-			"Download any Loom video for free. Then migrate your whole Loom library to Cap and save 20% with MIGRATE20. Built by Cap, the open source Loom alternative.",
+			"Download a Loom video from its share link. Cap is an open source screen recorder with instant share links, and Cap Pro can import Loom videos into Cap.",
 		url: "https://cap.so/tools/loom-downloader",
 		siteName: "Cap",
 		type: "website",
@@ -52,9 +52,9 @@ export const metadata: Metadata = {
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "Loom Video Downloader — Free Download + Migrate to Cap",
+		title: "Loom video downloader: download Loom videos | Cap",
 		description:
-			"Download any Loom video for free — then migrate your whole library to Cap with 20% off using MIGRATE20.",
+			"Download a Loom video from its share link. Cap is an open source screen recorder with instant share links, and Cap Pro can import Loom videos into Cap.",
 		images: [ogImage],
 	},
 	alternates: {
@@ -176,6 +176,32 @@ export default function LoomDownloaderPage() {
 			<ToolsPageTemplate
 				content={pageContent}
 				toolComponent={<LoomDownloader />}
+				afterFeatures={
+					<section className="px-2 mx-auto mb-12 max-w-[800px] text-center md:mb-20">
+						<h2 className="mb-5 text-2xl font-medium text-gray-800 sm:text-3xl">
+							Move your Loom videos to Cap
+						</h2>
+						<p className="mb-5 text-base leading-relaxed text-gray-600 sm:text-lg">
+							With Cap Pro, you can import a Loom video into Cap by pasting its
+							share link. Organization admins and owners can bulk import Loom
+							videos for their members from a CSV file. Team workspaces come
+							with every Cap plan, including Free, and{" "}
+							<Link
+								href="/pricing#pro"
+								className="font-semibold text-blue-500 transition-colors hover:text-blue-600"
+							>
+								Cap Pro
+							</Link>{" "}
+							is priced per user.
+						</p>
+						<Link
+							href="/migrate-from-loom"
+							className="text-base font-semibold text-blue-500 transition-colors sm:text-lg hover:text-blue-600"
+						>
+							Read the guide to importing Loom videos into Cap
+						</Link>
+					</section>
+				}
 			/>
 		</>
 	);

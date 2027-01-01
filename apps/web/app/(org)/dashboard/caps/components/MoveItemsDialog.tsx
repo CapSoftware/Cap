@@ -21,7 +21,6 @@ import { Option } from "effect";
 import { Folder, FolderPlus, FolderRoot, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
 	getMoveFolderDestinations,
 	getOwnedVideoMoveDestinations,
@@ -42,14 +41,19 @@ import {
 } from "@/app/(org)/dashboard/_components/library-doodles";
 import { useDashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { toast } from "@/components/lazy-toast";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import {
 	buildMoveFolderDestinationRows,
+	MAX_MOVE_ITEMS,
 	type MoveDestinationGroup,
 	type MoveLocation,
 	moveLocationFolderSpaceId,
 	moveLocationKey,
 } from "@/lib/move-items";
+import { chunkIds } from "@/lib/video-archive";
+import { notifyCapsMoved } from "./useCapsMoved";
 
 type MoveItem =
 	| {
@@ -181,14 +185,32 @@ export function MoveItemsDialog({
 		mutationFn: async () => {
 			if (item.type === "videos") {
 				if (!selectedGroup) throw new Error("Select a destination");
-				const placement = {
-					videoIds: item.videoIds,
-					folderId: selectedFolderId,
-					location: selectedGroup.location,
-				};
-				await (ownedVideos
-					? placeOwnedVideos({ ...placement, organizationId })
-					: moveVideos(placement));
+				// "Select all" can hold more Caps than one request accepts. If a
+				// later batch fails, the earlier ones already moved, so say so and
+				// refresh instead of reporting a plain failure.
+				let moved = 0;
+				for (const videoIds of chunkIds(item.videoIds, MAX_MOVE_ITEMS)) {
+					const placement = {
+						videoIds,
+						folderId: selectedFolderId,
+						location: selectedGroup.location,
+					};
+					try {
+						await (ownedVideos
+							? placeOwnedVideos({ ...placement, organizationId })
+							: moveVideos(placement));
+					} catch (error) {
+						if (moved === 0) throw error;
+						if (sameLocation) {
+							notifyCapsMoved(item.videoIds.slice(0, moved));
+						}
+						router.refresh();
+						throw new Error(
+							`Moved ${moved.toLocaleString("en-US")} of ${item.videoIds.length.toLocaleString("en-US")} Caps. Try again to move the rest.`,
+						);
+					}
+					moved += videoIds.length;
+				}
 				return;
 			}
 
@@ -205,6 +227,9 @@ export function MoveItemsDialog({
 					? "Folder moved"
 					: `${count} Cap${count === 1 ? "" : "s"} ${sameLocation ? "moved" : `added to ${selectedGroup?.name}`}`,
 			);
+			if (item.type === "videos" && sameLocation) {
+				notifyCapsMoved(item.videoIds);
+			}
 			onMoved?.();
 			if (item.type === "folder") {
 				queryClient.invalidateQueries({
@@ -215,7 +240,9 @@ export function MoveItemsDialog({
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(error instanceof Error ? error.message : "Move failed");
+			toast.error(
+				getClientErrorMessage(error, "Could not move the selected items."),
+			);
 		},
 	});
 

@@ -23,15 +23,18 @@ impl Card {
     }
 
     pub fn settings_rows(theme: &Theme, children: Vec<AnyElement>) -> Div {
-        let border = theme.settings_border();
         let last = children.len().saturating_sub(1);
         Card::settings(theme, false).flex().flex_col().children(
             children.into_iter().enumerate().map(|(index, child)| {
                 div().child(child).when(index != last, |this| {
-                    this.child(div().mx(px(12.)).h(px(1.)).bg(border))
+                    this.child(Card::settings_divider(theme))
                 })
             }),
         )
+    }
+
+    pub fn settings_divider(theme: &Theme) -> Div {
+        div().mx(px(12.)).h(px(1.)).bg(theme.settings_border())
     }
 
     /// `LIQUID_GLASS_SURFACE_CLASS`: `rounded-2xl border border-gray-12/10
@@ -184,6 +187,8 @@ impl RenderOnce for SettingRow {
     }
 }
 
+const SECTION_DESCRIPTION_MAX_WIDTH: f32 = 560.;
+
 /// `<Section>`: a title (with an optional `Pro` pill), an optional description
 /// and an optional right-aligned slot, above the section's children.
 #[derive(IntoElement)]
@@ -212,7 +217,7 @@ impl Section {
             children,
             pro: false,
             muted: theme.settings_muted(),
-            accent: Hsla::from(theme.blue_9),
+            accent: Hsla::from(theme.editor.accent_fill),
         }
     }
 
@@ -285,6 +290,7 @@ impl RenderOnce for Section {
                             )
                             .children(description.map(|description| {
                                 div()
+                                    .max_w(px(SECTION_DESCRIPTION_MAX_WIDTH))
                                     .text_size(px(12.))
                                     .line_height(px(18.))
                                     .text_color(muted)

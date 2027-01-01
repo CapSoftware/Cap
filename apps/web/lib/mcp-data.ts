@@ -174,6 +174,7 @@ export const getMcpCapContext = async (
 				const [bucket] = yield* storage.getAccessForVideo(loaded.value[0]);
 				const object = yield* bucket.getObject(
 					`${row.ownerId}/${row.id}/transcription.vtt`,
+					{ allowCachedText: true },
 				);
 				return Option.getOrNull(object);
 			}),

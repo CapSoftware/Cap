@@ -1,20 +1,21 @@
-use std::path::PathBuf;
+use std::{
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 
-use cap_recording::{screen_capture::ScreenCaptureTarget, screenshot::capture_screenshot};
+use cap_recording::screenshot::{ScreenshotOptions, capture_screenshot_with_options};
 use clap::Args;
-use scap_targets::{DisplayId, WindowId};
+use image::{DynamicImage, ImageFormat, ImageResult};
 use serde::Serialize;
 
-use crate::{OutputFormat, resolve_format, write_json};
+use crate::{OutputFormat, resolve_format, targets::CaptureTargetArgs, write_json};
 
 #[derive(Args)]
 pub struct Screenshot {
-    /// ID of the screen to capture (see `cap targets screens`)
-    #[arg(long, group = "target")]
-    screen: Option<DisplayId>,
-    /// ID of the window to capture (see `cap targets windows`)
-    #[arg(long, group = "target")]
-    window: Option<WindowId>,
+    #[command(flatten)]
+    target: CaptureTargetArgs,
+    #[arg(long, help = "Skip the desktop's screenshot automation rules")]
+    no_automations: bool,
     /// Output image path (format inferred from extension, e.g. .png)
     #[arg(long)]
     path: PathBuf,
@@ -46,28 +47,21 @@ impl Screenshot {
     }
 
     async fn run_inner(self, format: OutputFormat) -> Result<(), String> {
-        let target = match (self.screen, self.window) {
-            (Some(id), _) => resolve_screen(&id)?,
-            (_, Some(id)) => resolve_window(&id)?,
-            _ => {
-                return Err(
-                    "No target specified; pass --screen <id> or --window <id> (see `cap targets`)"
-                        .to_string(),
-                );
-            }
+        let target = self.target.resolve()?;
+        let options = ScreenshotOptions {
+            #[cfg(windows)]
+            require_window_isolation: true,
         };
-
-        let automation_target = target.clone();
-
-        let image = capture_screenshot(target)
+        let image = capture_screenshot_with_options(target.clone(), options)
             .await
-            .map_err(|e| format!("Screenshot failed: {e}"))?;
+            .map_err(|e| format!("Screenshot failed: {e:#}"))?;
         let (width, height) = (image.width(), image.height());
-        image
-            .save(&self.path)
+        save(&image, &self.path)
             .map_err(|e| format!("Failed to write screenshot to {}: {e}", self.path.display()))?;
 
-        crate::automation::run_screenshot(&self.path, &automation_target).await;
+        if !self.no_automations {
+            crate::automation::run_screenshot(&self.path, &target).await;
+        }
 
         match format {
             OutputFormat::Json => write_json(&ScreenshotResult {
@@ -83,26 +77,44 @@ impl Screenshot {
     }
 }
 
-fn resolve_screen(id: &DisplayId) -> Result<ScreenCaptureTarget, String> {
-    cap_recording::screen_capture::list_displays()
-        .into_iter()
-        .find(|s| &s.0.id == id)
-        .map(|(s, _)| ScreenCaptureTarget::Display { id: s.id })
-        .ok_or_else(|| {
-            let available: Vec<String> = cap_recording::screen_capture::list_displays()
-                .into_iter()
-                .map(|(s, _)| s.id.to_string())
-                .collect();
-            format!("Screen with id '{id}' not found. Available screen ids: {available:?}")
-        })
+// Encoding first keeps an existing file when the format cannot be written.
+fn save(image: &DynamicImage, path: &Path) -> ImageResult<()> {
+    let mut encoded = Cursor::new(Vec::new());
+    image.write_to(&mut encoded, ImageFormat::from_path(path)?)?;
+    std::fs::write(path, encoded.into_inner())?;
+    Ok(())
 }
 
-fn resolve_window(id: &WindowId) -> Result<ScreenCaptureTarget, String> {
-    cap_recording::screen_capture::list_windows()
-        .into_iter()
-        .find(|s| &s.0.id == id)
-        .map(|(s, _)| ScreenCaptureTarget::Window { id: s.id })
-        .ok_or_else(|| {
-            format!("Window with id '{id}' not found. Run `cap targets windows` to list window ids")
-        })
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_save_keeps_the_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = DynamicImage::new_rgba8(4, 3);
+        for name in ["shot.dds", "shot.xyz"] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, "previous contents").unwrap();
+            assert!(save(&image, &path).is_err());
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "previous contents",
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_save_replaces_the_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = DynamicImage::new_rgba8(4, 3);
+        for name in ["shot.png", "shot.jpg"] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, vec![0; 4096]).unwrap();
+            save(&image, &path).unwrap();
+            let saved = image::open(&path).unwrap();
+            assert_eq!((saved.width(), saved.height()), (4, 3), "{name}");
+        }
+    }
 }

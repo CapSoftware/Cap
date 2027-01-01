@@ -26,15 +26,35 @@ vi.mock("@/lib/server", () => ({
 				resolveImageUrl: (url: string) => Effect.succeed(url),
 			}),
 			Effect.provideService(Context.GenericTag("EmbedTestPolicy"), {
-				canView: () => Effect.void,
+				canViewLoaded: () => Effect.void,
 			}),
 			Effect.runPromise,
+		),
+	runPromiseExit: <A, E>(effect: Effect.Effect<A, E, unknown>) =>
+		effect.pipe(
+			Effect.provideService(Context.GenericTag("EmbedTestImages"), {
+				resolveImageUrl: (url: string) => Effect.succeed(url),
+			}),
+			Effect.provideService(Context.GenericTag("EmbedTestPolicy"), {
+				canViewLoaded: () => Effect.void,
+			}),
+			Effect.runPromiseExit,
 		),
 }));
 vi.mock("@/lib/shareable-link-quota", () => ({
 	isVideoOverShareableLinkLimit: async () => false,
 }));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/free-plan-measure-probe", () => ({
+	firstViewDecision: async () => "play",
+	measureFreePlanObjectIfNeeded: vi.fn(),
+}));
+vi.mock("@/lib/share-playback", () => ({
+	canStartPlaybackInHtml: () => false,
+	getCustomThumbnailUrl: async () => null,
+	getSharePlaybackSource: async () => null,
+}));
 vi.mock("@/utils/flags", () => ({ isAiGenerationEnabled: async () => false }));
 vi.mock("@/app/embed/[videoId]/_components/PasswordOverlay", () => ({
 	PasswordOverlay: () => null,
@@ -49,6 +69,7 @@ async function renderEmbed(
 	videoSpeed: number | undefined,
 	orgSpeed: number | undefined,
 	minimal = false,
+	overrides: Record<string, unknown> = {},
 ) {
 	const video = {
 		id: "video",
@@ -60,6 +81,9 @@ async function renderEmbed(
 		orgSettings:
 			orgSpeed === undefined ? null : { defaultPlaybackSpeed: orgSpeed },
 		transcriptionStatus: "COMPLETE",
+		source: { type: "MediaConvert" },
+		isScreenshot: false,
+		...overrides,
 	};
 	mocks.select.mockImplementation((selection: Record<string, unknown>) => {
 		const rows =
@@ -91,6 +115,7 @@ async function renderEmbed(
 		defaultPlaybackSpeed?: number;
 		minimal: boolean;
 		callToAction: { label: string; url: string } | null;
+		data: Record<string, unknown>;
 	}>;
 }
 
@@ -114,6 +139,38 @@ describe("embed default playback speed", () => {
 		} else {
 			expect(embed.props.callToAction).toBeNull();
 		}
+	});
+
+	it("serves the workspace default on a newer video without exposing it", async () => {
+		const embed = await renderEmbed(undefined, undefined, false, {
+			settings: {},
+			createdAt: new Date("2026-10-02T00:00:00.000Z"),
+			orgSettings: {
+				disableComments: true,
+				defaultCallToAction: {
+					label: "Talk to sales",
+					url: "https://example.com/sales",
+					enabledAt: "2026-10-01T00:00:00.000Z",
+				},
+			},
+		});
+		expect(embed.props.callToAction).toMatchObject({ label: "Talk to sales" });
+		expect(embed.props.data).not.toHaveProperty("orgSettings");
+	});
+
+	it("keeps the workspace default off older videos", async () => {
+		const embed = await renderEmbed(undefined, undefined, false, {
+			settings: {},
+			createdAt: new Date("2026-09-01T00:00:00.000Z"),
+			orgSettings: {
+				defaultCallToAction: {
+					label: "Talk to sales",
+					url: "https://example.com/sales",
+					enabledAt: "2026-10-01T00:00:00.000Z",
+				},
+			},
+		});
+		expect(embed.props.callToAction).toBeNull();
 	});
 
 	it.each([

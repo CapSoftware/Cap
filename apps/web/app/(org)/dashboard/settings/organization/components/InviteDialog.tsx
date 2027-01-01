@@ -18,6 +18,7 @@ import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { sendOrganizationInvites } from "@/actions/organization/send-invites";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useDashboardContext } from "../../../Contexts";
 
 interface InviteDialogProps {
@@ -35,6 +36,9 @@ const roleOptions = [
 	{ value: "member", label: "Member" },
 	{ value: "admin", label: "Admin" },
 ];
+
+// The most `sendOrganizationInvites` accepts in one call.
+const MAX_INVITES_PER_SEND = 50;
 
 export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 	const router = useRouter();
@@ -106,14 +110,15 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 			if (!activeOrganization?.organization.id) {
 				throw new Error("No active organization");
 			}
-			return await sendOrganizationInvites(
+			const result = await sendOrganizationInvites(
 				emails,
 				activeOrganization.organization.id,
 				"member",
 				{ sendEmailNotifications },
 			);
+			return { ...result, sendEmailNotifications };
 		},
-		onSuccess: (result) => {
+		onSuccess: ({ sendEmailNotifications, ...result }) => {
 			if (result.skippedEmails.length > 0) {
 				toast.warning(
 					`Invites created but not emailed because email is not configured. Share the invite links with: ${result.skippedEmails.join(", ")}`,
@@ -123,14 +128,30 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 				toast.warning(
 					sendEmailNotifications
 						? `Invite email delivery failed for: ${result.failedEmails.join(", ")}`
-						: `Users added, but provisioning failed for: ${result.failedEmails.join(", ")}`,
+						: `Could not add: ${result.failedEmails.join(", ")}`,
 				);
-			} else if (result.skippedEmails.length === 0) {
+			}
+			const pendingList = result.pendingEmails.join(", ");
+			if (sendEmailNotifications && result.pendingEmails.length > 0) {
+				toast.info(`Already invited, so no new email was sent: ${pendingList}`);
+			}
+			if (!sendEmailNotifications && result.pendingEmails.length > 0) {
 				toast.success(
-					sendEmailNotifications
-						? "Invites sent successfully"
-						: "Users added successfully",
+					result.addedEmails.length > 0
+						? `${result.addedEmails.length} added. ${pendingList} join after they sign in and accept the invite.`
+						: `${pendingList} join after they sign in and accept the invite.`,
 				);
+			} else if (
+				result.failedEmails.length === 0 &&
+				result.skippedEmails.length === 0
+			) {
+				if (result.sentEmails.length > 0) {
+					toast.success("Invites sent successfully");
+				} else if (result.addedEmails.length > 0) {
+					toast.success("Users added successfully");
+				} else if (result.pendingEmails.length === 0) {
+					toast.success("Everyone is already a member");
+				}
 			}
 			setIsOpen(false);
 			router.refresh();
@@ -138,9 +159,10 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 		onError: (error) => {
 			console.error("Error sending invites:", error);
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "An error occurred while sending invites",
+				getClientErrorMessage(
+					error,
+					"We couldn't send the invites. Check your members list before trying again.",
+				),
 			);
 		},
 	});
@@ -151,6 +173,12 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 
 		setInviteEmails(nextInviteEmails);
 		setEmailInput("");
+		if (nextInviteEmails.length > MAX_INVITES_PER_SEND) {
+			toast.error(
+				`Cannot send more than ${MAX_INVITES_PER_SEND} invites at once`,
+			);
+			return;
+		}
 		sendInvites.mutate(nextInviteEmails);
 	};
 
@@ -237,12 +265,14 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 								Send invite email
 							</p>
 							<p className="mt-1 text-xs text-gray-10">
-								Turn off to add users without emailing them.
+								Turn off to add users on your email domain without emailing
+								them. Anyone else gets an invite to accept when they sign in.
 							</p>
 						</div>
 						<Switch
 							checked={sendEmailNotifications}
 							onCheckedChange={setSendEmailNotifications}
+							disabled={sendInvites.isPending}
 						/>
 					</div>
 				</div>

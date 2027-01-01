@@ -87,7 +87,9 @@ export async function transitionVideoToProcessing({
 		.where(eq(videoUploads.videoId, videoId));
 
 	if (!upload) {
-		throw new Error("No upload record found");
+		if (forceRestart) throw new Error("No upload record found");
+		// Finishing a video deletes its upload row, so a retried completion finds none.
+		return "already-complete";
 	}
 
 	if (
@@ -113,6 +115,7 @@ export async function startVideoProcessingWorkflow({
 	startFailureMessage,
 	mode,
 	forceRestart,
+	prefetchToken,
 }: {
 	videoId: Video.VideoId;
 	userId: string;
@@ -122,6 +125,7 @@ export async function startVideoProcessingWorkflow({
 	startFailureMessage: string;
 	mode?: "singlepart" | "multipart";
 	forceRestart?: boolean;
+	prefetchToken?: string;
 }): Promise<VideoProcessingStartStatus> {
 	const status = await transitionVideoToProcessing({
 		videoId,
@@ -142,6 +146,7 @@ export async function startVideoProcessingWorkflow({
 				userId,
 				rawFileKey,
 				bucketId: bucketId as S3Bucket.S3BucketId | null,
+				...(prefetchToken ? { prefetchToken } : {}),
 			},
 		]);
 		return "started";

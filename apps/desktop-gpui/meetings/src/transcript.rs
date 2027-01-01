@@ -1,0 +1,1559 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use cap_diarize::{Label, SpeakerId};
+use serde::{Deserialize, Serialize};
+
+pub use cap_diarize::SpeakerNames;
+
+use crate::serde_util::{lenient, lenient_option};
+use crate::text::{char_count, find_ci, fold_query, normalised_words, snippet};
+
+mod echo;
+#[cfg(test)]
+mod tests;
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    #[default]
+    Mic,
+    System,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Word {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Utterance {
+    pub id: String,
+    #[serde(deserialize_with = "lenient")]
+    pub source: Source,
+    pub speaker: Option<String>,
+    /// The voice that said it, when the meeting's voices were told apart.
+    #[serde(
+        deserialize_with = "lenient_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub speaker_id: Option<u32>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub is_final: bool,
+    pub words: Vec<Word>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Header {
+    pub title: String,
+    pub date: Option<String>,
+    pub participants: Vec<String>,
+    pub self_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub source: Source,
+    pub speaker: Option<String>,
+    pub speaker_id: Option<u32>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub utterance_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MinuteGroup {
+    pub minute: u64,
+    pub turns: Vec<Turn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptTranscript {
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub utterance_id: String,
+    pub source: Source,
+    pub start_ms: u64,
+    pub byte_range: (usize, usize),
+    pub snippet: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptStats {
+    pub utterances: usize,
+    pub total_chars: usize,
+    pub mic_speech_ms: u64,
+    pub system_speech_ms: u64,
+    pub last_speech_end_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EchoConfig {
+    pub slack_ms: u64,
+    pub min_containment: f64,
+    pub max_mic_ratio: f64,
+    pub max_words: usize,
+    /// Also judge 1-3 word microphone lines. Only once this meeting's
+    /// microphone is known to hear the call (`EchoReport::heard`): on a
+    /// headset nothing comes back from the call, and someone answering
+    /// "Yes." just as the other side says "Yes" is them.
+    pub short_echoes: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EchoReport {
+    pub removed: Vec<String>,
+    pub trimmed: Vec<LogLine>,
+    /// A sentence of the call was removed: the speakers are playing into
+    /// the microphone.
+    pub heard: bool,
+    /// Where each removed sentence of the call began on the microphone.
+    pub heard_at_ms: Vec<u64>,
+}
+
+impl Default for EchoConfig {
+    fn default() -> Self {
+        Self {
+            slack_ms: 1_500,
+            min_containment: 0.7,
+            max_mic_ratio: 1.3,
+            max_words: 600,
+            short_echoes: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum LogLine {
+    Upsert {
+        #[serde(default)]
+        utterance: Utterance,
+    },
+    Delete {
+        #[serde(default)]
+        ids: Vec<String>,
+    },
+    // A provisional cloud line can be replaced before its echo edit is
+    // written. Recheck the pair on replay instead of restoring stale text.
+    TrimEcho {
+        mic: String,
+        call: String,
+    },
+    RenameSpeaker {
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        to: String,
+    },
+    SourceLabel {
+        #[serde(default, deserialize_with = "lenient")]
+        source: Source,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// The end-of-meeting pass moved these utterances to another voice.
+    Speakers {
+        #[serde(default)]
+        assign: Vec<(String, u32)>,
+    },
+    /// The meeting's names for its voices, replacing any earlier line.
+    SpeakerNames {
+        #[serde(default)]
+        names: SpeakerNames,
+    },
+    /// Saved audio whose words have not landed yet; repair reads it back.
+    Gap {
+        #[serde(default)]
+        gap: Gap,
+    },
+    /// Gaps whose audio was transcribed again (or held no speech).
+    GapClosed {
+        #[serde(default)]
+        ids: Vec<String>,
+    },
+    /// A voice with no told-apart id left out of the notes (`out`), or put
+    /// back in. `forget` takes the choice away instead (an undo back to no
+    /// choice); `out` is then false, so versions before it put the voice
+    /// back in, as they did. Told-apart voices keep this choice in
+    /// `SpeakerNames`.
+    LeaveOut {
+        voice: Voice,
+        #[serde(default)]
+        out: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forget: bool,
+    },
+}
+
+/// A voice the transcript knows only by its track or a name on its lines.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum Voice {
+    Source(Source),
+    Named(String),
+}
+
+/// A stretch of one track's saved audio whose words did not land: a
+/// segment dropped under load, a clip the cloud did not answer, the tail a
+/// crash cut off. The audio is on disk, so it can be transcribed again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Gap {
+    pub id: String,
+    #[serde(deserialize_with = "lenient")]
+    pub source: Source,
+    /// The meeting timeline, in 16 kHz samples.
+    pub start_sample: u64,
+    pub end_sample: u64,
+    /// The exact speech segments (start, length) when they are known, so
+    /// repaired lines keep their ids and replace any shown in their place.
+    /// Empty: find the speech in the span again.
+    pub segments: Vec<(u64, u64)>,
+    pub reason: String,
+}
+
+impl Gap {
+    pub fn id_for(source: Source, start_sample: u64) -> String {
+        let tag = match source {
+            Source::Mic => 'm',
+            Source::System => 's',
+        };
+        format!("g{tag}{start_sample}")
+    }
+}
+
+/// Who a line of the transcript belongs to, before the app words it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SpeakerLabel {
+    /// A name: typed by the user or taken from the calendar.
+    Named(String),
+    /// The person using this computer.
+    User,
+    /// Someone else, numbered in order of first speech.
+    Person(u32),
+    /// Everyone on the computer's audio, when their voices were not told apart.
+    Others,
+}
+
+impl SpeakerLabel {
+    /// The label in English, as written into exports and prompts.
+    pub fn english(&self, user_name: Option<&str>) -> String {
+        match self {
+            SpeakerLabel::Named(name) => name.clone(),
+            SpeakerLabel::User => user_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("You")
+                .to_string(),
+            SpeakerLabel::Person(n) => format!("Person {n}"),
+            SpeakerLabel::Others => "Others".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoadReport {
+    pub lines: usize,
+    pub skipped: usize,
+}
+
+pub const TURN_GAP_MS: u64 = 2_000;
+
+#[derive(Clone, Debug, Default)]
+pub struct Transcript {
+    utterances: Vec<Utterance>,
+    id_index: HashMap<String, usize>,
+    mic_label: Option<String>,
+    system_label: Option<String>,
+    names: Option<SpeakerNames>,
+    gaps: Vec<Gap>,
+    /// The person's choices on voices without a told-apart id: left out of
+    /// the notes (true) or put back in (false). No entry: no choice.
+    left_out: Vec<(Voice, bool)>,
+}
+
+impl PartialEq for Transcript {
+    fn eq(&self, other: &Self) -> bool {
+        self.utterances == other.utterances
+            && self.mic_label == other.mic_label
+            && self.system_label == other.system_label
+            && self.names == other.names
+            && self.gaps == other.gaps
+            && self.left_out == other.left_out
+    }
+}
+
+impl Eq for Transcript {}
+
+impl LogLine {
+    /// The line that records `choice` on a voice without a told-apart id:
+    /// left out, put back in, or (`None`) no choice.
+    pub fn leave_out(voice: Voice, choice: Option<bool>) -> Self {
+        LogLine::LeaveOut {
+            voice,
+            out: choice == Some(true),
+            forget: choice.is_none(),
+        }
+    }
+}
+
+fn order_key(u: &Utterance) -> (u64, Source, &str) {
+    (u.start_ms, u.source, u.id.as_str())
+}
+
+fn words_match_text(line: &Utterance) -> bool {
+    line.words
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        == line.text
+}
+
+fn has_original_words(line: &Utterance) -> bool {
+    line.words
+        .first()
+        .is_some_and(|w| w.start_ms == line.start_ms)
+        && line.words.last().is_some_and(|w| w.end_ms == line.end_ms)
+        && line.words.iter().all(|w| w.start_ms < w.end_ms)
+        && line.words.windows(2).all(|w| w[0].end_ms <= w[1].start_ms)
+        && words_match_text(line)
+}
+
+// A repair can land between two words of an already saved line. Keep each
+// original id on one turn so deleting or moving that turn remains reversible.
+fn filled_pauses(lines: &[Utterance], index: usize) -> Option<(String, Vec<usize>)> {
+    let line = &lines[index];
+    if !line.is_final || line.words.len() < 2 {
+        return None;
+    }
+    let mut inserts = Vec::new();
+    for (offset, other) in lines[index + 1..].iter().enumerate() {
+        if other.start_ms >= line.end_ms {
+            break;
+        }
+        if other.source != line.source || other.text.trim().is_empty() {
+            continue;
+        }
+        if !other.is_final
+            || other.speaker != line.speaker
+            || other.speaker_id != line.speaker_id
+            || other.start_ms <= line.start_ms
+            || other.end_ms >= line.end_ms
+        {
+            return None;
+        }
+        inserts.push(index + 1 + offset);
+    }
+    if inserts.is_empty() {
+        return None;
+    }
+    let mut words: Vec<&Word> = Vec::new();
+    for part in std::iter::once(line).chain(inserts.iter().map(|&i| &lines[i])) {
+        if !has_original_words(part) {
+            return None;
+        }
+        words.extend(&part.words);
+    }
+    words.sort_by_key(|word| word.start_ms);
+    if words.windows(2).any(|w| w[0].end_ms > w[1].start_ms) {
+        return None;
+    }
+    let text = words
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some((text, inserts))
+}
+
+impl Transcript {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn utterances(&self) -> &[Utterance] {
+        &self.utterances
+    }
+
+    pub fn len(&self) -> usize {
+        self.utterances.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.utterances.is_empty()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Utterance> {
+        self.id_index
+            .get(id)
+            .and_then(|&index| self.utterances.get(index))
+    }
+
+    fn rebuild_id_index(&mut self) {
+        self.id_index.clear();
+        self.id_index.reserve(self.utterances.len());
+        for (index, u) in self.utterances.iter().enumerate() {
+            self.id_index.insert(u.id.clone(), index);
+        }
+    }
+
+    fn update_id_index_from(&mut self, from: usize) {
+        for (index, u) in self.utterances.iter().enumerate().skip(from) {
+            if let Some(slot) = self.id_index.get_mut(u.id.as_str()) {
+                *slot = index;
+            } else {
+                self.id_index.insert(u.id.clone(), index);
+            }
+        }
+    }
+
+    pub fn utterance_at(&self, ms: u64) -> Option<&Utterance> {
+        let upto = self.utterances.partition_point(|u| u.start_ms <= ms);
+        let preceding = &self.utterances[..upto];
+        preceding
+            .iter()
+            .rev()
+            .find(|u| u.end_ms >= ms)
+            .or_else(|| preceding.last())
+    }
+
+    pub fn range(&self, start_ms: u64, end_ms: u64) -> impl Iterator<Item = &Utterance> {
+        self.utterances
+            .iter()
+            .filter(move |u| u.start_ms < end_ms && u.end_ms >= start_ms)
+    }
+
+    pub fn upsert(&mut self, mut utterance: Utterance) -> bool {
+        if utterance.id.is_empty() {
+            return false;
+        }
+        utterance.end_ms = utterance.end_ms.max(utterance.start_ms);
+        if let Some(&pos) = self.id_index.get(utterance.id.as_str()) {
+            let existing = &self.utterances[pos];
+            if (existing.is_final && !utterance.is_final) || *existing == utterance {
+                return false;
+            }
+            if order_key(existing) == order_key(&utterance) {
+                self.utterances[pos] = utterance;
+                return true;
+            }
+            self.utterances.remove(pos);
+            let at = self
+                .utterances
+                .partition_point(|u| order_key(u) < order_key(&utterance));
+            self.utterances.insert(at, utterance);
+            self.update_id_index_from(pos.min(at));
+            return true;
+        }
+        let at = if self
+            .utterances
+            .last()
+            .is_none_or(|last| order_key(last) < order_key(&utterance))
+        {
+            self.utterances.len()
+        } else {
+            self.utterances
+                .partition_point(|u| order_key(u) < order_key(&utterance))
+        };
+        let id = utterance.id.clone();
+        if at == self.utterances.len() {
+            self.utterances.push(utterance);
+            self.id_index.insert(id, at);
+        } else {
+            self.utterances.insert(at, utterance);
+            self.id_index.insert(id, at);
+            self.update_id_index_from(at + 1);
+        }
+        true
+    }
+
+    pub fn retract_partials(&mut self, source: Source) -> usize {
+        let before = self.utterances.len();
+        self.utterances.retain(|u| u.is_final || u.source != source);
+        let removed = before - self.utterances.len();
+        if removed > 0 {
+            self.rebuild_id_index();
+        }
+        removed
+    }
+
+    pub fn remove<S: AsRef<str>>(&mut self, ids: &[S]) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
+        let before = self.utterances.len();
+        if ids.len() > 8 {
+            let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
+            self.utterances.retain(|u| !set.contains(u.id.as_str()));
+        } else {
+            self.utterances
+                .retain(|u| !ids.iter().any(|id| id.as_ref() == u.id));
+        }
+        let removed = before - self.utterances.len();
+        if removed > 0 {
+            self.rebuild_id_index();
+        }
+        removed
+    }
+
+    pub fn rename_speaker(&mut self, from: &str, to: &str) -> usize {
+        let to = to.trim();
+        // The name's choice goes with it; onto a name with a choice of its
+        // own, left out wins, as when voices merge.
+        if let Some(choice) = self.voice_choice(&Voice::Named(from.to_string())) {
+            self.choose_voice(Voice::Named(from.to_string()), None);
+            if !to.is_empty() {
+                let target = Voice::Named(to.to_string());
+                let merged = choice || self.voice_choice(&target).unwrap_or(false);
+                self.choose_voice(target, Some(merged));
+            }
+        }
+        let mut changed = 0;
+        for u in &mut self.utterances {
+            if u.speaker.as_deref() == Some(from) {
+                u.speaker = (!to.is_empty()).then(|| to.to_string());
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    pub fn set_speaker_label_for_source(&mut self, source: Source, label: Option<String>) {
+        let label = label
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty());
+        match source {
+            Source::Mic => self.mic_label = label,
+            Source::System => self.system_label = label,
+        }
+    }
+
+    pub fn speaker_label_for_source(&self, source: Source) -> Option<&str> {
+        match source {
+            Source::Mic => self.mic_label.as_deref(),
+            Source::System => self.system_label.as_deref(),
+        }
+    }
+
+    pub fn names(&self) -> Option<&SpeakerNames> {
+        self.names.as_ref()
+    }
+
+    /// Records the person's choice on a voice without a told-apart id: left
+    /// out (`Some(true)`), put back in (`Some(false)`), or none.
+    pub fn choose_voice(&mut self, voice: Voice, choice: Option<bool>) {
+        match (self.left_out.iter_mut().find(|(v, _)| *v == voice), choice) {
+            (Some(entry), Some(out)) => entry.1 = out,
+            (None, Some(out)) => self.left_out.push((voice, out)),
+            (_, None) => self.left_out.retain(|(v, _)| *v != voice),
+        }
+    }
+
+    /// The person's choice on a voice without a told-apart id, if any.
+    pub fn voice_choice(&self, voice: &Voice) -> Option<bool> {
+        self.left_out
+            .iter()
+            .find(|(v, _)| v == voice)
+            .map(|(_, out)| *out)
+    }
+
+    /// Whether lines by this speaker are left out of the notes. The most
+    /// specific choice decides: the line's own name, then its told-apart
+    /// voice, then its track. So a line moved to a name keeps its voice's
+    /// choice until the name has one, and a voice put back in stays in when
+    /// its track is left out.
+    pub fn is_left_out(
+        &self,
+        source: Source,
+        speaker: Option<&str>,
+        speaker_id: Option<u32>,
+    ) -> bool {
+        let named = speaker
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|name| {
+                self.left_out.iter().find_map(|(v, out)| match v {
+                    Voice::Named(n) if n == name => Some(*out),
+                    _ => None,
+                })
+            });
+        named
+            .or_else(|| {
+                let names = self.names.as_ref()?;
+                names.left_out(SpeakerId(speaker_id?))
+            })
+            .or_else(|| self.voice_choice(&Voice::Source(source)))
+            .unwrap_or(false)
+    }
+
+    /// Which lines are left out of the notes, as a short stamp: empty when
+    /// none are. A summary or Ask answer made under another stamp may hold
+    /// words the person has since left out.
+    pub fn left_out_basis(&self) -> String {
+        let mut ids: Vec<&str> = self
+            .utterances
+            .iter()
+            .filter(|u| !u.text.trim().is_empty())
+            .filter(|u| self.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id))
+            .map(|u| u.id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return String::new();
+        }
+        ids.sort_unstable();
+        // FNV-1a: stable across builds, unlike the standard hasher.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for id in ids {
+            for byte in id.bytes().chain([0]) {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        format!("{hash:016x}")
+    }
+
+    pub fn turn_left_out(&self, turn: &Turn) -> bool {
+        self.is_left_out(turn.source, turn.speaker.as_deref(), turn.speaker_id)
+    }
+
+    pub fn set_names(&mut self, names: SpeakerNames) {
+        self.names = Some(names);
+    }
+
+    /// Moves utterances to the voices the end-of-meeting pass chose.
+    pub fn assign_speakers(&mut self, assign: &[(String, u32)]) -> usize {
+        let mut changed = 0;
+        for (id, speaker) in assign {
+            if let Some(&index) = self.id_index.get(id.as_str())
+                && let Some(u) = self.utterances.get_mut(index)
+                && u.speaker_id != Some(*speaker)
+            {
+                u.speaker_id = Some(*speaker);
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// Voices with at least one line of words, in order of their first line.
+    pub fn speaking_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = Vec::new();
+        for u in &self.utterances {
+            if let Some(id) = u.speaker_id
+                && !u.text.trim().is_empty()
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// The largest voice id in the transcript, so a resumed meeting numbers
+    /// its new voices after the ones already there.
+    pub fn max_speaker_id(&self) -> u32 {
+        let in_names = self
+            .names
+            .as_ref()
+            .and_then(|n| n.user())
+            .map_or(0, |id| id.0);
+        self.utterances
+            .iter()
+            .filter_map(|u| u.speaker_id)
+            .max()
+            .unwrap_or(0)
+            .max(in_names)
+    }
+
+    /// Resolves who said a line: a name typed for that exact text first, then
+    /// the voice's name or number, then a name typed for the whole track,
+    /// then the user for the microphone and everyone else for the computer.
+    pub fn speaker(
+        &self,
+        source: Source,
+        speaker: Option<&str>,
+        speaker_id: Option<u32>,
+    ) -> SpeakerLabel {
+        if let Some(speaker) = speaker.map(str::trim).filter(|s| !s.is_empty()) {
+            return SpeakerLabel::Named(speaker.to_string());
+        }
+        if let (Some(id), Some(names)) = (speaker_id, self.names.as_ref())
+            && let Some(label) = names.label(SpeakerId(id))
+        {
+            return match label {
+                Label::User => match self.speaker_label_for_source(Source::Mic) {
+                    Some(name) => SpeakerLabel::Named(name.to_string()),
+                    None => SpeakerLabel::User,
+                },
+                Label::Named(name) => SpeakerLabel::Named(name),
+                Label::Person(n) => SpeakerLabel::Person(n),
+            };
+        }
+        if let Some(label) = self.speaker_label_for_source(source) {
+            return SpeakerLabel::Named(label.to_string());
+        }
+        match source {
+            Source::Mic => SpeakerLabel::User,
+            Source::System => SpeakerLabel::Others,
+        }
+    }
+
+    /// The label the user's own lines carry, as a prompt writes them: their
+    /// voice's rename, else the microphone track's name, else `self_name`.
+    /// None when those lines just say "You".
+    pub fn user_label(&self, self_name: Option<&str>) -> Option<String> {
+        let voice = self.names.as_ref().and_then(|n| n.user()).map(|id| id.0);
+        match self.speaker(Source::Mic, None, voice) {
+            SpeakerLabel::Named(name) => Some(name),
+            SpeakerLabel::User => self_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            SpeakerLabel::Person(_) | SpeakerLabel::Others => None,
+        }
+    }
+
+    // A microphone can carry both sides of an interview. A recording account
+    // alone cannot identify who answered the questions on that track.
+    pub fn microphone_may_be_shared(&self) -> bool {
+        if self.user_label(None).is_some() {
+            return false;
+        }
+        let mut other_words = 0;
+        let mut mic = String::new();
+        let mut last = 0;
+        for turn in self.turns().iter().filter(|turn| !self.turn_left_out(turn)) {
+            if turn.source != Source::Mic
+                || matches!(self.turn_speaker(turn), SpeakerLabel::Named(_))
+            {
+                other_words += turn.text.split_whitespace().take(2).count();
+                if other_words > 1 {
+                    return false;
+                }
+                continue;
+            }
+            if turn.start_ms.saturating_sub(last) >= TURN_GAP_MS {
+                mic.push('.');
+            }
+            mic.push(' ');
+            mic.push_str(&turn.text);
+            last = turn.end_ms;
+        }
+        mic.match_indices('?')
+            .filter(|&(index, _)| {
+                let question = mic[..index]
+                    .rsplit(['.', '!', '?'])
+                    .next()
+                    .unwrap_or_default();
+                let reply = mic[index + 1..]
+                    .split(['.', '!', '?'])
+                    .next()
+                    .unwrap_or_default();
+                question
+                    .split_whitespace()
+                    .any(|w| w.eq_ignore_ascii_case("you"))
+                    && reply
+                        .split_whitespace()
+                        .take(8)
+                        .filter_map(|word| word.split(['\'', '’']).next())
+                        .any(|w| w.eq_ignore_ascii_case("I"))
+            })
+            .nth(1)
+            .is_some()
+    }
+
+    pub fn turn_speaker(&self, turn: &Turn) -> SpeakerLabel {
+        self.speaker(turn.source, turn.speaker.as_deref(), turn.speaker_id)
+    }
+
+    pub fn label(
+        &self,
+        source: Source,
+        speaker: Option<&str>,
+        speaker_id: Option<u32>,
+        self_name: Option<&str>,
+    ) -> String {
+        self.speaker(source, speaker, speaker_id).english(self_name)
+    }
+
+    /// How many people the transcript heard: each voice with a line left
+    /// in, the user included. Everyone on the computer's audio whose voices
+    /// were not told apart counts once.
+    pub fn speaker_count(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        for turn in self.turns() {
+            if !self.turn_left_out(&turn) {
+                seen.insert(self.turn_speaker(&turn));
+            }
+        }
+        seen.len()
+    }
+
+    /// Everyone heard in the meeting by name, the user first, for the
+    /// participant list of a prompt. Numbered voices are left out.
+    pub fn named_speakers(&self, self_name: Option<&str>) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        let mine = self.user_label(self_name);
+        for turn in self.turns() {
+            if self.turn_left_out(&turn) {
+                continue;
+            }
+            let label = self.turn_speaker(&turn);
+            let entry = match &label {
+                SpeakerLabel::User => mine.clone().map(|name| (name, true)),
+                SpeakerLabel::Named(name) => {
+                    Some((name.clone(), mine.as_deref() == Some(name.as_str())))
+                }
+                SpeakerLabel::Person(_) | SpeakerLabel::Others => None,
+            };
+            if let Some(entry) = entry
+                && !out
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(&entry.0))
+            {
+                out.push(entry);
+            }
+        }
+        out.sort_by_key(|(_, user)| !user);
+        out
+    }
+
+    pub fn apply(&mut self, line: LogLine) {
+        match line {
+            LogLine::Upsert { utterance } => {
+                self.upsert(utterance);
+            }
+            LogLine::Delete { ids } => {
+                self.remove(&ids);
+            }
+            LogLine::TrimEcho { mic, call } => {
+                if let Some((reply, _)) = self
+                    .get(&mic)
+                    .zip(self.get(&call))
+                    .and_then(|(mic, call)| split_echo(mic, call))
+                {
+                    self.upsert(reply);
+                }
+            }
+            LogLine::RenameSpeaker { from, to } => {
+                self.rename_speaker(&from, &to);
+            }
+            LogLine::SourceLabel { source, label } => {
+                self.set_speaker_label_for_source(source, label);
+            }
+            LogLine::Speakers { assign } => {
+                self.assign_speakers(&assign);
+            }
+            LogLine::SpeakerNames { names } => self.set_names(names),
+            LogLine::Gap { gap } => self.open_gap(gap),
+            LogLine::GapClosed { ids } => {
+                self.close_gaps(&ids);
+            }
+            LogLine::LeaveOut { voice, out, forget } => {
+                self.choose_voice(voice, (!forget).then_some(out))
+            }
+        }
+    }
+
+    /// Stretches of saved audio still waiting for their words.
+    pub fn gaps(&self) -> &[Gap] {
+        &self.gaps
+    }
+
+    pub fn open_gap(&mut self, gap: Gap) {
+        if gap.id.is_empty() || gap.end_sample <= gap.start_sample {
+            return;
+        }
+        match self.gaps.iter_mut().find(|g| g.id == gap.id) {
+            Some(existing) => *existing = gap,
+            None => self.gaps.push(gap),
+        }
+    }
+
+    pub fn close_gaps<S: AsRef<str>>(&mut self, ids: &[S]) -> usize {
+        let before = self.gaps.len();
+        self.gaps
+            .retain(|g| !ids.iter().any(|id| id.as_ref() == g.id));
+        before - self.gaps.len()
+    }
+
+    pub fn turns(&self) -> Vec<Turn> {
+        let mut turns: Vec<Turn> = Vec::new();
+        let mut included = vec![false; self.utterances.len()];
+        for (index, u) in self.utterances.iter().enumerate() {
+            if included[index] || u.text.trim().is_empty() {
+                continue;
+            }
+            let filled = filled_pauses(&self.utterances, index);
+            let (text, inserts) = filled
+                .as_ref()
+                .map_or((u.text.trim(), &[][..]), |(text, inserts)| {
+                    (text.trim(), inserts.as_slice())
+                });
+            for &i in inserts {
+                included[i] = true;
+            }
+            let ids = std::iter::once(u.id.clone())
+                .chain(inserts.iter().map(|&i| self.utterances[i].id.clone()));
+            if let Some(last) = turns.last_mut()
+                && last.source == u.source
+                && last.speaker == u.speaker
+                && last.speaker_id == u.speaker_id
+                && u.start_ms.saturating_sub(last.end_ms) < TURN_GAP_MS
+            {
+                last.text.push(' ');
+                last.text.push_str(text);
+                last.end_ms = last.end_ms.max(u.end_ms);
+                last.utterance_ids.extend(ids);
+                continue;
+            }
+            turns.push(Turn {
+                source: u.source,
+                speaker: u.speaker.clone(),
+                speaker_id: u.speaker_id,
+                start_ms: u.start_ms,
+                end_ms: u.end_ms,
+                text: text.to_string(),
+                utterance_ids: ids.collect(),
+            });
+        }
+        turns
+    }
+
+    pub fn minute_groups(&self) -> Vec<MinuteGroup> {
+        let mut groups: Vec<MinuteGroup> = Vec::new();
+        for turn in self.turns() {
+            let minute = turn.start_ms / 60_000;
+            match groups.last_mut() {
+                Some(group) if group.minute == minute => group.turns.push(turn),
+                _ => groups.push(MinuteGroup {
+                    minute,
+                    turns: vec![turn],
+                }),
+            }
+        }
+        groups
+    }
+
+    pub fn to_plain_text(&self, header: &Header) -> String {
+        let mut out = String::new();
+        let title = header.title.trim();
+        if !title.is_empty() {
+            out.push_str(title);
+            out.push('\n');
+        }
+        if let Some(date) = header
+            .date
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            out.push_str(date);
+            out.push('\n');
+        }
+        let participants: Vec<&str> = header
+            .participants
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if !participants.is_empty() {
+            out.push_str("Participants: ");
+            out.push_str(&participants.join(", "));
+            out.push('\n');
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        for turn in self.turns() {
+            let label = self
+                .turn_speaker(&turn)
+                .english(header.self_name.as_deref());
+            out.push_str(&format!(
+                "[{}] {}: {}\n",
+                format_timestamp(turn.start_ms),
+                label,
+                turn.text
+            ));
+        }
+        out
+    }
+
+    pub fn labelled_for_prompt(
+        &self,
+        max_chars: usize,
+        self_name: Option<&str>,
+    ) -> PromptTranscript {
+        // Every line of the user's carries one label, so a line the voices
+        // never placed reads the same as their renamed voice.
+        let mine = self.user_label(self_name);
+        let lines: Vec<String> = self
+            .turns()
+            .iter()
+            .filter(|t| !self.turn_left_out(t))
+            .map(|t| {
+                let label = match self.turn_speaker(t) {
+                    SpeakerLabel::User => mine.clone().unwrap_or_else(|| "You".to_string()),
+                    other => other.english(self_name),
+                };
+                format!("{label}: {}", t.text)
+            })
+            .collect();
+        let total =
+            lines.iter().map(|l| char_count(l)).sum::<usize>() + lines.len().saturating_sub(1);
+        if total <= max_chars {
+            return PromptTranscript {
+                text: lines.join("\n"),
+                truncated: false,
+            };
+        }
+        if let Some(text) = start_and_end(&lines, max_chars) {
+            return PromptTranscript {
+                text,
+                truncated: true,
+            };
+        }
+        let mut kept: Vec<String> = Vec::new();
+        let mut used = 0usize;
+        let mut truncated = false;
+        for line in lines.iter().rev() {
+            let cost = char_count(line) + usize::from(!kept.is_empty());
+            if used + cost <= max_chars {
+                used += cost;
+                kept.push(line.clone());
+                continue;
+            }
+            truncated = true;
+            let room = max_chars
+                .saturating_sub(used)
+                .saturating_sub(usize::from(!kept.is_empty()));
+            if room > 1 {
+                kept.push(tail_chars(line, room - 1));
+            }
+            break;
+        }
+        kept.reverse();
+        PromptTranscript {
+            text: kept.join("\n"),
+            truncated,
+        }
+    }
+
+    pub fn search(&self, query: &str) -> Vec<Hit> {
+        let needle = fold_query(query);
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.utterances
+            .iter()
+            .filter_map(|u| {
+                find_ci(&u.text, &needle).map(|(start, end)| Hit {
+                    utterance_id: u.id.clone(),
+                    source: u.source,
+                    start_ms: u.start_ms,
+                    byte_range: (start, end),
+                    snippet: snippet(&u.text, start, end, 40),
+                })
+            })
+            .collect()
+    }
+
+    pub fn stats(&self) -> TranscriptStats {
+        let mut stats = TranscriptStats {
+            utterances: self.utterances.len(),
+            ..TranscriptStats::default()
+        };
+        for u in &self.utterances {
+            stats.total_chars = stats.total_chars.saturating_add(char_count(&u.text));
+            let duration = u.end_ms.saturating_sub(u.start_ms);
+            match u.source {
+                Source::Mic => stats.mic_speech_ms = stats.mic_speech_ms.saturating_add(duration),
+                Source::System => {
+                    stats.system_speech_ms = stats.system_speech_ms.saturating_add(duration)
+                }
+            }
+            if !u.text.trim().is_empty() {
+                stats.last_speech_end_ms =
+                    Some(stats.last_speech_end_ms.unwrap_or(0).max(u.end_ms));
+            }
+        }
+        stats
+    }
+
+    pub fn suppress_echo(&mut self, config: &EchoConfig) -> Vec<String> {
+        self.suppress_echo_report(config).removed
+    }
+
+    pub fn suppress_echo_report(&mut self, config: &EchoConfig) -> EchoReport {
+        let everywhere = [(0, u64::MAX)];
+        let spans: &[(u64, u64)] = if config.short_echoes {
+            &everywhere
+        } else {
+            &[]
+        };
+        self.suppress_echo_in(config, spans)
+    }
+
+    /// As [`Self::suppress_echo_report`], with 1-3 word microphone lines
+    /// judged only when they start inside one of `short_spans` (ms, end
+    /// excluded): the stretches of the meeting where the microphone was
+    /// known to hear the call. `config.short_echoes` is not read.
+    pub fn suppress_echo_in(
+        &mut self,
+        config: &EchoConfig,
+        short_spans: &[(u64, u64)],
+    ) -> EchoReport {
+        let mut heard_at_ms = Vec::new();
+        let calls: Vec<_> = self
+            .utterances
+            .iter()
+            .filter(|u| u.source == Source::System && u.is_final)
+            .collect();
+        if calls.is_empty() {
+            return EchoReport::default();
+        }
+        let mut far: Vec<_> = calls.iter().copied().flat_map(timed_words).collect();
+        far.sort_by_key(|w| w.start_ms);
+        let mut echoes = Vec::new();
+        let mut replies = Vec::new();
+        for mic in self.utterances.iter().filter(|u| u.source == Source::Mic) {
+            let words = timed_words(mic);
+            if words.len() < ECHO_MIN_WORDS {
+                let judged = short_spans
+                    .iter()
+                    .any(|&(from, until)| (from..until).contains(&mic.start_ms));
+                if judged && short_echo(&words, &far) {
+                    echoes.push(mic.id.clone());
+                }
+                continue;
+            }
+            if words.len() > config.max_words {
+                continue;
+            }
+            let from = mic.start_ms.saturating_sub(config.slack_ms);
+            let to = mic.end_ms.saturating_add(ECHO_EARLY_SLACK_MS);
+            let first_call = calls.partition_point(|u| u.start_ms < from);
+            if mic.is_final
+                && let Some((call, (reply, at))) = calls[first_call..]
+                    .iter()
+                    .take_while(|u| u.start_ms <= to)
+                    .find_map(|u| split_echo(mic, u).map(|trim| (&u.id, trim)))
+            {
+                heard_at_ms.push(at);
+                replies.push((reply, call.clone()));
+                continue;
+            }
+            let first = far.partition_point(|w| w.start_ms < from);
+            let overlapping: Vec<&TimedWord> = far[first..]
+                .iter()
+                .take_while(|w| w.start_ms <= to)
+                .take(config.max_words.saturating_mul(2))
+                .collect();
+            if overlapping.is_empty()
+                || words.len() as f64 > overlapping.len() as f64 * config.max_mic_ratio
+            {
+                continue;
+            }
+            let Some((common, (mic_first, far_first), far_last)) = align(&words, &overlapping)
+            else {
+                continue;
+            };
+            let start = words[mic_first].start_ms;
+            let lags = start.saturating_add(ECHO_EARLY_SLACK_MS) >= overlapping[far_first].start_ms;
+            // An echo starts while the call is still saying the sentence.
+            // Someone reading it back ("four one five two nine") waits for
+            // the end.
+            let during = start < overlapping[far_last].start_ms;
+            if lags && during && common as f64 >= config.min_containment * words.len() as f64 {
+                heard_at_ms.push(mic.start_ms);
+                echoes.push(mic.id.clone());
+            }
+        }
+        self.remove(&echoes);
+        let mut trimmed = Vec::new();
+        for (reply, call) in replies {
+            trimmed.push(LogLine::TrimEcho {
+                mic: reply.id.clone(),
+                call,
+            });
+            self.upsert(reply);
+        }
+        EchoReport {
+            removed: echoes,
+            trimmed,
+            heard: !heard_at_ms.is_empty(),
+            heard_at_ms,
+        }
+    }
+
+    pub fn load_jsonl(path: &Path) -> io::Result<(Transcript, LoadReport)> {
+        let mut transcript = Transcript::new();
+        let mut report = LoadReport::default();
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((transcript, report)),
+            Err(e) => return Err(e),
+        };
+        let mut reader = BufReader::new(file);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            if reader.read_until(b'\n', &mut buf)? == 0 {
+                break;
+            }
+            if buf.last() == Some(&b'\n') {
+                buf.pop();
+            }
+            let line = String::from_utf8_lossy(&buf);
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            report.lines += 1;
+            match parse_line(line) {
+                Some(entry) => transcript.apply(entry),
+                None => report.skipped += 1,
+            }
+        }
+        Ok((transcript, report))
+    }
+
+    pub fn to_log_lines(&self) -> Vec<LogLine> {
+        let mut lines: Vec<LogLine> = [Source::Mic, Source::System]
+            .into_iter()
+            .filter_map(|source| {
+                self.speaker_label_for_source(source)
+                    .map(|label| LogLine::SourceLabel {
+                        source,
+                        label: Some(label.to_string()),
+                    })
+            })
+            .collect();
+        if let Some(names) = &self.names {
+            lines.push(LogLine::SpeakerNames {
+                names: names.clone(),
+            });
+        }
+        lines.extend(
+            self.utterances
+                .iter()
+                .filter(|u| u.is_final)
+                .map(|u| LogLine::Upsert {
+                    utterance: u.clone(),
+                }),
+        );
+        lines.extend(
+            self.gaps
+                .iter()
+                .map(|gap| LogLine::Gap { gap: gap.clone() }),
+        );
+        lines.extend(
+            self.left_out
+                .iter()
+                .map(|(voice, out)| LogLine::leave_out(voice.clone(), Some(*out))),
+        );
+        lines
+    }
+}
+
+fn field_present<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
+    Ok(true)
+}
+
+fn parse_line(line: &str) -> Option<LogLine> {
+    if let Ok(entry) = serde_json::from_str::<LogLine>(line) {
+        return Some(entry);
+    }
+    #[derive(Deserialize)]
+    struct HasOp {
+        #[serde(default, deserialize_with = "field_present")]
+        op: bool,
+    }
+    if serde_json::from_str::<HasOp>(line).ok()?.op {
+        return None;
+    }
+    serde_json::from_str::<Utterance>(line)
+        .ok()
+        .filter(|u| !u.id.is_empty())
+        .map(|utterance| LogLine::Upsert { utterance })
+}
+
+pub fn append_jsonl(path: &Path, lines: &[LogLine]) -> io::Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let mut buf = String::new();
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0u8; 1];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            buf.push('\n');
+        }
+    }
+    for line in lines {
+        buf.push_str(&serde_json::to_string(line)?);
+        buf.push('\n');
+    }
+    file.write_all(buf.as_bytes())?;
+    file.flush()?;
+    file.sync_data()
+}
+
+pub fn format_timestamp(ms: u64) -> String {
+    let total = ms / 1000;
+    let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+/// The line that stands for the middle of a meeting too long to send whole.
+/// The notes prompt looks for it.
+pub const MIDDLE_LEFT_OUT: &str = "[The middle of the meeting is left out here.]";
+
+/// The first and last whole lines that fit in half of `max_chars` each, with
+/// [`MIDDLE_LEFT_OUT`] between them, so a long meeting keeps its agenda and
+/// its decisions. `None` when either half has no room for a whole line.
+fn start_and_end(lines: &[String], max_chars: usize) -> Option<String> {
+    let room = max_chars.checked_sub(char_count(MIDDLE_LEFT_OUT) + 2)?;
+    let start = whole_lines(lines.iter(), room / 2);
+    let mut end = whole_lines(lines.iter().rev(), room - room / 2);
+    if start.is_empty() || end.is_empty() || start.len() + end.len() >= lines.len() {
+        return None;
+    }
+    end.reverse();
+    Some(format!(
+        "{}\n{MIDDLE_LEFT_OUT}\n{}",
+        start.join("\n"),
+        end.join("\n")
+    ))
+}
+
+/// The leading lines of `lines` that fit in `budget` characters, newlines
+/// between them counted.
+fn whole_lines<'a>(lines: impl Iterator<Item = &'a String>, budget: usize) -> Vec<&'a str> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut used = 0usize;
+    for line in lines {
+        let cost = char_count(line) + usize::from(!kept.is_empty());
+        if used + cost > budget {
+            break;
+        }
+        used += cost;
+        kept.push(line);
+    }
+    kept
+}
+
+fn tail_chars(line: &str, keep: usize) -> String {
+    let total = char_count(line);
+    let skip = total.saturating_sub(keep);
+    let tail: String = line.chars().skip(skip).collect();
+    let tail = match tail.find(char::is_whitespace) {
+        Some(i) if skip > 0 && i < tail.len() / 2 => tail[i..].trim_start().to_string(),
+        _ => tail,
+    };
+    format!("\u{2026}{tail}")
+}
+
+const ECHO_MIN_WORDS: usize = 4;
+const ECHO_EARLY_SLACK_MS: u64 = 250;
+/// How late a short echo may be heard after the call said it: laptop
+/// speakers measured within 60 ms, and a Bluetooth speaker adds a couple of
+/// hundred.
+const SHORT_ECHO_LAG_MS: u64 = 300;
+
+struct TimedWord {
+    text: String,
+    start_ms: u64,
+    /// The time is the word's own, not spread over its line.
+    exact: bool,
+}
+
+// A closing mic segment can contain a whole question from the loudspeakers
+// followed by the user's reply. Only cut a simultaneous copy at an
+// edge, where the remaining words still form one line with the original id.
+fn split_echo(mic: &Utterance, call: &Utterance) -> Option<(Utterance, u64)> {
+    let n = call.words.len();
+    if n < ECHO_MIN_WORDS
+        || n >= mic.words.len()
+        || !mic.is_final
+        || !call.is_final
+        || mic.source != Source::Mic
+        || call.source != Source::System
+    {
+        return None;
+    }
+    let matches = |copy: &[Word]| {
+        copy[0].start_ms < call.words[n - 1].start_ms
+            && copy.iter().zip(&call.words).enumerate().all(|(i, (m, s))| {
+                m.start_ms.saturating_add(ECHO_EARLY_SLACK_MS) >= s.start_ms
+                    && m.start_ms <= s.start_ms.saturating_add(SHORT_ECHO_LAG_MS)
+                    && {
+                        let left = normalised_words(&m.text);
+                        let right = normalised_words(&s.text);
+                        let affirmative = |words: &[String]| {
+                            matches!(words, [w] if matches!(w.as_str(), "yes" | "yeah" | "yep"))
+                        };
+                        (!left.is_empty() && left == right)
+                            || (i == 0
+                                && n > ECHO_MIN_WORDS
+                                && affirmative(&left)
+                                && affirmative(&right))
+                    }
+            })
+    };
+    let split = mic.words.len() - n;
+    let (keep, at) = if matches(&mic.words[..n]) {
+        (&mic.words[n..], mic.start_ms)
+    } else if matches(&mic.words[split..]) {
+        (&mic.words[..split], mic.words[split].start_ms)
+    } else {
+        return None;
+    };
+    if !has_original_words(mic) || !has_original_words(call) {
+        return None;
+    }
+    let reply = Utterance {
+        id: mic.id.clone(),
+        source: mic.source,
+        speaker: mic.speaker.clone(),
+        speaker_id: mic.speaker_id,
+        is_final: true,
+        words: keep.to_vec(),
+        text: keep
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        start_ms: keep.first()?.start_ms,
+        end_ms: keep.last()?.end_ms,
+    };
+    Some((reply, at))
+}
+
+/// A line too short to compare as a sentence ("Merci.", "Soft heart,") is
+/// the call coming out of the speakers when every word of it, in order, is
+/// a word the call said at that same moment. Word times on both sides are
+/// required: spread over a line they are too rough to tell an echo from
+/// someone answering "Yes" while the other person talks.
+fn short_echo(mic: &[TimedWord], far: &[TimedWord]) -> bool {
+    if mic.is_empty() || mic.iter().any(|w| !w.exact) {
+        return false;
+    }
+    let mut next = 0;
+    for word in mic {
+        let from = word.start_ms.saturating_sub(SHORT_ECHO_LAG_MS);
+        let to = word.start_ms.saturating_add(ECHO_EARLY_SLACK_MS);
+        let first = next.max(far.partition_point(|w| w.start_ms < from));
+        let Some(found) = far[first..]
+            .iter()
+            .take_while(|w| w.start_ms <= to)
+            .position(|w| w.exact && w.text == word.text)
+        else {
+            return false;
+        };
+        next = first + found + 1;
+    }
+    true
+}
+
+fn timed_words(u: &Utterance) -> Vec<TimedWord> {
+    if !u.words.is_empty() && !words_match_text(u) {
+        return Vec::new();
+    }
+    let timed: Vec<TimedWord> = u
+        .words
+        .iter()
+        .flat_map(|w| {
+            normalised_words(&w.text)
+                .into_iter()
+                .map(move |text| TimedWord {
+                    text,
+                    start_ms: w.start_ms,
+                    exact: true,
+                })
+        })
+        .collect();
+    if !timed.is_empty() {
+        return timed;
+    }
+    let words = normalised_words(&u.text);
+    let count = words.len().max(1) as u64;
+    let span = u.end_ms.saturating_sub(u.start_ms);
+    words
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| TimedWord {
+            text,
+            start_ms: u
+                .start_ms
+                .saturating_add(span / count * i as u64 + span % count * i as u64 / count),
+            exact: false,
+        })
+        .collect()
+}
+
+/// The common words of `mic` and `far` in order: how many, where the first
+/// pair is, and the index in `far` of the last one.
+fn align(mic: &[TimedWord], far: &[&TimedWord]) -> Option<(usize, (usize, usize), usize)> {
+    let width = far.len() + 1;
+    let mut table = vec![0u16; (mic.len() + 1) * width];
+    for i in (0..mic.len()).rev() {
+        for j in (0..far.len()).rev() {
+            table[i * width + j] = if mic[i].text == far[j].text {
+                table[(i + 1) * width + j + 1].saturating_add(1)
+            } else {
+                table[(i + 1) * width + j].max(table[i * width + j + 1])
+            };
+        }
+    }
+    let common = usize::from(table[0]);
+    let (mut i, mut j) = (0, 0);
+    let mut first = None;
+    let mut last = 0;
+    while i < mic.len() && j < far.len() {
+        if mic[i].text == far[j].text && table[i * width + j] == table[(i + 1) * width + j + 1] + 1
+        {
+            first.get_or_insert((i, j));
+            last = j;
+            i += 1;
+            j += 1;
+        } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    first.map(|first| (common, first, last))
+}

@@ -26,8 +26,6 @@ export type PurchasedLicense =
 	| { position: number; licenseKey: string; redeemed: false }
 	| { position: number; licenseKey: null; redeemed: true };
 
-export const LICENSE_KEY_SLOTS = ["k1", "k2", "k3", "k4", "k5", "k6"] as const;
-
 export type PurchaseLookup =
 	| { status: "pending" }
 	| {
@@ -106,8 +104,8 @@ export function readRedeemIntent(source: {
 	}
 }
 
-// People paste the key, the key with spaces from the card, or the whole gift
-// link. All three resolve to the same 30 characters.
+// People paste the key, a key that picked up spaces on the way, or the whole
+// gift link. All three resolve to the same 30 characters.
 export function extractLicenseKey(input: string): string {
 	const trimmed = input.trim();
 	const fromHash = trimmed.includes("#")
@@ -119,9 +117,6 @@ export function extractLicenseKey(input: string): string {
 
 export const giftLink = (origin: string, licenseKey: string) =>
 	`${origin}/redeem#${licenseKey}`;
-
-export const groupLicenseKey = (licenseKey: string) =>
-	licenseKey.match(/.{1,5}/g) ?? [];
 
 const isDuration = (value: unknown): value is LicenseDuration =>
 	value === "yearly" || value === "lifetime";
@@ -249,4 +244,38 @@ export function retryAfterText(seconds: number): string {
 	if (minutes < 60) return `${minutes} minutes`;
 	const hours = Math.ceil(minutes / 60);
 	return hours === 1 ? "an hour" : `${hours} hours`;
+}
+
+const csvCell = (value: string) =>
+	/[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+
+// Claimed gifts belong to their recipient, so their key and link stay blank.
+export function licensesCsv({
+	origin,
+	gift,
+	duration,
+	licenses,
+}: {
+	origin: string;
+	gift: boolean;
+	duration: LicenseDuration;
+	licenses: PurchasedLicense[];
+}): string {
+	const type = duration === "lifetime" ? "Lifetime" : "Yearly";
+	const header = gift
+		? ["License", "Gift link", "License key", "Type", "Status"]
+		: ["License", "License key", "Type"];
+	const rows = licenses.map((license) => {
+		const key = license.licenseKey ?? "";
+		return gift
+			? [
+					String(license.position),
+					license.licenseKey ? giftLink(origin, license.licenseKey) : "",
+					key,
+					type,
+					license.redeemed ? "Claimed" : "Unclaimed",
+				]
+			: [String(license.position), key, type];
+	});
+	return `${[header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`;
 }

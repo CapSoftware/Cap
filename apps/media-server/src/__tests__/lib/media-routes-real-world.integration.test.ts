@@ -452,6 +452,15 @@ beforeAll(async () => {
 				}
 				uploadConditions.push(request.headers.get("if-none-match"));
 				if (
+					url.pathname.endsWith("/attempt-b2-mux.mp4") &&
+					request.headers.get("if-none-match") === "*"
+				) {
+					return new Response(
+						"<Error><Code>NotImplemented</Code><Header>If-None-Match</Header></Error>",
+						{ status: 501, headers: { "Content-Type": "application/xml" } },
+					);
+				}
+				if (
 					request.headers.get("if-none-match") === "*" &&
 					uploadedArtifacts.has(url.pathname)
 				)
@@ -1060,7 +1069,9 @@ describe("media routes real-world integration tests", () => {
 				const job = await waitForTerminalJob(jobId);
 				expect(job.phase).toBe("error");
 				expect(job.errorCode).toBe(
-					fault.startsWith("corrupt") ? "source-invalid" : `source-${fault}`,
+					fault === "corrupt" || fault === "corrupt-audio"
+						? "source-invalid"
+						: `source-${fault}`,
 				);
 				expect(job.recordingVerification).toBeUndefined();
 				expect(uploadConditions).toHaveLength(0);
@@ -1119,6 +1130,36 @@ describe("media routes real-world integration tests", () => {
 			deleteJob(jobId);
 		}
 	}, 30_000);
+
+	test("verifies the remuxed MP4 after B2 rejects the conditional PUT", async () => {
+		const body = fencedMuxRequest("b2-mux");
+		body.outputKey = `${body.userId}/${body.videoId}/.recording/outputs/${body.generation}/${body.attemptId}.mp4`;
+		body.outputUpload.url = uploadUrl(body.outputKey);
+		body.outputVerificationUrl = uploadUrl(body.outputKey);
+		const path = new URL(body.outputUpload.url).pathname;
+		const response = await app.fetch(
+			mediaPostRequest("/video/mux-segments", body),
+		);
+		expect(response.status).toBe(200);
+		const { jobId } = (await response.json()) as { jobId: string };
+		try {
+			const job = await waitForTerminalJob(jobId);
+			expect(job.phase).toBe("complete");
+			expect(uploadRequests).toEqual([path, path]);
+			expect(uploadConditions).toEqual(["*", null]);
+			const bytes = uploadedBytes(path);
+			expectMp4(bytes);
+			expect(job.recordingVerification).toMatchObject({
+				fullDecode: true,
+				objectIdentity: objectIdentity(bytes),
+				outputKey: body.outputKey,
+				outputSha256: createHash("sha256").update(bytes).digest("hex"),
+				sourceProof: { sourcePreserved: true, audioVerified: true },
+			});
+		} finally {
+			deleteJob(jobId);
+		}
+	});
 
 	test("does not overwrite an existing immutable candidate", async () => {
 		const original = new Uint8Array([1, 2, 3]);
@@ -1300,6 +1341,69 @@ describe("media routes real-world integration tests", () => {
 			deleteJob(data.jobId);
 		}
 	}, 90000);
+
+	test("refuses a source longer than the requested length before encoding it", async () => {
+		const response = await app.fetch(
+			mediaPostRequest("/video/process", {
+				videoId: "length-limited-video",
+				userId: "real-process-user",
+				videoUrl: fixtureUrl(),
+				outputPresignedUrl: uploadUrl("length-limited-output.mp4"),
+				inputExtension: ".mp4",
+				maxWidth: 160,
+				maxHeight: 120,
+				crf: 30,
+				preset: "ultrafast",
+				maxOutputSeconds: 0.5,
+			}),
+		);
+
+		expect(response.status).toBe(200);
+		const { jobId } = (await response.json()) as { jobId: string };
+		const job = await waitForTerminalJob(jobId);
+		try {
+			expect(job.phase).toBe("error");
+			expect(job.error).toStartWith("media-length-limit-exceeded: ");
+			expect(job.metadata?.duration).toBeGreaterThan(0.5);
+			expect(uploadedArtifacts.has("/uploads/length-limited-output.mp4")).toBe(
+				false,
+			);
+		} finally {
+			deleteJob(jobId);
+		}
+	});
+
+	test("processes a source within the requested length in full", async () => {
+		const response = await app.fetch(
+			mediaPostRequest("/video/process", {
+				videoId: "length-allowed-video",
+				userId: "real-process-user",
+				videoUrl: fixtureUrl(),
+				outputPresignedUrl: uploadUrl("length-allowed-output.mp4"),
+				inputExtension: ".mp4",
+				maxWidth: 160,
+				maxHeight: 120,
+				crf: 30,
+				preset: "ultrafast",
+				maxOutputSeconds: 330,
+			}),
+		);
+
+		expect(response.status).toBe(200);
+		const { jobId } = (await response.json()) as { jobId: string };
+		const job = await waitForTerminalJob(jobId);
+		try {
+			expect(job.phase).toBe("complete");
+			const bytes = uploadedBytes("/uploads/length-allowed-output.mp4");
+			const metadata = await probeBytesAsMp4(
+				bytes,
+				"length-allowed-output.mp4",
+			);
+			expect(metadata.duration).toBeGreaterThan(0.9);
+		} finally {
+			deleteJob(jobId);
+		}
+	});
 
 	test("keeps a finished job answerable while its completion webhook is undelivered", async () => {
 		const response = await app.fetch(

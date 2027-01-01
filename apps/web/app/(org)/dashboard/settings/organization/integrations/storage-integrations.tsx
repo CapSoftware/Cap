@@ -26,6 +26,7 @@ import {
 	testOrganizationS3Config,
 } from "@/actions/organization/storage";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 
 const defaultS3Config = {
 	provider: "aws",
@@ -130,6 +131,7 @@ export function OrganizationStorageIntegrations({
 	const runMutation = (
 		action: () => Promise<unknown>,
 		successMessage: string,
+		{ refresh = true }: { refresh?: boolean } = {},
 	) => {
 		if (!requirePro()) return;
 
@@ -137,37 +139,38 @@ export function OrganizationStorageIntegrations({
 			try {
 				await action();
 				toast.success(successMessage);
-				router.refresh();
+				if (refresh) router.refresh();
 			} catch (error) {
 				if (error instanceof Error && error.message === proRequiredMessage) {
 					setUpgradeModalOpen(true);
 					return;
 				}
 
-				toast.error(error instanceof Error ? error.message : "Request failed");
+				toast.error(
+					getClientErrorMessage(error, "Couldn't complete the storage request"),
+				);
 			}
 		});
 	};
 
 	const saveS3 = () =>
-		runMutation(
-			() =>
-				saveOrganizationS3Config({
-					organizationId,
-					provider: s3Config.provider,
-					accessKeyId: s3Config.accessKeyId,
-					secretAccessKey: s3Config.secretAccessKey,
-					endpoint: s3Config.endpoint,
-					bucketName: s3Config.bucketName,
-					region: s3Config.region,
-				}),
-			"S3 configuration saved",
-		);
+		runMutation(async () => {
+			const result = await saveOrganizationS3Config({
+				organizationId,
+				provider: s3Config.provider,
+				accessKeyId: s3Config.accessKeyId,
+				secretAccessKey: s3Config.secretAccessKey,
+				endpoint: s3Config.endpoint,
+				bucketName: s3Config.bucketName,
+				region: s3Config.region,
+			});
+			if (!result.success) throw new Error(result.error);
+		}, "S3 configuration saved");
 
 	const testS3 = () =>
 		runMutation(
-			() =>
-				testOrganizationS3Config({
+			async () => {
+				const result = await testOrganizationS3Config({
 					organizationId,
 					provider: s3Config.provider,
 					accessKeyId: s3Config.accessKeyId,
@@ -175,8 +178,12 @@ export function OrganizationStorageIntegrations({
 					endpoint: s3Config.endpoint,
 					bucketName: s3Config.bucketName,
 					region: s3Config.region,
-				}),
+				});
+				if (!result.success) throw new Error(result.error);
+			},
 			"S3 connection verified",
+			// Refreshing re-syncs the form from saved settings, wiping unsaved input.
+			{ refresh: false },
 		);
 
 	const connectDrive = () =>
@@ -219,9 +226,7 @@ export function OrganizationStorageIntegrations({
 				return;
 			}
 
-			toast.error(
-				error instanceof Error ? error.message : "Failed to load Drive folders",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to load Drive folders"));
 		} finally {
 			setFolderBrowserLoading(false);
 		}

@@ -2,12 +2,15 @@ import type { comments as commentsSchema } from "@cap/database/schema";
 import { classNames } from "@cap/utils";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import clsx from "clsx";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import { forwardRef, Suspense, useState } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { VideoData } from "../types";
+import { entering } from "./MotionFeatures";
+import type { RenderedSummary } from "./SummaryText";
 import { Activity } from "./tabs/Activity";
 import type { SummaryEditingState } from "./tabs/SummaryEditor";
 
@@ -61,6 +64,7 @@ interface SidebarProps {
 		chapters?: { title: string; start: number }[] | null;
 		aiGenerationStatus?: AiGenerationStatus | null;
 	} | null;
+	renderedSummary?: RenderedSummary | null;
 	aiGenerationEnabled?: boolean;
 	isScreenshot?: boolean;
 	/** The owner just stopped this recording and landed here from the desktop
@@ -111,6 +115,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			videoSettings,
 			onSeek,
 			aiData,
+			renderedSummary,
 			aiGenerationEnabled = false,
 			isScreenshot = false,
 			recordingStopped = false,
@@ -214,7 +219,6 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								setOptimisticComments={setOptimisticComments}
 								handleCommentSuccess={handleCommentSuccess}
 								isOwnerOrMember={isOwnerOrMember}
-								isOwner={isOwner}
 								onSeek={onSeek}
 								videoId={data.id}
 								ownerName={data.owner.name}
@@ -238,6 +242,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								data.orgSettings?.disableChapters
 							}
 							initialAiData={aiData || undefined}
+							renderedSummary={renderedSummary}
 							aiGenerationEnabled={aiGenerationEnabled}
 						/>
 					);
@@ -331,7 +336,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								key={activeTab}
 								custom={direction}
 								variants={tabVariants}
-								initial="enter"
+								initial={entering("enter")}
 								animate="center"
 								exit="exit"
 								transition={tabTransition}

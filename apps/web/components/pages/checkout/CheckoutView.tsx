@@ -1,15 +1,18 @@
 "use client";
 
 import { classNames } from "@cap/utils/helpers";
-import { CheckoutElementsProvider } from "@stripe/react-stripe-js/checkout";
+import {
+	CheckoutElementsProvider,
+	useCheckoutElements,
+} from "@stripe/react-stripe-js/checkout";
 import Link from "next/link";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
 	type CreateCheckoutResult,
 	createProCheckout,
 } from "@/actions/billing/checkout";
 import { BTN_PRIMARY, BTN_SECONDARY } from "@/components/pages/HomeTwo/theme";
-import type { CheckoutPlan } from "@/lib/checkout/plans";
+import type { CheckoutPlan, CheckoutSource } from "@/lib/checkout/plans";
 import { CHECKOUT_FONTS, checkoutAppearance } from "./appearance";
 import { CheckoutForm } from "./CheckoutForm";
 import {
@@ -29,6 +32,8 @@ export type CheckoutViewProps = {
 	plan: CheckoutPlan;
 	seats: number;
 	onboarding: boolean;
+	source?: CheckoutSource | null;
+	promo?: string | null;
 	priceIds: Record<CheckoutPlan, string>;
 };
 
@@ -43,7 +48,7 @@ export function CheckoutView({
 	session: initial,
 	...props
 }: CheckoutViewProps) {
-	const { plan, seats, onboarding } = props;
+	const { plan, seats, onboarding, source } = props;
 	// A retry replaces the session the page streamed in; a new page render
 	// (different plan or seats in the URL) brings a fresh one and wins.
 	const [retry, setRetry] = useState<{
@@ -57,7 +62,7 @@ export function CheckoutView({
 	const onRetry = () =>
 		setRetry({
 			replaces: initial,
-			session: createProCheckout({ plan, seats, onboarding }).catch(
+			session: createProCheckout({ plan, seats, onboarding, source }).catch(
 				unavailable,
 			),
 			attempt: (current?.attempt ?? 0) + 1,
@@ -125,6 +130,7 @@ function CheckoutSession(
 					},
 				}}
 			>
+				{props.promo ? <ApplyPromotion code={props.promo} /> : null}
 				<CheckoutForm
 					clientSecret={clientSecret}
 					email={props.email}
@@ -171,6 +177,24 @@ function CheckoutSession(
 	);
 }
 
+function ApplyPromotion({ code }: { code: string }) {
+	const state = useCheckoutElements();
+	const tried = useRef(false);
+	const checkout = state.type === "success" ? state.checkout : null;
+
+	useEffect(() => {
+		if (!checkout || tried.current) return;
+		if (checkout.status.type !== "open") return;
+		tried.current = true;
+		// A partner referral coupon is already applied: Stripe won't stack a
+		// promotion code on top, so keep the referral discount.
+		if (checkout.discountAmounts?.length) return;
+		void checkout.applyPromotionCode(code).catch(() => {});
+	}, [checkout, code]);
+
+	return null;
+}
+
 function Notice({
 	title,
 	body,
@@ -203,6 +227,8 @@ function HostedFallback({
 	plan,
 	seats,
 	onboarding,
+	source,
+	promo,
 	priceIds,
 	onRetry,
 }: Omit<CheckoutViewProps, "session"> & { onRetry: () => void }) {
@@ -225,6 +251,8 @@ function HostedFallback({
 						quantity: seats,
 						isOnBoarding: onboarding,
 						hosted: true,
+						promo,
+						...(source ? { source } : {}),
 					}),
 				},
 			);

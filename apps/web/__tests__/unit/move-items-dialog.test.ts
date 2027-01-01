@@ -332,3 +332,77 @@ describe("choosing between many places", () => {
 		).toBeNull();
 	});
 });
+
+describe("telling the Cap list what moved", () => {
+	const personalFolder = Folder.FolderId.make("personal-folder");
+	function movedIds() {
+		const moved: unknown[] = [];
+		const listener = (event: Event) =>
+			moved.push((event as CustomEvent<unknown>).detail);
+		window.addEventListener("cap:caps-moved", listener);
+		return {
+			moved,
+			stop: () => window.removeEventListener("cap:caps-moved", listener),
+		};
+	}
+
+	it("reports Caps moved within their location so the selection drops them", async () => {
+		mocks.destinations.mockResolvedValue([
+			{
+				name: "My Caps",
+				location: { type: "personal" },
+				folders: [
+					{ id: personalFolder, name: "Personal folder", parentId: null },
+				],
+				canCreateFolder: true,
+			},
+		]);
+		const events = movedIds();
+		await render();
+		await act(async () => button("Personal folder").click());
+		await act(async () => button("Move").click());
+		events.stop();
+		expect(mocks.place).toHaveBeenCalledWith({
+			videoIds: [videoId],
+			folderId: personalFolder,
+			location: { type: "personal" },
+		});
+		expect(events.moved).toEqual([[videoId]]);
+	});
+
+	it("does not report Caps added to another location, which stay in place", async () => {
+		const events = movedIds();
+		await render();
+		await chooseTeam();
+		await act(async () => button("Add to Acme").click());
+		events.stop();
+		expect(mocks.place).toHaveBeenCalled();
+		expect(events.moved).toEqual([]);
+	});
+
+	it("reports the Caps that moved before a later batch failed", async () => {
+		mocks.destinations.mockResolvedValue([
+			{
+				name: "My Caps",
+				location: { type: "personal" },
+				folders: [
+					{ id: personalFolder, name: "Personal folder", parentId: null },
+				],
+				canCreateFolder: true,
+			},
+		]);
+		mocks.place
+			.mockResolvedValueOnce({ moved: 500 })
+			.mockRejectedValueOnce(new Error("Network down"));
+		const videoIds = Array.from({ length: 501 }, (_, index) =>
+			Video.VideoId.make(`video-${index}`),
+		);
+		const events = movedIds();
+		await render({ type: "videos", videoIds, currentFolderId: null });
+		await act(async () => button("Personal folder").click());
+		await act(async () => button("Move").click());
+		events.stop();
+		expect(mocks.place).toHaveBeenCalledTimes(2);
+		expect(events.moved).toEqual([videoIds.slice(0, 500)]);
+	});
+});

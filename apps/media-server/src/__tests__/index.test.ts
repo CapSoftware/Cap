@@ -29,6 +29,7 @@ describe("GET /", () => {
 				"/video/thumbnail",
 				"/video/convert",
 				"/video/process",
+				"/video/prefetch",
 				"/video/edit",
 				"/video/process/:jobId/status",
 				"/video/process/:jobId/cancel",

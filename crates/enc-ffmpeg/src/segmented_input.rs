@@ -7,7 +7,7 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -60,6 +60,7 @@ struct ConcatenatedFiles {
     managed: Option<Vec<RelocatableReader>>,
     managed_current: Option<usize>,
     interrupt: Option<Arc<InterruptState>>,
+    progress: Option<Arc<AtomicU64>>,
 }
 
 impl ConcatenatedFiles {
@@ -87,6 +88,9 @@ impl ConcatenatedFiles {
             });
             length = end;
         }
+        let progress = parts
+            .first()
+            .and_then(|part| crate::read_progress::counter_for(&part.path));
         Ok(Self {
             parts,
             length,
@@ -96,6 +100,7 @@ impl ConcatenatedFiles {
             managed: None,
             managed_current: None,
             interrupt: None,
+            progress,
         })
     }
 
@@ -237,6 +242,7 @@ impl Read for ConcatenatedFiles {
         }
         self.position += count as u64;
         current.position += count as u64;
+        crate::read_progress::add(self.progress.as_ref(), count as u64);
         if self.position == part.end && current.file.metadata()?.len() != length {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -425,9 +431,7 @@ impl SegmentedInput {
         }
         let input = unsafe { ffmpeg::format::context::Input::wrap(context) };
         let mut opened = Self { input, io };
-        let found = unsafe {
-            ffmpeg::ffi::avformat_find_stream_info(opened.input.as_mut_ptr(), ptr::null_mut())
-        };
+        let found = unsafe { crate::decode_limit::find_stream_info(opened.input.as_mut_ptr()) };
         opened.io.reader.check_interrupt();
         if let Some(error) = opened.io.reader.failure.take() {
             return Err(error.into());
@@ -532,6 +536,28 @@ mod tests {
                 path
             })
             .collect()
+    }
+
+    #[test]
+    fn reads_under_a_tracked_folder_are_counted() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = wave_parts(directory.path());
+        let total: u64 = paths
+            .iter()
+            .map(|path| path.metadata().unwrap().len())
+            .sum();
+        let counter = Arc::new(AtomicU64::new(0));
+        let _tracking = crate::read_progress::track(directory.path(), counter.clone());
+        let mut input = SegmentedInput::open(paths.iter().map(PathBuf::as_path)).unwrap();
+        loop {
+            let mut packet = ffmpeg::Packet::empty();
+            match input.read_packet(&mut packet) {
+                Ok(()) => {}
+                Err(ffmpeg::Error::Eof) => break,
+                Err(error) => panic!("Unexpected packet read failure: {error}"),
+            }
+        }
+        assert!(counter.load(Ordering::Relaxed) >= total);
     }
 
     #[test]

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -111,9 +113,21 @@ focus_cap() {
     hyprctl dispatch focuswindow class:Cap >/dev/null 2>&1
   fi
 }
+allow_gnome_screenshot() {
+  gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval \
+    "(() => { const find = a => { if (a instanceof imports.gi.St.Button && a.label === 'Allow') return a; for (const c of a.get_children()) { const f = find(c); if (f) return f; } return null; }; const b = find(global.stage); if (!b) return 'none'; b.emit('clicked', 1); return 'clicked Allow'; })()" \
+    2>&1 | grep -o "clicked Allow"
+}
 for _ in $(seq 60); do
-  grep -aq "taking a screenshot" "$out/cap.log" 2>/dev/null && break
+  grep -aqE "taking a screenshot|screen grabbed for the screenshot picker" "$out/cap.log" 2>/dev/null && break
   focus_cap
+  if [[ $XDG_CURRENT_DESKTOP == *GNOME* ]]; then
+    clicked=$(allow_gnome_screenshot || true)
+    if [[ -n $clicked ]]; then
+      echo "$clicked" >>"$out/actions.log"
+      break
+    fi
+  fi
   sleep 0.1
 done
 if [[ $XDG_CURRENT_DESKTOP == *GNOME* ]]; then
@@ -129,9 +143,7 @@ for _ in $(seq 120); do
   # Shell draws it (no accessibility tree here, so its button is clicked from
   # the Shell), elsewhere the GTK portal does.
   if [[ $XDG_CURRENT_DESKTOP == *GNOME* ]]; then
-    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval \
-      "(() => { const find = a => { if (a instanceof imports.gi.St.Button && a.label === 'Allow') return a; for (const c of a.get_children()) { const f = find(c); if (f) return f; } return null; }; const b = find(global.stage); if (!b) return 'none'; b.emit('clicked', 1); return 'clicked Allow'; })()" \
-      2>&1 | grep -o "clicked Allow" >>"$out/actions.log"
+    allow_gnome_screenshot >>"$out/actions.log"
   else
     python3 "$here/atspi-press.py" "xdg-desktop-portal-gtk|xdg-desktop-portal-gnome" "^Allow$" 1 >>"$out/actions.log" 2>&1
   fi
@@ -159,5 +171,5 @@ if [[ -z $shot ]]; then
   journalctl --user --no-pager -n 300 2>/dev/null | grep -iE "access dialog|screenshot|portal-(gtk|hyprland|gnome)\[" | tail -8 >>"$out/actions.log"
 fi
 result cap_alive "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-result panics "$(grep -ac 'panicked at' "$out/cap.log")"
+result panics "$(cap_panics "$out/cap.log" "$out/profile/logs")"
 cat "$out/result.txt"

@@ -68,7 +68,6 @@ const nextConfig = {
 			"@fortawesome/free-solid-svg-icons",
 			"@fortawesome/free-brands-svg-icons",
 			"@tanstack/react-query",
-			"recharts",
 			"@radix-ui/react-dialog",
 			"@radix-ui/react-dropdown-menu",
 			"@radix-ui/react-popover",
@@ -153,6 +152,11 @@ const nextConfig = {
 				permanent: true,
 			},
 			{
+				source: "/obs-alternative",
+				destination: "/",
+				permanent: true,
+			},
+			{
 				source: "/updates",
 				destination: "/blog",
 				permanent: true,
@@ -163,9 +167,9 @@ const nextConfig = {
 				permanent: true,
 			},
 			{
-				source: "/docs/s3-config",
-				destination: "/docs",
-				permanent: true,
+				source: "/blackfriday",
+				destination: "/pricing",
+				permanent: false,
 			},
 			{
 				source: "/docs/api",

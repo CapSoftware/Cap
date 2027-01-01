@@ -3,8 +3,8 @@ import {
 	claimGift,
 	extractLicenseKey,
 	giftLink,
-	groupLicenseKey,
 	isLicenseKey,
+	licensesCsv,
 	lookupGift,
 	lookupPurchase,
 	parseRedeemIntent,
@@ -16,6 +16,7 @@ import {
 } from "@/lib/license-redeem";
 
 const KEY = "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0";
+const KEY_GROUPS = ["Ab3dE", "6gH9j", "K2mN5", "pQ8sT", "1vW4y", "Z7cF0"];
 const SESSION = "cs_test_a1B2c3D4e5F6g7H8i9J0";
 const API = "https://license.test";
 
@@ -46,8 +47,9 @@ describe("license keys", () => {
 
 	it("pulls the key out of whatever was pasted", () => {
 		expect(extractLicenseKey(`  ${KEY}\n`)).toBe(KEY);
-		expect(extractLicenseKey(groupLicenseKey(KEY).join(" "))).toBe(KEY);
-		expect(extractLicenseKey(groupLicenseKey(KEY).join("-"))).toBe(KEY);
+		expect(extractLicenseKey(KEY_GROUPS.join(" "))).toBe(KEY);
+		expect(extractLicenseKey(KEY_GROUPS.join("\n"))).toBe(KEY);
+		expect(extractLicenseKey(KEY_GROUPS.join("-"))).toBe(KEY);
 		expect(extractLicenseKey(`https://cap.so/redeem#${KEY}`)).toBe(KEY);
 		expect(extractLicenseKey(`cap.so/redeem?key=${KEY}&utm=x`)).toBe(KEY);
 		expect(extractLicenseKey(`https://cap.so/redeem?utm=x#${KEY}`)).toBe(KEY);
@@ -61,15 +63,7 @@ describe("license keys", () => {
 		expect(isLicenseKey(extractLicenseKey(""))).toBe(false);
 	});
 
-	it("groups a key in fives and builds a fragment link", () => {
-		expect(groupLicenseKey(KEY)).toEqual([
-			"Ab3dE",
-			"6gH9j",
-			"K2mN5",
-			"pQ8sT",
-			"1vW4y",
-			"Z7cF0",
-		]);
+	it("builds a fragment link", () => {
 		expect(giftLink("https://cap.so", KEY)).toBe(
 			`https://cap.so/redeem#${KEY}`,
 		);
@@ -418,5 +412,63 @@ describe("retryAfterText", () => {
 		expect(retryAfterText(3600)).toBe("an hour");
 		expect(retryAfterText(3601)).toBe("2 hours");
 		expect(retryAfterText(86400)).toBe("24 hours");
+	});
+});
+
+describe("licensesCsv", () => {
+	const OTHER = "Zz9yY8xX7wW6vV5uU4tT3sS2rR1qQ0";
+
+	it("lists a gift link and key per unclaimed gift and blanks claimed ones", () => {
+		const csv = licensesCsv({
+			origin: "https://cap.so",
+			gift: true,
+			duration: "lifetime",
+			licenses: [
+				{ position: 1, licenseKey: KEY, redeemed: false },
+				{ position: 2, licenseKey: null, redeemed: true },
+				{ position: 3, licenseKey: OTHER, redeemed: false },
+			],
+		});
+		expect(csv).toBe(
+			[
+				"License,Gift link,License key,Type,Status",
+				`1,https://cap.so/redeem#${KEY},${KEY},Lifetime,Unclaimed`,
+				"2,,,Lifetime,Claimed",
+				`3,https://cap.so/redeem#${OTHER},${OTHER},Lifetime,Unclaimed`,
+				"",
+			].join("\r\n"),
+		);
+	});
+
+	it("lists only keys for an order bought for the buyer", () => {
+		const csv = licensesCsv({
+			origin: "https://cap.so",
+			gift: false,
+			duration: "yearly",
+			licenses: [
+				{ position: 1, licenseKey: KEY, redeemed: false },
+				{ position: 2, licenseKey: OTHER, redeemed: false },
+			],
+		});
+		expect(csv).toBe(
+			[
+				"License,License key,Type",
+				`1,${KEY},Yearly`,
+				`2,${OTHER},Yearly`,
+				"",
+			].join("\r\n"),
+		);
+	});
+
+	it("quotes cells that contain commas or quotes", () => {
+		const csv = licensesCsv({
+			origin: 'https://a,"b"',
+			gift: true,
+			duration: "lifetime",
+			licenses: [{ position: 1, licenseKey: KEY, redeemed: false }],
+		});
+		expect(csv.split("\r\n")[1]).toBe(
+			`1,"https://a,""b""/redeem#${KEY}",${KEY},Lifetime,Unclaimed`,
+		);
 	});
 });

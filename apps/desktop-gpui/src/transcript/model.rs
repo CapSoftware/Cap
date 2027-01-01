@@ -368,6 +368,72 @@ pub struct TranscriptEdl {
     pub kept_ranges: Vec<Range<f64>>,
     pub cut_runs: Vec<Range<usize>>,
     pub kept_count: usize,
+    source_order: Vec<usize>,
+    source_prefix_max_end: Vec<f64>,
+    source_end_order: Vec<usize>,
+    source_end_values: Vec<f64>,
+    hold_prefix: Vec<f64>,
+    hold_well_formed: bool,
+}
+
+struct SourceLookup {
+    order: Vec<usize>,
+    prefix_max_end: Vec<f64>,
+    end_order: Vec<usize>,
+    end_values: Vec<f64>,
+}
+
+fn build_source_lookup(mappings: &[Mapping]) -> SourceLookup {
+    let mut order: Vec<usize> = (0..mappings.len())
+        .filter(|&index| !mappings[index].source_start.is_nan())
+        .collect();
+    order.sort_by(|&a, &b| {
+        mappings[a]
+            .source_start
+            .total_cmp(&mappings[b].source_start)
+            .then_with(|| a.cmp(&b))
+    });
+    let mut prefix_max_end = Vec::with_capacity(order.len());
+    let mut max_end = f64::NEG_INFINITY;
+    for &index in &order {
+        max_end = max_end.max(mappings[index].source_end);
+        prefix_max_end.push(max_end);
+    }
+    let mut end_order: Vec<usize> = (0..mappings.len())
+        .filter(|&index| !mappings[index].source_end.is_nan())
+        .collect();
+    end_order.sort_by(|&a, &b| {
+        mappings[a]
+            .source_end
+            .total_cmp(&mappings[b].source_end)
+            .then_with(|| a.cmp(&b))
+    });
+    let end_values = end_order
+        .iter()
+        .map(|&index| mappings[index].source_end)
+        .collect();
+    SourceLookup {
+        order,
+        prefix_max_end,
+        end_order,
+        end_values,
+    }
+}
+
+fn build_hold_prefix(holds: &[(f64, f64)]) -> (Vec<f64>, bool) {
+    let mut prefix = Vec::with_capacity(holds.len() + 1);
+    prefix.push(0.0);
+    let mut well_formed = true;
+    let mut previous_end = f64::NEG_INFINITY;
+    for &(start, end) in holds {
+        if !start.is_finite() || !end.is_finite() || start > end || start < previous_end {
+            well_formed = false;
+        }
+        let total = prefix.last().copied().unwrap_or(0.0);
+        prefix.push(total + (end - start));
+        previous_end = end;
+    }
+    (prefix, well_formed)
 }
 
 pub fn voiced_spans(words: &[Word], energy: &EnergyEnvelope) -> Vec<Range<f64>> {
@@ -466,14 +532,113 @@ impl TranscriptEdl {
             cut_runs.push(start..kept.len());
         }
 
+        let lookup = build_source_lookup(&mappings);
+        let holds = timeline.hold_windows();
+        let (hold_prefix, hold_well_formed) = build_hold_prefix(&holds);
         Self {
             kept_count: kept.iter().filter(|kept| **kept).count(),
             kept,
             mappings,
-            holds: timeline.hold_windows(),
+            holds,
             kept_ranges,
             cut_runs,
+            source_order: lookup.order,
+            source_prefix_max_end: lookup.prefix_max_end,
+            source_end_order: lookup.end_order,
+            source_end_values: lookup.end_values,
+            hold_prefix,
+            hold_well_formed,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_source_lookup_test(mappings: Vec<Mapping>, holds: Vec<(f64, f64)>) -> Self {
+        let kept_ranges = kept_ranges(&mappings);
+        let lookup = build_source_lookup(&mappings);
+        let (hold_prefix, hold_well_formed) = build_hold_prefix(&holds);
+        Self {
+            kept_count: 0,
+            kept: Vec::new(),
+            mappings,
+            holds,
+            kept_ranges,
+            cut_runs: Vec::new(),
+            source_order: lookup.order,
+            source_prefix_max_end: lookup.prefix_max_end,
+            source_end_order: lookup.end_order,
+            source_end_values: lookup.end_values,
+            hold_prefix,
+            hold_well_formed,
+        }
+    }
+
+    fn held_time_before(&self, output: f64) -> f64 {
+        if !self.hold_well_formed {
+            return editor_edits::held_time_before(&self.holds, output);
+        }
+        if self.holds.is_empty() {
+            return 0.0;
+        }
+        let count = self.holds.partition_point(|(start, _)| *start < output);
+        let Some(index) = count.checked_sub(1) else {
+            return 0.0;
+        };
+        let (start, end) = self.holds[index];
+        if output >= end {
+            self.hold_prefix[count]
+        } else {
+            self.hold_prefix[count - 1] + (output - start)
+        }
+    }
+
+    fn mapping_at_source(&self, source: f64) -> Option<&Mapping> {
+        if self.mappings.len() <= 4 {
+            return self
+                .mappings
+                .iter()
+                .find(|mapping| mapping.source_start <= source && source < mapping.source_end)
+                .or_else(|| {
+                    self.mappings
+                        .iter()
+                        .find(|mapping| (mapping.source_end - source).abs() < 1e-9)
+                });
+        }
+        let count = self
+            .source_order
+            .partition_point(|&index| self.mappings[index].source_start <= source);
+        let mut best: Option<usize> = None;
+        for (position, &index) in self.source_order[..count].iter().enumerate().rev() {
+            if self.source_prefix_max_end[position] <= source {
+                break;
+            }
+            let mapping = &self.mappings[index];
+            if mapping.source_start <= source && source < mapping.source_end {
+                best = Some(best.map_or(index, |current| current.min(index)));
+                if best == Some(0) {
+                    break;
+                }
+            }
+        }
+        if let Some(index) = best {
+            return Some(&self.mappings[index]);
+        }
+        let near_start = source - 2e-9;
+        let near_end = source + 2e-9;
+        let lo = self
+            .source_end_values
+            .partition_point(|end| *end < near_start);
+        let hi = self
+            .source_end_values
+            .partition_point(|end| *end <= near_end);
+        let mut nearest: Option<usize> = None;
+        if lo < hi {
+            for &index in &self.source_end_order[lo..hi] {
+                if (self.mappings[index].source_end - source).abs() < 1e-9 {
+                    nearest = Some(nearest.map_or(index, |current| current.min(index)));
+                }
+            }
+        }
+        nearest.map(|index| &self.mappings[index])
     }
 
     pub fn is_kept(&self, word: usize) -> bool {
@@ -489,15 +654,7 @@ impl TranscriptEdl {
     }
 
     pub fn source_to_output(&self, source: f64) -> Option<f64> {
-        let mapping = self
-            .mappings
-            .iter()
-            .find(|mapping| mapping.source_start <= source && source < mapping.source_end)
-            .or_else(|| {
-                self.mappings
-                    .iter()
-                    .find(|mapping| (mapping.source_end - source).abs() < 1e-9)
-            })?;
+        let mapping = self.mapping_at_source(source)?;
         Some(editor_edits::effective_to_output(
             &self.holds,
             mapping.effective_at(source),
@@ -557,7 +714,7 @@ impl TranscriptEdl {
         {
             return None;
         }
-        let from = output.start - editor_edits::held_time_before(&self.holds, output.start);
+        let from = output.start - self.held_time_before(output.start);
         let until = from + (output.end - output.start);
         let first = self
             .mappings
@@ -586,7 +743,7 @@ impl TranscriptEdl {
     }
 
     pub fn output_to_source(&self, output: f64) -> Option<f64> {
-        let effective = output - editor_edits::held_time_before(&self.holds, output);
+        let effective = output - self.held_time_before(output);
         let index = self
             .mappings
             .partition_point(|mapping| mapping.effective_start <= effective)

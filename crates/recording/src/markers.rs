@@ -131,6 +131,35 @@ impl RecordingMarkers {
         }
     }
 
+    /// The segment was left out of the recording (its screen captured no
+    /// frame) and the next segment takes its index. Markers pressed in it
+    /// move to the end of the segment before, or go when it was the first.
+    pub(crate) fn segment_dropped(&self, segment: u32) {
+        let revision = {
+            let mut state = self.lock();
+            state.segments.retain(|clock| clock.segment != segment);
+            if !state.markers.iter().any(|marker| marker.segment == segment) {
+                return;
+            }
+            let before = segment.checked_sub(1);
+            state.markers = std::mem::take(&mut state.markers)
+                .into_iter()
+                .filter_map(|marker| {
+                    if marker.segment != segment {
+                        return Some(marker);
+                    }
+                    before.map(|segment| RecordedMarker {
+                        segment,
+                        offset: None,
+                    })
+                })
+                .collect();
+            state.revision += 1;
+            state.revision
+        };
+        self.persist(revision);
+    }
+
     pub(crate) fn stopped(&self) {
         self.lock().stopped_at.get_or_insert_with(Instant::now);
     }
@@ -209,14 +238,15 @@ fn write_marker_file(path: &Path, markers: &[RecordedMarker]) -> std::io::Result
     crate::cursor::write_atomically(path, &[&bytes])
 }
 
-pub fn read_recorded_markers(project_path: &Path) -> Vec<RecordedMarker> {
-    let Ok(raw) = std::fs::read(project_path.join(RECORDING_MARKERS_FILE)) else {
-        return Vec::new();
+pub fn read_recorded_markers(project_path: &Path) -> std::io::Result<Vec<RecordedMarker>> {
+    let raw = match std::fs::read(project_path.join(RECORDING_MARKERS_FILE)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        raw => raw?,
     };
-    serde_json::from_slice::<MarkerFile>(&raw)
+    Ok(serde_json::from_slice::<MarkerFile>(&raw)
         .map(|file| file.markers)
         .inspect_err(|error| warn!(%error, "Ignoring unreadable recording markers"))
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// Where a recorded segment sits in the editor's source clock: its latest
@@ -409,6 +439,48 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_segment_hands_its_markers_to_the_segment_before() {
+        let markers = RecordingMarkers::new(None);
+        let start = Timestamps::now();
+        markers.segment_started(0, start, None);
+        markers.add(start.instant() + Duration::from_millis(500));
+        markers.segment_paused(0);
+        let resumed = Timestamps::now();
+        markers.segment_started(1, resumed, None);
+        markers.add(resumed.instant() + Duration::from_millis(1));
+        markers.segment_paused(1);
+
+        markers.segment_dropped(1);
+        let kept = markers.snapshot();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].segment, 0);
+        assert!(kept[0].offset.is_some());
+        assert_eq!(
+            kept[1],
+            RecordedMarker {
+                segment: 0,
+                offset: None
+            }
+        );
+
+        let reused = Timestamps::now();
+        markers.segment_started(1, reused, None);
+        let placed = markers
+            .add(reused.instant() + Duration::from_millis(1))
+            .unwrap();
+        assert_eq!(placed, 3);
+        assert_eq!(markers.snapshot()[2].segment, 1);
+        assert!(markers.snapshot()[2].offset.is_some());
+
+        let first = RecordingMarkers::new(None);
+        let start = Timestamps::now();
+        first.segment_started(0, start, None);
+        first.add(start.instant() + Duration::from_millis(1));
+        first.segment_dropped(0);
+        assert!(first.snapshot().is_empty());
+    }
+
+    #[test]
     fn recovery_renumbers_segments_it_kept() {
         let recorded = [
             RecordedMarker {
@@ -437,10 +509,13 @@ mod tests {
             markers.add(Instant::now());
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while read_recorded_markers(dir.path()).len() != 25 && Instant::now() < deadline {
+        while read_recorded_markers(dir.path()).unwrap().len() != 25 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(read_recorded_markers(dir.path()), markers.snapshot());
+        assert_eq!(
+            read_recorded_markers(dir.path()).unwrap(),
+            markers.snapshot()
+        );
     }
 
     #[test]
@@ -448,7 +523,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("content")).unwrap();
         std::fs::write(dir.path().join(RECORDING_MARKERS_FILE), b"{oops").unwrap();
-        assert!(read_recorded_markers(dir.path()).is_empty());
-        assert!(read_recorded_markers(&dir.path().join("missing")).is_empty());
+        assert!(read_recorded_markers(dir.path()).unwrap().is_empty());
+        assert!(
+            read_recorded_markers(&dir.path().join("missing"))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

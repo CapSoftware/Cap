@@ -186,6 +186,14 @@ export function CameraRecorderPanel({
 						<span className="inline-flex size-2 rounded-sm bg-red-400" />
 						Stop
 					</button>
+				) : error ? (
+					<button
+						type="button"
+						onClick={() => void openCamera()}
+						className="h-7 rounded-lg bg-blue-9 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90"
+					>
+						Try again
+					</button>
 				) : (
 					<button
 						type="button"

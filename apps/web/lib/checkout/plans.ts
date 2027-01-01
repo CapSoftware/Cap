@@ -1,4 +1,5 @@
 import { STRIPE_PLAN_IDS } from "@cap/utils";
+import { CODE as CAP_FRIDAY_CODE } from "@/components/pages/blackfriday/content";
 import { MAX_CHECKOUT_QUANTITY } from "@/lib/checkout-quantity";
 
 export type CheckoutPlan = "monthly" | "yearly";
@@ -31,17 +32,57 @@ export const parseCheckoutSeats = (value: unknown): number => {
 		: 1;
 };
 
+const PROMOTION_CODE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/;
+
+export const parsePromotionCode = (value: unknown): string | null =>
+	typeof value === "string" && PROMOTION_CODE.test(value.trim())
+		? value.trim().toUpperCase()
+		: null;
+
+// Stripe applies a promotion code to every price of a product, so the
+// yearly-only rule for the Cap Friday code is enforced here.
+export const isYearlyOnlyPromotion = (value: unknown): boolean =>
+	parsePromotionCode(value) === CAP_FRIDAY_CODE;
+
+export const promotionForPlan = (
+	plan: CheckoutPlan | null,
+	value: unknown,
+): string | null =>
+	plan === "yearly" || !isYearlyOnlyPromotion(value)
+		? parsePromotionCode(value)
+		: null;
+
+const CHECKOUT_SOURCES = [
+	"team_path",
+	"recovery_email",
+	"length_limit",
+	"link_limit",
+	"card_update",
+] as const;
+
+export type CheckoutSource = (typeof CHECKOUT_SOURCES)[number];
+
+export const parseCheckoutSource = (value: unknown): CheckoutSource | null =>
+	CHECKOUT_SOURCES.find((source) => source === value) ?? null;
+
 export const checkoutPath = ({
 	plan,
 	seats,
 	onboarding,
+	promo,
+	source,
 }: {
 	plan: CheckoutPlan;
 	seats: number;
 	onboarding?: boolean;
+	promo?: string | null;
+	source?: CheckoutSource | null;
 }): string => {
 	const params = new URLSearchParams({ plan, seats: String(seats) });
 	if (onboarding) params.set("onboarding", "1");
+	const code = parsePromotionCode(promo);
+	if (code) params.set("promo", code);
+	if (source) params.set("source", source);
 	return `/checkout?${params.toString()}`;
 };
 

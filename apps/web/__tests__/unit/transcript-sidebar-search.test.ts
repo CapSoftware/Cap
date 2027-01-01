@@ -185,6 +185,17 @@ describe("transcript search navigation", () => {
 		expect(container.textContent).toContain("2/2");
 	});
 
+	it("finds a phrase and selects all of its words", async () => {
+		const input = await enterSearch("between  Match", "1/1");
+		await pressEnter(input);
+		expect(video.currentTime).toBe(2);
+		const selected = Array.from(
+			container.querySelectorAll("[data-word-index].bg-blue-500"),
+			(word) => word.textContent,
+		);
+		expect(selected).toEqual(["between", "matching"]);
+	});
+
 	it("seeks to the new first match after changing the query", async () => {
 		const input = await enterSearch("between", "1/1");
 		await pressEnter(input);
