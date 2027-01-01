@@ -178,6 +178,15 @@ describe("organization storage S3 endpoint policy", () => {
 		expect(state.send).toHaveBeenCalledTimes(1);
 	});
 
+	it("returns why a connection test failed", async () => {
+		state.send.mockRejectedValueOnce(
+			Object.assign(new Error("denied"), { name: "InvalidAccessKeyId" }),
+		);
+		await expect(
+			testOrganizationS3Config(input("https://8.8.8.8")),
+		).resolves.toEqual({ success: false, error: "Invalid Access Key ID" });
+	});
+
 	it.each([
 		["self-hosted", undefined, "production"],
 		["development", "true", "development"],

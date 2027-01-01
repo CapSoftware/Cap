@@ -2,13 +2,20 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationStorageSettings } from "@/actions/organization/storage";
 import { OrganizationStorageIntegrations } from "@/app/(org)/dashboard/settings/organization/integrations/storage-integrations";
 
 const mocks = vi.hoisted(() => ({
 	refresh: vi.fn(),
-	testOrganizationS3Config: vi.fn(async () => ({ success: true })),
+	testOrganizationS3Config: vi.fn(
+		async (): Promise<
+			{ success: true } | { success: false; error: string }
+		> => ({
+			success: true,
+		}),
+	),
 }));
 
 vi.mock("@/actions/organization/storage", () => ({
@@ -91,25 +98,39 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-describe("organization S3 storage form", () => {
-	it("keeps unsaved values after a successful connection test", async () => {
-		await render(settings());
-		await act(async () => button("S3-Compatible Storage").click());
+const values = [
+	"AKIATEST",
+	"secret",
+	"https://r2.example.com",
+	"my-bucket",
+	"auto",
+];
 
-		const values = [
-			"AKIATEST",
-			"secret",
-			"https://r2.example.com",
-			"my-bucket",
-			"auto",
-		];
-		await act(async () => {
-			inputs().forEach((input, index) => {
-				type(input, values[index] ?? "");
-			});
+const testConnection = async () => {
+	await render(settings());
+	await act(async () => button("S3-Compatible Storage").click());
+	await act(async () => {
+		inputs().forEach((input, index) => {
+			type(input, values[index] ?? "");
 		});
+	});
+	await act(async () => button("Test").click());
+};
 
-		await act(async () => button("Test").click());
+describe("organization S3 storage form", () => {
+	it("shows why a connection test failed", async () => {
+		mocks.testOrganizationS3Config.mockResolvedValueOnce({
+			success: false,
+			error: "Invalid Access Key ID",
+		});
+		await testConnection();
+
+		expect(toast.error).toHaveBeenCalledWith("Invalid Access Key ID");
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("keeps unsaved values after a successful connection test", async () => {
+		await testConnection();
 
 		expect(mocks.testOrganizationS3Config).toHaveBeenCalledWith(
 			expect.objectContaining({
