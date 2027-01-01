@@ -141,8 +141,6 @@ describe("verification code errors", () => {
 			"fetch",
 			vi.fn(async () => ({ json: async () => ({}) })),
 		);
-		const failed = Promise.withResolvers<void>();
-		mocks.toast.error.mockImplementation(() => failed.resolve());
 		await render(
 			createElement(VerifyOTPForm, {
 				email: "person@example.com",
@@ -151,14 +149,18 @@ describe("verification code errors", () => {
 		);
 		const first = document.querySelector<HTMLInputElement>("input");
 		if (!first) throw new Error("Missing code input");
+		const refocused = Promise.withResolvers<void>();
 		await act(async () => {
 			first.blur();
+			first.addEventListener("focus", () => refocused.resolve(), {
+				once: true,
+			});
 			Object.getOwnPropertyDescriptor(
 				HTMLInputElement.prototype,
 				"value",
 			)?.set?.call(first, "123456");
 			first.dispatchEvent(new Event("input", { bubbles: true }));
-			await failed.promise;
+			await refocused.promise;
 		});
 
 		expect(mocks.toast.error).toHaveBeenCalledWith(
