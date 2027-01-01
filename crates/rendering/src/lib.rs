@@ -580,6 +580,23 @@ pub struct RenderOptions {
     pub preserve_screen_alpha: bool,
 }
 
+impl RenderOptions {
+    /// `camera_size` comes from the first recording that has a camera, which
+    /// need not be the first one. It is a fallback size, not a sign that a
+    /// frame has a camera: that is `DecodedSegmentFrames::segment_has_camera`.
+    fn for_recordings(segments: &[SegmentRecordings]) -> Result<Self, RenderingError> {
+        let first = segments.first().ok_or(RenderingError::NoSegments)?;
+        Ok(Self {
+            screen_size: XY::new(first.display.width, first.display.height),
+            camera_size: segments
+                .iter()
+                .find_map(|segment| segment.camera.as_ref())
+                .map(|camera| XY::new(camera.width, camera.height)),
+            preserve_screen_alpha: false,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaskRenderMode {
     Pixelate,
@@ -3403,16 +3420,7 @@ impl RenderVideoConstants {
         recording_meta: RecordingMeta,
         meta: StudioRecordingMeta,
     ) -> Result<Self, RenderingError> {
-        let first_segment = segments.first().ok_or(RenderingError::NoSegments)?;
-
-        let options = RenderOptions {
-            screen_size: XY::new(first_segment.display.width, first_segment.display.height),
-            camera_size: first_segment
-                .camera
-                .as_ref()
-                .map(|c| XY::new(c.width, c.height)),
-            preserve_screen_alpha: false,
-        };
+        let options = RenderOptions::for_recordings(segments)?;
 
         let background_textures = Arc::new(BackgroundTextureCache::default());
 
@@ -3478,16 +3486,7 @@ impl RenderVideoConstants {
         recording_meta: RecordingMeta,
         meta: StudioRecordingMeta,
     ) -> Result<Self, RenderingError> {
-        let first_segment = segments.first().ok_or(RenderingError::NoSegments)?;
-
-        let options = RenderOptions {
-            screen_size: XY::new(first_segment.display.width, first_segment.display.height),
-            camera_size: first_segment
-                .camera
-                .as_ref()
-                .map(|c| XY::new(c.width, c.height)),
-            preserve_screen_alpha: false,
-        };
+        let options = RenderOptions::for_recordings(segments)?;
 
         Self::new_with_options(options, recording_meta, meta).await
     }
@@ -5218,7 +5217,7 @@ impl ProjectUniforms {
         };
         let camera_size = match &camera_picture {
             Some(picture) => Some(XY::new(picture.width(), picture.height())),
-            None if timeline_tail => None,
+            None if timeline_tail || !segment_frames.segment_has_camera => None,
             None => options.camera_size.map(|size| {
                 segment_frames
                     .camera_frame
@@ -10715,7 +10714,7 @@ impl RendererLayers {
             constants.options.camera_size.and_then(|_| {
                 segment_frames.camera_frame.as_ref().map(|frame| {
                     // Use the decoded frame's own dimensions rather than the project's
-                    // configured `camera_size` (which is taken from the first recording).
+                    // configured `camera_size` (taken from the first recording with a camera).
                     // An imported clip can carry a camera recorded at a different
                     // resolution; uploading it with the first clip's size makes the YUV
                     // upload fail and leaves the previous clip's camera on screen.
@@ -10937,7 +10936,7 @@ impl RendererLayers {
             constants.options.camera_size.and_then(|_| {
                 segment_frames.camera_frame.as_ref().map(|frame| {
                     // Use the decoded frame's own dimensions rather than the project's
-                    // configured `camera_size` (which is taken from the first recording).
+                    // configured `camera_size` (taken from the first recording with a camera).
                     // An imported clip can carry a camera recorded at a different
                     // resolution; uploading it with the first clip's size makes the YUV
                     // upload fail and leaves the previous clip's camera on screen.
@@ -14060,6 +14059,63 @@ mod project_uniforms_tests {
             60.0,
             &zoom_timeline,
         )
+    }
+
+    #[test]
+    fn camera_size_comes_from_the_first_recording_with_a_camera() {
+        let video = |width, height| Video {
+            duration: 1.0,
+            width,
+            height,
+            fps: 30,
+            start_time: 0.0,
+        };
+        let recording = |display, camera| SegmentRecordings {
+            display,
+            camera,
+            mic: None,
+            system_audio: None,
+        };
+        let options = RenderOptions::for_recordings(&[
+            recording(video(1600, 900), None),
+            recording(video(800, 600), Some(video(1280, 720))),
+            recording(video(800, 600), Some(video(640, 480))),
+        ])
+        .unwrap();
+        assert_eq!(options.screen_size, XY::new(1600, 900));
+        assert_eq!(options.camera_size, Some(XY::new(1280, 720)));
+
+        let screen_only =
+            RenderOptions::for_recordings(&[recording(video(1600, 900), None)]).unwrap();
+        assert_eq!(screen_only.camera_size, None);
+    }
+
+    #[tokio::test]
+    async fn a_clip_without_a_camera_ignores_another_clips_camera() {
+        let mut constants = cursor_test_constants().await;
+        for mode in ["splitScreen", "floating", "cameraOnly"] {
+            let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+                "timeline": {
+                    "segments": [{"start": 0.0, "end": 4.0, "timescale": 1.0}],
+                    "zoomSegments": [],
+                    "sceneSegments": [{"start": 0.0, "end": 4.0, "mode": mode}],
+                },
+            }))
+            .unwrap();
+            let project = Arc::new(project);
+
+            constants.options.camera_size = None;
+            let alone = uniforms_at(&constants, &project, 60);
+            constants.options.camera_size = Some(XY::new(1280, 720));
+            let beside_a_camera = uniforms_at(&constants, &project, 60);
+
+            assert!(beside_a_camera.camera.is_none(), "{mode}");
+            assert!(beside_a_camera.camera_only.is_none(), "{mode}");
+            assert_eq!(
+                beside_a_camera.display.target_bounds, alone.display.target_bounds,
+                "{mode}"
+            );
+        }
     }
 
     fn captioned_project(segments: u32) -> ProjectConfiguration {

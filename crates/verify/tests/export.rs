@@ -651,6 +651,23 @@ fn multi_segment() {
     common::assert_passed(failures);
 }
 
+#[test]
+fn camera_in_second_segment() {
+    let mut failures: Vec<String> = Vec::new();
+    failures.extend(run(
+        catalog::camera_in_second_segment(report::tier()),
+        &[Variant {
+            edit: "full",
+            apply: no_edit,
+        }],
+        &[(Format::Mp4, 30)],
+        &Decoder::all(),
+        RES,
+        false,
+    ));
+    common::assert_passed(failures);
+}
+
 fn across_segments(config: &mut ProjectConfiguration) {
     common::set_clip_cuts(
         config,

@@ -203,6 +203,28 @@ pub fn multi_segment(_tier: Tier) -> FixtureSpec {
     }
 }
 
+/// Two recording segments, the first without a camera: a screen-only
+/// recording with a screen and camera recording added to it.
+pub fn camera_in_second_segment(_tier: Tier) -> FixtureSpec {
+    FixtureSpec {
+        name: "camera-in-second-segment".into(),
+        segments: vec![
+            SegmentSpec {
+                display: screen(30, Timing::Constant { duration: 3.0 }),
+                camera: None,
+                mic: None,
+                system_audio: None,
+            },
+            SegmentSpec {
+                display: screen(30, Timing::Constant { duration: 4.0 }),
+                camera: Some(camera(Timing::Constant { duration: 4.0 })),
+                mic: None,
+                system_audio: None,
+            },
+        ],
+    }
+}
+
 /// A jittery 60 fps-nominal screen (~25 fps delivered, so nearly every
 /// frame interval is a hole on the request grid) with a 10 s static hold at
 /// 30-40 s. Timelines that play past the hold, then elsewhere, then jump

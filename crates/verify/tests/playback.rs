@@ -190,6 +190,18 @@ fn multi_segment_sequential() {
 }
 
 #[test]
+fn camera_in_second_segment_sequential() {
+    let mut failures: Vec<String> = Vec::new();
+    failures.extend(sequential(
+        catalog::camera_in_second_segment(report::tier()),
+        ("full", no_edit),
+        30,
+        0.0,
+    ));
+    common::assert_passed(failures);
+}
+
+#[test]
 fn recorded_studio_sequential() {
     let failures = sequential_project(
         common::recorded(&catalog::recorded_studio(report::tier())),
