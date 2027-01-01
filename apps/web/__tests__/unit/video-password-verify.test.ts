@@ -108,6 +108,15 @@ describe("verifyVideoPassword attempt limits", () => {
 		expect(await verifyVideoPassword("video-1" as never, "  ")).toEqual(WRONG);
 	});
 
+	it("matches the video's own password exactly", async () => {
+		const verifyVideoPassword = await loadAction();
+
+		expect(await verifyVideoPassword("video-1" as never, " open ")).toEqual(
+			WRONG,
+		);
+		expect(mocks.setVerifiedPasswordCookie).not.toHaveBeenCalled();
+	});
+
 	it("still matches a video password saved with its spaces", async () => {
 		mocks.videoRows.mockImplementation(async () => [
 			{ id: "video-1", password: "hash: open " },
