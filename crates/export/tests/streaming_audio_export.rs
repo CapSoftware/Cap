@@ -300,6 +300,7 @@ async fn export_three_segment_studio_project() {
     let written = export_project(&project_dir, &output).await.unwrap();
     assert!(written.exists());
     assert!(fs::metadata(&written).unwrap().len() > 0);
+    std::mem::forget(temp);
     println!("OUTPUT={}", written.display());
 }
 
