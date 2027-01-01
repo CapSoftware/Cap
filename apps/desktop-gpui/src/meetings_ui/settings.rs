@@ -983,13 +983,17 @@ impl SettingsWindow {
                 })
                 .collect(),
             MeetingsMenu::Microphone => {
-                let mut items = vec![ui::MenuItem::new(
-                    tr::settings::meetings::recording::mic_auto(),
-                    s.recording.microphone == Microphone::Auto,
-                )];
+                let mut items = vec![
+                    ui::MenuItem::new(
+                        tr::settings::meetings::recording::mic_auto(),
+                        s.recording.microphone == Microphone::Auto,
+                    )
+                    .id("microphone:auto"),
+                ];
                 items.extend(self.meetings_microphones().into_iter().map(|name| {
+                    let id = format!("microphone:named:{name}");
                     let checked = s.recording.microphone == Microphone::Named(name.clone());
-                    ui::MenuItem::new(name, checked)
+                    ui::MenuItem::new(name, checked).id(id)
                 }));
                 items
             }
@@ -1031,6 +1035,7 @@ impl SettingsWindow {
                         crate::meetings_ui::documents::format::template_name(t),
                         t.id == s.notes.default_template_id,
                     )
+                    .id(t.id.clone())
                 })
                 .collect(),
             MeetingsMenu::NotesLanguage => {

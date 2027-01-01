@@ -34,6 +34,7 @@ pub struct MenuItem {
     pub label: SharedString,
     pub checked: bool,
     pub keys: Option<SharedString>,
+    pub id: Option<SharedString>,
 }
 
 impl MenuItem {
@@ -42,11 +43,17 @@ impl MenuItem {
             label: label.into(),
             checked,
             keys: None,
+            id: None,
         }
     }
 
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
+        self
+    }
+
+    pub fn id(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = Some(id.into());
         self
     }
 }
