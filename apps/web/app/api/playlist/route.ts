@@ -59,6 +59,45 @@ export const dynamic = "force-dynamic";
 
 const MAX_LEGACY_PLAYLIST_URIS = 10_000;
 
+const PLAYLIST_CACHE_CONTROL_HEADERS = {
+	"Cache-Control": "private, max-age=300",
+};
+
+type LegacyHeadMetadata = {
+	duration: string;
+	bandwidth: string;
+	resolution: string;
+	videoCodec: string;
+	audioCodec: string;
+};
+
+const LEGACY_HEAD_CACHE_TTL_MS = 600_000;
+const LEGACY_HEAD_CACHE_MAX_ENTRIES = 50_000;
+
+const legacyHeadMetadataCache = new Map<
+	string,
+	LegacyHeadMetadata & { expiresAt: number }
+>();
+
+const rememberLegacyHeadMetadata = (
+	key: string,
+	metadata: LegacyHeadMetadata,
+) => {
+	if (legacyHeadMetadataCache.size > LEGACY_HEAD_CACHE_MAX_ENTRIES) {
+		const now = Date.now();
+		for (const [cachedKey, cached] of legacyHeadMetadataCache) {
+			if (cached.expiresAt <= now) legacyHeadMetadataCache.delete(cachedKey);
+		}
+		if (legacyHeadMetadataCache.size > LEGACY_HEAD_CACHE_MAX_ENTRIES) {
+			legacyHeadMetadataCache.clear();
+		}
+	}
+	legacyHeadMetadataCache.set(key, {
+		...metadata,
+		expiresAt: Date.now() + LEGACY_HEAD_CACHE_TTL_MS,
+	});
+};
+
 const GetPlaylistParams = Schema.Struct({
 	videoId: Video.VideoId,
 	videoType: Schema.Literal(
@@ -510,7 +549,9 @@ const getPlaylistResponse = (
 
 				return HttpServerResponse.text(playlist, {
 					headers: {
-						...CACHE_CONTROL_HEADERS,
+						...(manifest.is_complete
+							? PLAYLIST_CACHE_CONTROL_HEADERS
+							: CACHE_CONTROL_HEADERS),
 						"Content-Type": "application/vnd.apple.mpegurl",
 					},
 				});
@@ -608,7 +649,9 @@ const getPlaylistResponse = (
 
 			return HttpServerResponse.text(playlist, {
 				headers: {
-					...CACHE_CONTROL_HEADERS,
+					...(manifest.is_complete
+						? PLAYLIST_CACHE_CONTROL_HEADERS
+						: CACHE_CONTROL_HEADERS),
 					"Content-Type": "application/vnd.apple.mpegurl",
 				},
 			});
@@ -699,7 +742,7 @@ const getPlaylistResponse = (
 
 			return HttpServerResponse.text(lines.join("\n"), {
 				headers: {
-					...CACHE_CONTROL_HEADERS,
+					...PLAYLIST_CACHE_CONTROL_HEADERS,
 					"Content-Type": "application/vnd.apple.mpegurl",
 				},
 			});
@@ -773,21 +816,23 @@ const getPlaylistResponse = (
 				const lines = playlistText.split("\n");
 				const streamValidity = streamUrlValidity();
 
-				for (const [index, line] of lines.entries()) {
-					if (line.endsWith(".ts")) {
-						const url = yield* bucket.getSignedObjectUrl(
-							`${video.ownerId}/${video.id}/combined-source/${line}`,
-							streamValidity,
-						);
-						lines[index] = url;
-					}
-				}
+				const signedLines = yield* Effect.forEach(
+					lines,
+					(line) =>
+						line.endsWith(".ts")
+							? bucket.getSignedObjectUrl(
+									`${video.ownerId}/${video.id}/combined-source/${line}`,
+									streamValidity,
+								)
+							: Effect.succeed(line),
+					{ concurrency: 16 },
+				);
 
-				const playlist = lines.join("\n");
+				const playlist = signedLines.join("\n");
 
 				return HttpServerResponse.text(playlist, {
 					headers: {
-						...CACHE_CONTROL_HEADERS,
+						...PLAYLIST_CACHE_CONTROL_HEADERS,
 						"Content-Type": "application/vnd.apple.mpegurl",
 					},
 				});
@@ -828,7 +873,7 @@ const getPlaylistResponse = (
 
 				return HttpServerResponse.text(generatedPlaylist, {
 					headers: {
-						...CACHE_CONTROL_HEADERS,
+						...PLAYLIST_CACHE_CONTROL_HEADERS,
 						"Content-Type": "application/vnd.apple.mpegurl",
 					},
 				});
@@ -845,29 +890,55 @@ const getPlaylistResponse = (
 				return yield* Effect.fail(new HttpApiError.NotFound());
 			}
 
-			const objects = yield* bucket.listObjects({ prefix });
+			let page = yield* bucket.listObjects({
+				prefix,
+				maxKeys: 1000,
+			});
+			const contents = [...(page.Contents ?? [])];
+			if (contents.length > MAX_LEGACY_PLAYLIST_URIS) {
+				return yield* Effect.fail(new HttpApiError.BadRequest());
+			}
+			while (page.IsTruncated && page.NextContinuationToken) {
+				page = yield* bucket.listObjects({
+					prefix,
+					maxKeys: 1000,
+					continuationToken: page.NextContinuationToken,
+				});
+				contents.push(...(page.Contents ?? []));
+				if (contents.length > MAX_LEGACY_PLAYLIST_URIS) {
+					return yield* Effect.fail(new HttpApiError.BadRequest());
+				}
+			}
 
 			const streamValidity = streamUrlValidity();
 			const chunksUrls = yield* Effect.all(
-				(objects.Contents || []).map((object) =>
+				contents.map((object) =>
 					Effect.gen(function* () {
-						const url = yield* bucket.getSignedObjectUrl(
-							object.Key ?? "",
-							streamValidity,
-						);
-						const metadata = yield* bucket.headObject(object.Key ?? "");
+						const key = object.Key ?? "";
+						const url = yield* bucket.getSignedObjectUrl(key, streamValidity);
+						let metadata: LegacyHeadMetadata;
+						const cached = legacyHeadMetadataCache.get(key);
+						if (cached && cached.expiresAt > Date.now()) {
+							metadata = cached;
+						} else {
+							const head = yield* bucket.headObject(key);
+							metadata = {
+								duration: head?.Metadata?.duration ?? "",
+								bandwidth: head?.Metadata?.bandwidth ?? "",
+								resolution: head?.Metadata?.resolution ?? "",
+								videoCodec: head?.Metadata?.videocodec ?? "",
+								audioCodec: head?.Metadata?.audiocodec ?? "",
+							};
+							rememberLegacyHeadMetadata(key, metadata);
+						}
 
 						return {
 							url: url,
-							duration: metadata?.Metadata?.duration ?? "",
-							bandwidth: metadata?.Metadata?.bandwidth ?? "",
-							resolution: metadata?.Metadata?.resolution ?? "",
-							videoCodec: metadata?.Metadata?.videocodec ?? "",
-							audioCodec: metadata?.Metadata?.audiocodec ?? "",
+							...metadata,
 						};
 					}),
 				),
-				{ concurrency: "unbounded" },
+				{ concurrency: 32 },
 			);
 
 			const generatedPlaylist = generateM3U8Playlist(chunksUrls);
