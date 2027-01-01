@@ -260,9 +260,11 @@ const getMobileRedirectUrl = (redirectUri: string) => {
 	}
 };
 
-const getEmailAuthAdapter = (headers: Headers) => {
+const createOrUpdateEmailUser = async (email: string, headers: Headers) => {
+	let created = false;
 	const adapter = authOptions(undefined, {
 		onUserCreated: () => {
+			created = true;
 			logNewAccountAddress("mobile-email-session", headers);
 		},
 	}).adapter;
@@ -272,27 +274,12 @@ const getEmailAuthAdapter = (headers: Headers) => {
 		throw new Error("Email auth adapter is not configured");
 	}
 
-	return { createUser, getUserByEmail, updateUser };
-};
-
-const createOrUpdateEmailUser = async (email: string, headers: Headers) => {
-	const { createUser, getUserByEmail, updateUser } =
-		getEmailAuthAdapter(headers);
 	const existingUser = await getUserByEmail(email);
-
-	if (existingUser) {
-		return updateUser({
-			id: existingUser.id,
-			emailVerified: new Date(),
-		});
-	}
-
-	return createUser({
-		email,
-		emailVerified: new Date(),
-		image: null,
-		name: null,
-	});
+	const emailVerified = new Date();
+	const user = existingUser
+		? await updateUser({ id: existingUser.id, emailVerified })
+		: await createUser({ email, emailVerified, image: null, name: null });
+	return { user, created };
 };
 
 const parseBearerToken = (authorization: string | undefined) => {
@@ -709,12 +696,23 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 		return yield* Effect.fail(new HttpApiError.Forbidden());
 	}
 
-	const user = yield* Effect.tryPromise({
+	const { user, created } = yield* Effect.tryPromise({
 		try: () => createOrUpdateEmailUser(email, headers),
 		catch: () => new HttpApiError.InternalServerError(),
 	});
 
-	return yield* createMobileApiKey(User.UserId.make(user.id));
+	const session = yield* createMobileApiKey(User.UserId.make(user.id));
+	if (buildEnv.NEXT_PUBLIC_IS_CAP === "true") {
+		console.info("[auth] Mobile email sign-in completed", {
+			created,
+			accountRef: crypto
+				.createHash("sha256")
+				.update(`mobile-email:${user.id}`)
+				.digest("hex")
+				.slice(0, 24),
+		});
+	}
+	return session;
 });
 
 const requestAccountDeletion = Effect.fn("Mobile.requestAccountDeletion")(

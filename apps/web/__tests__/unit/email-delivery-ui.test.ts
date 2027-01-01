@@ -136,6 +136,53 @@ describe("verification page back link", () => {
 });
 
 describe("verification code errors", () => {
+	it("retains a code when verification is temporarily limited", async () => {
+		const check = vi.fn(async () => new Response(null, { status: 429 }));
+		vi.stubGlobal("fetch", check);
+		await render(createElement(VerifyOTPForm, { email: "person@example.com" }));
+		const first = document.querySelector<HTMLInputElement>("input");
+		if (!first) throw new Error("Missing code input");
+		const reported = Promise.withResolvers<void>();
+		mocks.toast.error.mockImplementationOnce(() => reported.resolve());
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(first, "123456");
+			first.dispatchEvent(new Event("input", { bubbles: true }));
+			await reported.promise;
+		});
+		expect(check).toHaveBeenCalledTimes(1);
+		expect(check).toHaveBeenCalledWith(
+			expect.stringContaining("/api/auth/callback/email"),
+			{ headers: { accept: "application/json" } },
+		);
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			expect.stringContaining("same code"),
+		);
+		expect(
+			Array.from(
+				document.querySelectorAll("input"),
+				(input) => input.value,
+			).join(""),
+		).toBe("123456");
+		expect(first.disabled).toBe(false);
+	});
+
+	it("shows the longer wait after a limited resend", async () => {
+		mocks.signIn.mockResolvedValueOnce({
+			ok: false,
+			error: "EmailRateLimited",
+			status: 429,
+		});
+		await render(createElement(VerifyOTPForm, { email: "person@example.com" }));
+		await clickButton("Didn't receive the code? Resend");
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			expect.stringContaining("10 minutes"),
+		);
+		expect(mocks.toast.success).not.toHaveBeenCalled();
+	});
+
 	it("puts the cursor back in the first box after a wrong code", async () => {
 		vi.stubGlobal(
 			"fetch",
