@@ -952,8 +952,26 @@ pub struct Meetings {
     /// A start waiting for the computer audio's first open (Windows, no
     /// microphone): its note.
     starting_doc: Option<String>,
+    pending_first_open: Option<PendingFirstOpen>,
     #[cfg(debug_assertions)]
     pub(crate) dev_mic: Option<flume::Receiver<capture::RawBatch>>,
+}
+
+struct PendingFirstOpen {
+    doc_id: String,
+    created: bool,
+    start_title: String,
+    restore_mic: Option<(Option<String>, Option<String>)>,
+    task: Task<()>,
+}
+
+struct NoMicWait {
+    doc_id: String,
+    created: bool,
+    start_title: String,
+    restore_mic: Option<(Option<String>, Option<String>)>,
+    first_open: flume::Receiver<Result<(), HealthIssue>>,
+    refused_reason: String,
 }
 
 const CAPABILITIES_RETRY_FIRST: Duration = Duration::from_secs(30);
@@ -1421,6 +1439,7 @@ impl Meetings {
             mic_pick_seq: 0,
             mic_follow_seq: 0,
             starting_doc: None,
+            pending_first_open: None,
             #[cfg(debug_assertions)]
             dev_mic: None,
         };
@@ -2419,6 +2438,7 @@ impl Meetings {
         if self.session.state() != SessionState::Idle {
             return Err(MeetingError::NoAudioSource(STILL_STARTING.into()));
         }
+        self.session_doc = None;
         if let Some(active) = &self.active
             && active.state == ActiveState::ResumeOffered
         {
@@ -2477,10 +2497,15 @@ impl Meetings {
     }
 
     pub fn stop_recording(&mut self, reason: StopReason, cx: &mut Context<Self>) {
-        // A start still waiting for the computer's audio does not go ahead.
-        self.starting_doc = None;
         let actions = self.session.stop(self.now(), reason);
+        let stopped_capture = actions
+            .iter()
+            .any(|action| matches!(action, SessionAction::StopCapture { .. }));
         self.apply_session_actions(actions, cx);
+        if !stopped_capture {
+            self.starting_doc = None;
+            self.cancel_pending_first_open(cx);
+        }
         self.rearm(cx);
     }
 
@@ -4772,8 +4797,39 @@ impl Meetings {
             return;
         };
         tracing::info!("no microphone: the meeting starts once the computer's audio opens");
-        self.starting_doc = Some(waited.clone());
-        cx.spawn(async move |this, cx| {
+        self.wait_for_first_open(
+            NoMicWait {
+                doc_id: waited,
+                created,
+                start_title,
+                restore_mic,
+                first_open,
+                refused_reason,
+            },
+            rest,
+            cx,
+        );
+    }
+
+    fn wait_for_first_open(
+        &mut self,
+        wait: NoMicWait,
+        rest: impl FnOnce(&mut Self, Option<(Option<String>, Option<String>)>, &mut Context<Self>)
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let NoMicWait {
+            doc_id,
+            created,
+            start_title,
+            restore_mic,
+            first_open,
+            refused_reason,
+        } = wait;
+        self.starting_doc = Some(doc_id.clone());
+        let task_doc = doc_id.clone();
+        let task_title = start_title.clone();
+        let task = cx.spawn(async move |this, cx| {
             let answer = first_open.recv_async();
             let timer = cx.background_executor().timer(NO_MIC_WAIT);
             futures_util::pin_mut!(answer, timer);
@@ -4782,7 +4838,18 @@ impl Meetings {
                 _ => None,
             };
             this.update(cx, |this, cx| {
-                let wanted = this.starting_doc.as_deref() == Some(waited.as_str());
+                let restore_mic = if this
+                    .pending_first_open
+                    .as_ref()
+                    .is_some_and(|pending| pending.doc_id == task_doc)
+                {
+                    this.pending_first_open
+                        .take()
+                        .and_then(|pending| pending.restore_mic)
+                } else {
+                    None
+                };
+                let wanted = this.starting_doc.as_deref() == Some(task_doc.as_str());
                 if wanted {
                     this.starting_doc = None;
                 }
@@ -4791,7 +4858,7 @@ impl Meetings {
                     Err(error) => {
                         drop(rest);
                         if created {
-                            this.discard_created(&waited, &start_title, cx);
+                            this.discard_created(&task_doc, &task_title, cx);
                         }
                         this.give_back_microphone(restore_mic, cx);
                         this.refuse_late_start(error, cx);
@@ -4799,8 +4866,34 @@ impl Meetings {
                 }
             })
             .ok();
-        })
-        .detach();
+        });
+        self.pending_first_open = Some(PendingFirstOpen {
+            doc_id,
+            created,
+            start_title,
+            restore_mic,
+            task,
+        });
+    }
+
+    fn cancel_pending_first_open(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(PendingFirstOpen {
+            doc_id,
+            created,
+            start_title,
+            restore_mic,
+            task,
+        }) = self.pending_first_open.take()
+        else {
+            return false;
+        };
+        drop(task);
+        if created {
+            self.discard_created(&doc_id, &start_title, cx);
+        }
+        self.give_back_microphone(restore_mic, cx);
+        self.refuse_late_start(None, cx);
+        true
     }
 
     /// A start that waited for the computer's audio and does not go ahead.
@@ -4816,7 +4909,9 @@ impl Meetings {
                 });
                 self.fail_start(error, cx);
             }
-            None if self.session.state() == SessionState::Stopping => {
+            None if self.session.state() == SessionState::Stopping
+                && self.session_doc.is_none() =>
+            {
                 let actions = self.session.on_capture_stopped(self.now(), 0);
                 self.apply_session_actions(actions, cx);
             }
@@ -4824,7 +4919,10 @@ impl Meetings {
         }
         // A meeting started since (recording, or waiting for its own first
         // open) owns the planner now; only a start nothing replaced goes idle.
-        if self.recording.is_some() || self.starting_doc.is_some() {
+        if self.recording.is_some()
+            || self.starting_doc.is_some()
+            || self.session_doc.is_some()
+        {
             return;
         }
         let actions = self
@@ -4898,7 +4996,9 @@ impl Meetings {
         ours: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let feeds = crate::feeds::Feeds::global(cx);
+        let Some(feeds) = crate::feeds::Feeds::try_global(cx) else {
+            return;
+        };
         if feeds.read(cx).microphone == ours {
             feeds.update(cx, |feeds, cx| feeds.set_microphone(previous, cx));
         }
@@ -4918,16 +5018,22 @@ impl Meetings {
         if self.recording.is_some() || self.starting_doc.is_some() {
             return;
         }
-        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
-            == crate::session::Phase::Idle;
-        crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| {
-            feeds.finish_deferred_mic_release(screen_idle, cx)
-        });
+        let screen_idle = crate::session::RecordingSession::try_global(cx)
+            .is_none_or(|session| session.read(cx).phase == crate::session::Phase::Idle);
+        if let Some(feeds) = crate::feeds::Feeds::try_global(cx) {
+            feeds.update(cx, |feeds, cx| {
+                feeds.finish_deferred_mic_release(screen_idle, cx)
+            });
+        }
     }
 
     fn end_capture(&mut self, reason: StopReason, cx: &mut Context<Self>) {
         let Some(mut recording) = self.recording.take() else {
-            self.starting_doc = None;
+            let was_starting = self.starting_doc.take().is_some();
+            let had_pending = self.cancel_pending_first_open(cx);
+            if was_starting && !had_pending {
+                self.refuse_late_start(None, cx);
+            }
             return;
         };
         let summary = recording

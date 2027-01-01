@@ -66,5 +66,3 @@ export const NotificationsSkeleton = ({ count = 5 }: { count?: number }) => {
 		</div>
 	);
 };
-
-export default NotificationsSkeleton;

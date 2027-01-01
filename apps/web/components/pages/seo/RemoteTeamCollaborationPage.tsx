@@ -27,7 +27,7 @@ export const remoteTeamCollaborationContent: SeoPageContent = {
 		{
 			title: "Simple Onboarding for Remote Teams",
 			description:
-				"Get your entire team up and running in minutes with an intuitive interface that requires minimal training. New team members can start collaborating immediately.",
+				"Get your entire team up and running in minutes with an intuitive interface that requires minimal training. New team members can start collaborating immediately. Team workspaces come with every Cap plan, including Free, and <a href='/pricing#pro'>Cap Pro</a> is priced per user, with seats assigned to members of your Cap organization.",
 		},
 		{
 			title: "Built-in Feedback System",

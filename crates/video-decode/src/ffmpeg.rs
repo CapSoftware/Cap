@@ -470,7 +470,7 @@ impl FFmpegDecoder {
             )
         };
 
-        Self::from_input(input, hw_device_type, get_hw_decoder_capabilities())
+        Self::from_input(input, hw_device_type, get_hw_decoder_capabilities)
     }
 
     pub fn new_relocatable<'a>(
@@ -483,7 +483,7 @@ impl FFmpegDecoder {
         Self::from_input(
             DecoderInput::Segmented(input),
             hw_device_type,
-            get_hw_decoder_capabilities(),
+            get_hw_decoder_capabilities,
         )
     }
 
@@ -500,14 +500,14 @@ impl FFmpegDecoder {
         Self::from_input(
             DecoderInput::Segmented(input),
             hw_device_type,
-            get_hw_decoder_capabilities(),
+            get_hw_decoder_capabilities,
         )
     }
 
-    fn from_input(
+    fn from_input<'a>(
         input: DecoderInput,
         hw_device_type: Option<AVHWDeviceType>,
-        hw_caps: &HwDecoderCapabilities,
+        capabilities: impl FnOnce() -> &'a HwDecoderCapabilities,
     ) -> Result<Self, String> {
         let input_stream = input
             .input()
@@ -551,23 +551,25 @@ impl FFmpegDecoder {
             Ok(decoder)
         };
 
-        let exceeds_hw_limits =
-            width > hw_caps.max_width || height > hw_caps.max_height || !hw_caps.supports_hw_decode;
-
         #[cfg(target_os = "linux")]
         let hw_device_type = hw_device_type.filter(|device| linux_hardware_decode_allowed(*device));
         #[cfg(target_os = "linux")]
         let mut hardware_session = None;
 
-        let (decoder, hw_device) = match hw_device_type {
-            Some(_) if exceeds_hw_limits => {
+        let hardware = hw_device_type.map(|device| (device, capabilities()));
+        let (decoder, hw_device) = match hardware {
+            Some((_, caps))
+                if width > caps.max_width
+                    || height > caps.max_height
+                    || !caps.supports_hw_decode =>
+            {
                 warn!(
                     "Video dimensions {width}x{height} exceed hardware decoder limits ({}x{}), using software decode",
-                    hw_caps.max_width, hw_caps.max_height
+                    caps.max_width, caps.max_height
                 );
                 (open(true)?, None)
             }
-            Some(hw_device_type) => {
+            Some((hw_device_type, _)) => {
                 let mut decoder = open(false)?;
                 let parameters = unsafe { &*input_stream.parameters().as_ptr() };
                 if chroma_is_420(decoder.format(), parameters) == Some(false) {
@@ -1088,9 +1090,14 @@ mod tests {
         // it exercises the failed hardware fallback.
         for hw_device_type in [None, Some(AVHWDeviceType::AV_HWDEVICE_TYPE_MEDIACODEC)] {
             let input = DecoderInput::Segmented(open_fragmented_input(&source).unwrap());
-            let decoder =
-                FFmpegDecoder::from_input(input, hw_device_type, &HwDecoderCapabilities::default())
-                    .unwrap();
+            let caps = HwDecoderCapabilities::default();
+            let mut probed = false;
+            let decoder = FFmpegDecoder::from_input(input, hw_device_type, || {
+                probed = true;
+                &caps
+            })
+            .unwrap();
+            assert_eq!(probed, hw_device_type.is_some());
             assert!(decoder.hw_device.is_none());
             let context = unsafe { &*decoder.decoder.as_ptr() };
             assert!(context.thread_count >= 2);

@@ -54,6 +54,79 @@ describe("firewallRequestHeaders", () => {
 	});
 });
 
+describe("email sign-in limits", () => {
+	beforeEach(() => {
+		vi.stubEnv("VERCEL", "1");
+	});
+
+	it("keeps separate recipients independent behind a self-hosted proxy", async () => {
+		vi.stubEnv("VERCEL", "");
+		vi.resetModules();
+		const { isEmailCodeSendLimited } = await import(
+			"@/lib/email-code-rate-limit"
+		);
+		const headers = new Headers({
+			"x-real-ip": "192.0.2.2",
+			"x-forwarded-for": "10.0.0.1",
+		});
+		for (let i = 0; i < 15; i++) {
+			expect(
+				await isEmailCodeSendLimited(`person${i}@example.com`, headers),
+			).toBe(false);
+		}
+		expect(
+			await callTimes(10, () =>
+				isEmailCodeSendLimited("person0@example.com", headers),
+			),
+		).toEqual([...Array(9).fill(false), true]);
+	});
+
+	it("limits sends and checks separately across recipients on a shared network", async () => {
+		vi.useFakeTimers();
+		vi.resetModules();
+		const { isEmailCodeSendLimited, isEmailCodeVerifyLimited } = await import(
+			"@/lib/email-code-rate-limit"
+		);
+		const ipv6 = (suffix: number) =>
+			new Headers({ "x-real-ip": `2001:db8:abcd::${suffix}` });
+		const other = new Headers({ "x-real-ip": "192.0.2.2" });
+		for (const [check, limit] of [
+			[isEmailCodeSendLimited, 10],
+			[isEmailCodeVerifyLimited, 20],
+		] as const) {
+			for (let i = 1; i <= limit; i++) {
+				expect(await check(`person${i}@example.com`, ipv6(i))).toBe(false);
+			}
+			const email = "new@example.com";
+			expect(await check(email, ipv6(100))).toBe(true);
+			expect(await check(email, other)).toBe(false);
+		}
+		vi.advanceTimersByTime(600_000);
+		expect(await isEmailCodeSendLimited("new@example.com", ipv6(1))).toBe(
+			false,
+		);
+	});
+
+	it("still protects a single recipient across different networks", async () => {
+		vi.resetModules();
+		const { isEmailCodeSendLimited } = await import(
+			"@/lib/email-code-rate-limit"
+		);
+		const from = (n: number) => new Headers({ "x-real-ip": `192.0.2.${n}` });
+		for (let i = 1; i <= 10; i++) {
+			expect(await isEmailCodeSendLimited("person@example.com", from(i))).toBe(
+				false,
+			);
+		}
+		expect(await isEmailCodeSendLimited("person@example.com", from(11))).toBe(
+			true,
+		);
+		expect(await isEmailCodeSendLimited("else@example.com", from(11))).toBe(
+			false,
+		);
+	});
+});
+
 describe("isRateLimited outside production", () => {
 	it("applies the rule's in-process limit per key without calling the firewall", async () => {
 		const { isRateLimited, RATE_LIMIT_IDS } = await loadRateLimit();
@@ -345,9 +418,54 @@ describe("isRateLimited outside production", () => {
 	});
 });
 
-describe("isRateLimited in production", () => {
+describe("isRateLimited in self-hosted production", () => {
 	beforeEach(() => {
 		vi.stubEnv("NODE_ENV", "production");
+	});
+
+	it.each([undefined, "", "0"])(
+		"uses the local authorization limit without probing protected ingress (VERCEL=%s)",
+		async (vercel) => {
+			vi.stubEnv("VERCEL", vercel);
+			mocks.checkRateLimit.mockResolvedValue({
+				rateLimited: true,
+				error: "blocked",
+			});
+			const { isRateLimited, RATE_LIMIT_IDS } = await loadRateLimit();
+			const approve = (userId: string) =>
+				isRateLimited(RATE_LIMIT_IDS.AGENT_AUTHORIZATION, {
+					key: `agent-authorization:${userId}`,
+				});
+
+			expect(await callTimes(10, () => approve("user-1"))).toEqual(
+				Array(10).fill(false),
+			);
+			expect(await approve("user-1")).toBe(true);
+			expect(await approve("user-2")).toBe(false);
+			expect(mocks.checkRateLimit).not.toHaveBeenCalled();
+		},
+	);
+
+	it("retains per-address limits when no explicit key is supplied", async () => {
+		const { isRateLimited, RATE_LIMIT_IDS } = await loadRateLimit();
+		const fromAddress = (ip: string) =>
+			isRateLimited(RATE_LIMIT_IDS.TRANSLATE_TRANSCRIPT, {
+				headers: new Headers({ "x-forwarded-for": ip }),
+			});
+
+		expect(await callTimes(30, () => fromAddress("198.51.100.7"))).toEqual(
+			Array(30).fill(false),
+		);
+		expect(await fromAddress("198.51.100.7")).toBe(true);
+		expect(await fromAddress("198.51.100.8")).toBe(false);
+		expect(mocks.checkRateLimit).not.toHaveBeenCalled();
+	});
+});
+
+describe("isRateLimited on Vercel in production", () => {
+	beforeEach(() => {
+		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 	});
 
 	it("follows the firewall when its rule answers", async () => {
