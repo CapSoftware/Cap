@@ -154,7 +154,7 @@ export async function getMp4Trim(
 			end: Infinity,
 		};
 		const picture = track.type === "video";
-		if (picture) visibleEnds?.set(track.id, visible);
+		visibleEnds?.set(track.id, visible);
 		end = Math.max(end, Math.min(visible, finish));
 		if (
 			picture &&
