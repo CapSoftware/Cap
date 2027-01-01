@@ -1,0 +1,319 @@
+name: Proof kit
+run-name: "${{ inputs.marker && format('Proof kit #{0} {1}', inputs.pr, inputs.marker) || github.event.pull_request.title || github.event.head_commit.message || 'Proof kit' }}"
+
+# Proves a pull request against main with scripts/proof/kit.py, one hosted Mac
+# per row. Start it with the proof-kit label (which also makes Prebuilt
+# binaries build the head and its merge base with main), a dispatch
+# (pr=<number>), or a push of these tools to proof-kit/<pr>-<area> or
+# proof-kit/h<full head sha>-b<full base sha>-<area>. A dispatch or push needs
+# both builds to exist or be under way: label the pull request, or run
+# scripts/proof/fetch_binaries.py --build-if-missing <sha> for each.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        required: true
+      head:
+        description: "Head commit (full sha) to prove instead of the pull request's current head"
+        default: ""
+      base:
+        description: "Base commit (full sha), with head"
+        default: ""
+      area:
+        description: "auto, export, playback, recording, render or notes"
+        default: "auto"
+      reps:
+        description: "Head reps per row"
+        default: "5"
+      expect_change:
+        description: "ROW.METRIC,... the change is meant to alter"
+        default: ""
+      marker:
+        description: "Label for the run title, so a caller can find its own run"
+        default: ""
+  pull_request:
+    types: [labeled]
+  push:
+    branches:
+      - "proof-kit/**"
+
+# Adding an unrelated label lands in its own group, so it never cancels a kit.
+concurrency:
+  group: proof-kit-${{ inputs.pr || github.event.pull_request.number || github.ref_name }}-${{ inputs.area }}-${{ github.event.action == 'labeled' && github.event.label.name != 'proof-kit' && github.event.label.name || 'kit' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CAP_PROOF_MACHINE: blacksmith-macos-15
+  # Hosted VMs report no display mode; the tag is pinned so baseline names stay stable.
+  CAP_PROOF_DISPLAY_TAG: nodisplay
+
+jobs:
+  plan:
+    name: Plan
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
+      (github.event.label.name == 'proof-kit' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 90
+    # Dispatches the build of the base on main when it has none.
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      target: ${{ steps.plan.outputs.target }}
+      head: ${{ steps.plan.outputs.head }}
+      base: ${{ steps.plan.outputs.base }}
+      branch: ${{ steps.plan.outputs.branch }}
+      timing_rows: ${{ steps.plan.outputs.timing_rows }}
+      area: ${{ steps.plan.outputs.area }}
+      rows: ${{ steps.plan.outputs.rows }}
+      any_rows: ${{ steps.plan.outputs.any_rows }}
+      notes: ${{ steps.plan.outputs.notes }}
+      head_key: ${{ steps.plan.outputs.head_key }}
+      base_key: ${{ steps.plan.outputs.base_key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr || github.event.pull_request.number }}
+          HEAD_IN: ${{ inputs.head }}
+          BASE_IN: ${{ inputs.base }}
+          AREA: ${{ inputs.area || 'auto' }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          target="--pr $PR"
+          branch=()
+          if [[ -n "${HEAD_IN}${BASE_IN}" ]]; then
+            [[ "$HEAD_IN" =~ ^[0-9a-f]{40}$ && "$BASE_IN" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head and base must both be full shas"; exit 1; }
+            target="--head $HEAD_IN --base $BASE_IN"
+            # Keep the pull request's branch for the scripted meetings, but only
+            # while it is this repository's and still points at the pinned head.
+            pr_head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.head.sha, .head.repo.full_name, .head.ref] | @tsv')"
+            IFS=$'\t' read -r pr_sha pr_repo pr_ref <<< "$pr_head"
+            if [[ "$pr_sha" == "$HEAD_IN" && "$pr_repo" == "$GITHUB_REPOSITORY" ]]; then
+              branch=(--branch "$pr_ref")
+            fi
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            spec="${REF_NAME#proof-kit/}"
+            if [[ "$spec" =~ ^h([0-9a-f]{40})-b([0-9a-f]{40})-?(.*)$ ]]; then
+              target="--head ${BASH_REMATCH[1]} --base ${BASH_REMATCH[2]}"
+              AREA="${BASH_REMATCH[3]:-auto}"
+            else
+              target="--pr ${spec%%-*}"
+              AREA="${spec#*-}"
+              [[ "$AREA" == "$spec" ]] && AREA=auto
+            fi
+          fi
+          # shellcheck disable=SC2086
+          python3 scripts/proof/kit.py "$AREA" $target ${branch[@]+"${branch[@]}"} --repo . --plan-json "$RUNNER_TEMP/plan.json" > /dev/null
+          {
+            echo "target=$target"
+            echo "head=$(jq -r .head "$RUNNER_TEMP/plan.json")"
+            echo "base=$(jq -r .base "$RUNNER_TEMP/plan.json")"
+            echo "branch=$(jq -r '.branch // ""' "$RUNNER_TEMP/plan.json")"
+            echo "timing_rows=$(jq -r '.timing_rows | join(",")' "$RUNNER_TEMP/plan.json")"
+            echo "area=$AREA"
+            echo "rows=$(jq -c .rows "$RUNNER_TEMP/plan.json")"
+            echo "any_rows=$(jq -r 'if (.rows | length) > 0 then "true" else "false" end' "$RUNNER_TEMP/plan.json")"
+            echo "notes=$(jq -r .notes "$RUNNER_TEMP/plan.json")"
+            echo "head_key=$(jq -r .head_key "$RUNNER_TEMP/plan.json")"
+            echo "base_key=$(jq -r .base_key "$RUNNER_TEMP/plan.json")"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Plan ($AREA): head $(jq -r '.head[:10]' "$RUNNER_TEMP/plan.json") vs main $(jq -r '.base[:10]' "$RUNNER_TEMP/plan.json")"
+            echo '```'
+            jq -r .impact "$RUNNER_TEMP/plan.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # A base on main is fetched only from a build run on main: request one
+      # when there is none. Rows take a Mac only once both builds exist. Waits
+      # here, on a small Linux runner, while a Prebuilt binaries run is
+      # planning or building them; fails fast when nothing is.
+      - name: Wait for the release builds
+        if: steps.plan.outputs.any_rows == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_KEY: ${{ steps.plan.outputs.head_key }}
+          BASE_KEY: ${{ steps.plan.outputs.base_key }}
+          BASE_SHA: ${{ steps.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          main_keys=()
+          if git merge-base --is-ancestor "$BASE_SHA" origin/main; then
+            main_keys=(--main-keys "$BASE_KEY")
+            if [[ -z "$(python3 scripts/proof/fetch_binaries.py --find "cap-bin-$BASE_KEY-aarch64-apple-darwin" --no-pr --main-only)" ]]; then
+              gh workflow run prebuilt-binaries.yml -R "$GITHUB_REPOSITORY" --ref main -f sha="$BASE_SHA"
+              echo "Requested the base build of ${BASE_SHA:0:10} on main" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          python3 scripts/proof/fetch_binaries.py --await-keys "$HEAD_KEY" "$BASE_KEY" ${main_keys[@]+"${main_keys[@]}"} --target macos --wait-min 80
+
+  row:
+    name: ${{ matrix.row }}
+    needs: plan
+    if: needs.plan.outputs.any_rows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJSON(needs.plan.outputs.rows) }}
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Checkout the fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: .proof-fixtures
+          persist-credentials: false
+
+      - name: FFmpeg for frame checksums
+        if: startsWith(matrix.row, 'export.') || matrix.row == 'recording.instant'
+        run: command -v ffmpeg || brew install ffmpeg
+
+      - name: Prove
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          BASE_SHA: ${{ needs.plan.outputs.base }}
+          TIMING_ROWS: ${{ needs.plan.outputs.timing_rows }}
+          ROW: ${{ matrix.row }}
+          REPS: ${{ inputs.reps || '5' }}
+          EXPECT: ${{ inputs.expect_change }}
+        run: |
+          set +e -uo pipefail
+          mkdir -p "$RUNNER_TEMP/report/$ROW"
+          python3 scripts/proof/kit.py auto --head "$HEAD_SHA" --base "$BASE_SHA" --only-rows "$ROW" \
+            --timing-rows "$TIMING_ROWS" --no-build-request --repo . --fixtures .proof-fixtures \
+            --reps "$REPS" --expect-change "$EXPECT" --grant-capture \
+            --work "$RUNNER_TEMP/proof" --cache "$RUNNER_TEMP/baselines" --bin-dir "$RUNNER_TEMP/cap-bin" \
+            --out "$RUNNER_TEMP/report/$ROW"
+          code=$?
+          echo "$code" > "$RUNNER_TEMP/report/$ROW/exit"
+          exit $code
+
+      - name: Measured baseline
+        id: measured
+        if: always()
+        env:
+          ROW: ${{ matrix.row }}
+        run: |
+          f="$RUNNER_TEMP/report/$ROW/measured-baseline/name.txt"
+          if [[ -f "$f" ]]; then echo "name=$(cat "$f")" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.measured.outputs.name != ''
+        with:
+          # A pull request run's measurements never stand in for main's stored ones.
+          name: ${{ steps.measured.outputs.name }}${{ github.ref != 'refs/heads/main' && '-pr' || '' }}
+          path: ${{ runner.temp }}/report/${{ matrix.row }}/measured-baseline/baseline.json
+          retention-days: 90
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: proof-kit-${{ matrix.row }}
+          path: |
+            ${{ runner.temp }}/report/${{ matrix.row }}
+            ${{ runner.temp }}/proof/proof/runs
+          retention-days: 14
+
+  notes:
+    name: Notes
+    needs: plan
+    if: needs.plan.outputs.notes == 'true'
+    # Dispatches the scripted meetings for a Notes change that has not run them.
+    permissions:
+      contents: read
+      actions: write
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Prove
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          BASE_SHA: ${{ needs.plan.outputs.base }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+        run: |
+          set +e -uo pipefail
+          mkdir -p "$RUNNER_TEMP/report/notes"
+          python3 scripts/proof/kit.py notes --head "$HEAD_SHA" --base "$BASE_SHA" --repo . --machine meetings-reliability \
+            --branch "$BRANCH" --dispatch-notes --no-build-request \
+            --work "$RUNNER_TEMP/proof" --out "$RUNNER_TEMP/report/notes"
+          code=$?
+          echo "$code" > "$RUNNER_TEMP/report/notes/exit"
+          exit $code
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: proof-kit-notes
+          path: ${{ runner.temp }}/report/notes
+          retention-days: 14
+
+  report:
+    name: Report
+    needs: [plan, row, notes]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: proof-kit-*
+          path: reports
+
+      - name: Merge
+        env:
+          ROW_RESULT: ${{ needs.row.result }}
+          NOTES_RESULT: ${{ needs.notes.result }}
+        run: |
+          set +e -uo pipefail
+          # No row ran, so no artifact came down: an empty folder, not an error.
+          mkdir -p reports
+          verdict=PASS
+          [[ "$ROW_RESULT" == failure || "$NOTES_RESULT" == failure ]] && verdict=FAIL
+          [[ "$ROW_RESULT" == cancelled || "$NOTES_RESULT" == cancelled ]] && verdict="NOT PROVEN (cancelled)"
+          [[ "$ROW_RESULT" == skipped && "$NOTES_RESULT" == skipped ]] && verdict="NOTHING TO MEASURE"
+          {
+            echo "# $verdict"
+            echo
+            find reports -name report.md -not -path '*/rows/*' | sort | while read -r f; do cat "$f"; echo; done
+          } > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          [[ "$verdict" == PASS || "$verdict" == "NOTHING TO MEASURE" ]]
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: proof-kit-report
+          path: report.md
+          retention-days: 14
