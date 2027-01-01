@@ -30,11 +30,22 @@ use std::sync::OnceLock;
 /// resulting font database (memory-mapped faces are reference counted) for each new
 /// `FontSystem`.
 pub fn new_font_system() -> glyphon::FontSystem {
-    static FONT_TEMPLATE: OnceLock<(String, glyphon::fontdb::Database)> = OnceLock::new();
-
     let font_phase = crate::readiness::Phase::start("font.instance");
     let template_phase = crate::readiness::Phase::start("font.template_lookup");
-    let (locale, db) = FONT_TEMPLATE.get_or_init(|| {
+    let (locale, db) = font_template();
+    template_phase.finish("returned");
+
+    let result = crate::readiness::measure("font.clone_and_index", || {
+        glyphon::FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
+    });
+    font_phase.finish("returned");
+    result
+}
+
+pub(crate) fn font_template() -> &'static (String, glyphon::fontdb::Database) {
+    static FONT_TEMPLATE: OnceLock<(String, glyphon::fontdb::Database)> = OnceLock::new();
+
+    FONT_TEMPLATE.get_or_init(|| {
         let init_phase = crate::readiness::Phase::start("font.template_init");
         let font_system = crate::readiness::measure("font.system_scan", glyphon::FontSystem::new);
         let mut db = font_system.db().clone();
@@ -73,14 +84,7 @@ pub fn new_font_system() -> glyphon::FontSystem {
         let template = (font_system.locale().to_string(), db);
         init_phase.finish("returned");
         template
-    });
-    template_phase.finish("returned");
-
-    let result = crate::readiness::measure("font.clone_and_index", || {
-        glyphon::FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
-    });
-    font_phase.finish("returned");
-    result
+    })
 }
 
 /// Bind groups for full-frame passes that sample one of the render session's

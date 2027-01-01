@@ -2,7 +2,7 @@ pub mod meeting;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 use std::time::Duration;
 
 use cap_automation::{
@@ -11,6 +11,7 @@ use cap_automation::{
     ExportProfile, PrecedingAction, Trigger, TriggerContext, sanitize_filename_component,
 };
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+use futures_util::FutureExt as _;
 use gpui::App;
 
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -962,7 +963,7 @@ impl AutomationHost for GpuiAutomationHost {
                 project_path.clone(),
                 organization_id.map(str::to_string),
                 |_| {},
-                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
             )
             .await?
             {
@@ -1257,6 +1258,10 @@ async fn render(
     destination: &ExportDestination,
 ) -> Result<PathBuf, String> {
     tracing::info!(project = %project_path.display(), format = ?profile.format, "automation: exporting");
+    let mut foreground = crate::editor_export_ahead::ForegroundExport::begin();
+    foreground
+        .wait_for_preparation(&AtomicBool::new(false))
+        .await?;
     let mut builder = cap_export::ExporterBase::builder(project_path.to_path_buf());
     if let ExportDestination::CustomPath { dir } = destination {
         let folder = chosen_folder(dir)?;
@@ -1274,10 +1279,12 @@ async fn render(
     let reservation = ReservedOutput(reserved);
     // Boxed so the exporter's large futures live on the heap, not on the
     // stack of whichever thread polls the automation run.
-    let base = Box::pin(builder.build())
+    let base = builder
+        .build()
+        .boxed()
         .await
         .map_err(|error| format!("{error}"))?;
-    let output = Box::pin(async {
+    let output = async {
         match profile.format {
             ExportFormat::Mp4 => {
                 cap_export::mp4::Mp4ExportSettings {
@@ -1310,7 +1317,8 @@ async fn render(
                 .await
             }
         }
-    })
+    }
+    .boxed()
     .await
     .map_err(|error| format!("Export failed: {error}"))?;
     reservation.keep();

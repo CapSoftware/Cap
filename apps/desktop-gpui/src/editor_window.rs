@@ -2399,6 +2399,7 @@ pub struct EditorWindow {
     style_presets: style_preset_ui::StylePresetsState,
     caption_sync_signature: Option<u64>,
     pub(crate) export: Option<ExportUi>,
+    pub(crate) export_ahead: crate::editor_export_ahead::EditorExportAhead,
     pub(crate) sharing: Option<cap_project::SharingMeta>,
     /// The panel's Clips tab (`ClipsSidebar.tsx`): while open, the config
     /// sidebar's place in the panel draws the clips list instead.
@@ -2834,6 +2835,11 @@ impl EditorWindow {
                 return false;
             }
             let path = path.clone();
+            if let Some(editor) = window.root::<Self>().flatten() {
+                editor.update(cx, |editor, _| {
+                    editor.stop_export_ahead(crate::editor_export_ahead::YieldReason::EditorClosed);
+                });
+            }
             crate::transcription::cancel_refinement(&path);
             cx.defer(move |cx| crate::app_windows::editor_closed(&path, window_id, cx));
             true
@@ -3142,6 +3148,7 @@ impl EditorWindow {
             style_presets: style_preset_ui::StylePresetsState::load(),
             caption_sync_signature: None,
             export: None,
+            export_ahead: crate::editor_export_ahead::EditorExportAhead::new(),
             clips: crate::editor_clips::ClipsState::default(),
             transcript: crate::transcript::TranscriptState::new(cx.focus_handle()),
             transcript_view,
@@ -3287,6 +3294,7 @@ impl EditorWindow {
         self.flush_animated_gradient_selection();
         self.sidebar = crate::editor_sidebar::SidebarState::new(&self.project);
         self.sidebar_loaded(window, cx);
+        self.note_export_ahead_edit();
         cx.notify();
         window.refresh();
     }
@@ -3867,6 +3875,7 @@ impl EditorWindow {
     /// the re-render is skipped while playing exactly as `emitRenderFrame`'s
     /// `if (!editorState.playing)` gate does (`:493`).
     pub(crate) fn publish_project(&self) {
+        self.export_ahead.note_project_published();
         if !self.project_ready() {
             return;
         }
@@ -4123,6 +4132,11 @@ impl EditorWindow {
     }
 
     pub(crate) fn cancel_preparing(&mut self) {
+        if self.playing {
+            self.note_export_ahead_interaction(
+                crate::editor_export_ahead::InteractionKind::Playback,
+            );
+        }
         drop(self.preparing_consumer.take());
         if self.preparing_presentation.take().is_some() {
             self.playing = false;
@@ -4142,6 +4156,11 @@ impl EditorWindow {
             .is_some_and(|consumer| joined.matches(consumer))
         {
             return false;
+        }
+        if self.playing {
+            self.note_export_ahead_interaction(
+                crate::editor_export_ahead::InteractionKind::Playback,
+            );
         }
         if let Some(presentation) = &mut self.preparing_presentation {
             if let Some(exit) = &joined.exit
@@ -4246,6 +4265,11 @@ impl EditorWindow {
         }
         if self.preparing_sequence > 0 {
             presentation.progress.preview_available = true;
+        }
+        if previous_playback.playing != self.playing {
+            self.note_export_ahead_interaction(
+                crate::editor_export_ahead::InteractionKind::Playback,
+            );
         }
         #[cfg(debug_assertions)]
         self.drive_auto_preparing_playback(window, cx);
@@ -4392,9 +4416,52 @@ impl EditorWindow {
         self.open_project = Some(project);
     }
 
+    pub(crate) fn is_export_ahead_media_ready(&self) -> bool {
+        self.project_ready()
+            && self.preparing_consumer.is_none()
+            && self.preparing_presentation.is_none()
+            && self.ordinary_handoff_frame.is_none()
+            && self.preparing_candidate_frame.is_none()
+            && !self.blank_start_shown()
+            && self.total_duration() > 0.0
+    }
+
+    pub(crate) fn is_export_ahead_dragging(&self) -> bool {
+        self.drag.is_some()
+            || self.scrub.is_some()
+            || self.canvas_drag.is_some()
+            || self.shape_drag.is_some()
+            || self.mask_drag.is_some()
+            || self.lane_reorder.is_some()
+            || self.minimap_drag.is_some()
+            || self.markers.drag.is_some()
+            || self.zoom_slider_drag
+            || self.timeline_resize.is_some()
+            || self.crop.as_ref().is_some_and(|crop| crop.drag.is_some())
+            || self.panel.resize.is_some()
+            || self
+                .export
+                .as_ref()
+                .is_some_and(|export| export.bpp_dragging)
+    }
+
+    pub(crate) fn finish_released_drags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas_mouse_up(window, cx);
+        self.crop_mouse_up(window, cx);
+        self.panel_resize_end(cx);
+        self.export_bpp_mouse_up(window, cx);
+        if self.timeline_resize.take().is_some() {
+            cx.notify();
+        }
+        if std::mem::take(&mut self.zoom_slider_drag) {
+            cx.notify();
+        }
+    }
+
     /// Every way an editor window goes away takes its engine first: closing,
     /// reloading after an import, and the editor's own Delete.
     pub fn take_instance(&mut self) -> Option<Arc<EditorInstance>> {
+        self.stop_export_ahead(crate::editor_export_ahead::YieldReason::EditorClosed);
         self.reset_voiceover();
         self.mask_drag = None;
         self.quick_tool = None;
@@ -4469,6 +4536,7 @@ impl EditorWindow {
                 request_frame(instance, initial_frame, self.preview_resolution());
             }
         }
+        self.arm_export_ahead(window, cx);
         cx.notify();
         window.refresh();
     }
@@ -4609,6 +4677,9 @@ impl EditorWindow {
             self.playing = false;
             self.view.playing = false;
             self.report_playback();
+            self.note_export_ahead_interaction(
+                crate::editor_export_ahead::InteractionKind::Playback,
+            );
         }
         self.paused_requests = self
             .instance
@@ -4641,6 +4712,7 @@ impl EditorWindow {
     }
 
     fn start_playback(&mut self, from: f64, cx: &mut Context<Self>) {
+        self.note_export_ahead_interaction(crate::editor_export_ahead::InteractionKind::Playback);
         self.cancel_quick_tool(cx);
         let Some(transport) = &self.transport else {
             return;
@@ -4839,6 +4911,7 @@ impl EditorWindow {
     /// `seek_to_time` minus the invalidation. False when the seek went to the
     /// preparing transport, which redraws through its own events.
     fn apply_seek(&mut self, time: f64) -> bool {
+        self.note_export_ahead_interaction(crate::editor_export_ahead::InteractionKind::Seek);
         // Moving the playhead by hand ends any shot audition.
         self.play_until = None;
         if self.preparing_transport_active() {
@@ -5144,6 +5217,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.note_export_ahead_interaction(crate::editor_export_ahead::InteractionKind::KeyPress);
         if !self.visual_ready() {
             let key = &event.keystroke;
             let close = (key.key == "w" && (key.modifiers.platform || key.modifiers.control))
@@ -5971,6 +6045,7 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let next = timeline::preview_time_from_x(x, viewport_width, self.view.transform);
         if next != self.view.preview_time {
+            self.note_export_ahead_interaction(crate::editor_export_ahead::InteractionKind::Scrub);
             self.view.preview_time = next;
             self.emit_preview_frame();
             self.invalidate_playhead_chrome(cx);
@@ -6366,6 +6441,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.note_export_ahead_interaction(crate::editor_export_ahead::InteractionKind::Drag);
         if event.button != MouseButton::Left || self.transport.is_none() {
             return;
         }
@@ -7113,6 +7189,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.note_export_ahead_interaction(crate::editor_export_ahead::InteractionKind::Drag);
         let Some(drag) = self.drag.as_mut() else {
             return;
         };
@@ -7989,12 +8066,14 @@ impl EditorWindow {
         };
         crate::library::release_fresh_blank(&self.project_path, cx);
         let project_path = self.project_path.clone();
+        let in_flight = crate::import::InFlightImport::begin();
         cx.spawn_in(window, async move |this, cx| {
             let imported = cx
                 .background_executor()
-                .spawn(
-                    async move { crate::editor_audio::copy_library_track(&project_path, id, name) },
-                )
+                .spawn(async move {
+                    let _in_flight = in_flight;
+                    crate::editor_audio::copy_library_track(&project_path, id, name)
+                })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.finish_audio_import(
@@ -8113,8 +8192,12 @@ impl EditorWindow {
                         })
                         .unwrap_or(false) =>
                 {
+                    let in_flight = crate::import::InFlightImport::begin();
                     cx.background_executor()
-                        .spawn(async move { import_audio_file(&project_path, &source) })
+                        .spawn(async move {
+                            let _in_flight = in_flight;
+                            import_audio_file(&project_path, &source)
+                        })
                         .await
                         .map(Some)
                 }
@@ -8641,6 +8724,7 @@ impl EditorWindow {
     /// select instead, which also moves the playhead
     /// (`props.handleUpdatePlayhead(e)`).
     pub(crate) fn drag_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_export_ahead_interaction(crate::editor_export_ahead::InteractionKind::Drag);
         self.drag_snap_targets = snap::SnapTargets::default();
         self.drag_snap_time = None;
         let Some(drag) = self.drag.take() else {
@@ -10079,6 +10163,7 @@ impl EditorWindow {
             Some(export) => export.set_enhance_quality(on),
             None => crate::editor_export::ExportUi::save_enhance_quality(on),
         }
+        self.note_export_ahead_settings_changed();
         self.publish_project();
         cx.notify();
         window.refresh();
@@ -15745,6 +15830,7 @@ impl Render for EditorWindow {
         }
 
         if self.export.is_some() {
+            let export_input_editor = cx.entity().downgrade();
             return div()
                 .size_full()
                 .flex()
@@ -15754,6 +15840,24 @@ impl Render for EditorWindow {
                 .bg(self.root_bg())
                 .text_color(Hsla::from(theme.gray_12))
                 .track_focus(&self.focus)
+                .capture_key_down(cx.listener(|this, _, _, _| {
+                    this.note_export_ahead_interaction(
+                        crate::editor_export_ahead::InteractionKind::KeyPress,
+                    );
+                }))
+                .child(
+                    gpui::canvas(
+                        |_bounds, _window, _cx| (),
+                        move |_bounds, (), window, _cx| {
+                            crate::editor_export_ahead::install_window_input_listeners(
+                                export_input_editor.clone(),
+                                window,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .child(self.render_export_page(window, cx));
         }
 
@@ -15812,6 +15916,10 @@ impl Render for EditorWindow {
                 gpui::canvas(
                     |_bounds, _window, _cx| (),
                     move |_bounds, (), window, _cx| {
+                        crate::editor_export_ahead::install_window_input_listeners(
+                            hover_editor.clone(),
+                            window,
+                        );
                         let editor = hover_editor.clone();
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                             if phase != gpui::DispatchPhase::Capture {
@@ -15819,6 +15927,11 @@ impl Render for EditorWindow {
                             }
                             editor
                                 .update(cx, |this, cx| {
+                                    if event.dragging() {
+                                        this.note_export_ahead_interaction(
+                                            crate::editor_export_ahead::InteractionKind::Drag,
+                                        );
+                                    }
                                     let hovered = this
                                         .player_panel_bounds
                                         .get()

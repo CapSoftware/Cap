@@ -1887,6 +1887,94 @@ fn handed_over(
     })
 }
 
+pub(crate) struct ActiveKeyboardKeyState {
+    pub segment: cap_project::KeyboardTrackSegment,
+    pub visible_text: String,
+    pub fade_opacity_bits: u32,
+    pub bounce_offset_bits: u64,
+    pub styled_keys: bool,
+    pub handed_over: bool,
+    pub next_start_bits: u64,
+    pub chord_cut_bits: u64,
+    pub previous_handoff: Option<(String, bool, bool)>,
+}
+
+pub(crate) fn active_keyboard_for_key(
+    uniforms: &ProjectUniforms,
+) -> Option<ActiveKeyboardKeyState> {
+    let keyboard_data = uniforms.project.keyboard.as_ref()?;
+    if !keyboard_data.settings.enabled {
+        return None;
+    }
+    let timeline = uniforms.project.timeline.as_ref()?;
+    if timeline.keyboard_segments.is_empty() {
+        return None;
+    }
+    let current_time = uniforms.frame_number as f64 / uniforms.frame_rate as f64;
+    let settings = &keyboard_data.settings;
+    let active = find_active_keyboard_segment(
+        current_time,
+        &timeline.keyboard_segments,
+        settings.fade_duration,
+    )?;
+    let segment_fade = active
+        .segment
+        .fade_duration_override
+        .unwrap_or(settings.fade_duration) as f64;
+    let raw_text = build_visible_text(active.segment, current_time);
+    if raw_text.is_empty() {
+        return None;
+    }
+    let fade_opacity = calculate_fade(
+        current_time,
+        active.segment.start,
+        active.segment.end,
+        segment_fade,
+    ) * uniforms.takeover_overlay_fade();
+    if fade_opacity <= 0.0 {
+        return None;
+    }
+    let bounce_offset = calculate_keyboard_bounce(
+        current_time,
+        active.segment.start,
+        active.segment.end,
+        segment_fade,
+    );
+    let styled_keys = settings.style == "auto"
+        && timeline.keyboard_segments.iter().any(|segment| {
+            segment.color_override.is_some() || segment.background_color_override.is_some()
+        });
+    let (previous, next_start) = keyboard_handoffs(
+        active.segment,
+        &timeline.keyboard_segments,
+        settings,
+        uniforms.frame_rate,
+    );
+    let handed_over = handed_over(active.segment, &timeline.keyboard_segments, segment_fade);
+    let mut chord_cut = next_start.min(active.segment.end + segment_fade);
+    if !timeline.segments.is_empty() {
+        chord_cut = chord_cut.min(timeline.duration());
+    }
+    let previous_handoff = previous.map(|prev| {
+        (
+            build_visible_text(prev, active.segment.start - 1e-4),
+            is_typed_text(prev, settings.show_typing),
+            cap_project::is_manual_shortcut_segment(prev),
+        )
+    });
+    Some(ActiveKeyboardKeyState {
+        segment: active.segment.clone(),
+        visible_text: raw_text,
+        fade_opacity_bits: fade_opacity.to_bits(),
+        bounce_offset_bits: bounce_offset.to_bits(),
+        styled_keys,
+        handed_over,
+        next_start_bits: next_start.to_bits(),
+        chord_cut_bits: chord_cut.to_bits(),
+        previous_handoff,
+    })
+}
+
 fn find_active_keyboard_segment<'a>(
     time: f64,
     segments: &'a [cap_project::KeyboardTrackSegment],

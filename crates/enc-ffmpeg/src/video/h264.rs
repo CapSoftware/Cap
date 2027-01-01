@@ -94,6 +94,15 @@ enum VideoToolboxHwInputSession {
     NonRealtime,
 }
 
+#[cfg(target_os = "macos")]
+struct ValidatedVideoToolboxHwInput {
+    output_width: u32,
+    output_height: u32,
+    session: VideoToolboxHwInputSession,
+    codec: Codec,
+    encoder_options: Dictionary<'static>,
+}
+
 /// Frames a hardware encoder still held when it failed while handing over
 /// to the software encoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -538,22 +547,33 @@ impl H264EncoderBuilder {
         )
     }
 
-    /// Builds an `h264_videotoolbox` encoder that consumes IOSurface-backed
-    /// NV12 CVPixelBuffers directly (`AV_PIX_FMT_VIDEOTOOLBOX`), skipping the
-    /// per-frame CPU plane copy a software-input encoder requires. Frames are
-    /// queued through [`H264Encoder::wrap_videotoolbox_pixel_buffer`].
-    ///
-    /// Fails (so the caller can fall back to the software-input path) when
-    /// the input is not NV12, scaling is requested, the target frame rate
-    /// exceeds VideoToolbox's estimated capability, or the hardware contexts
-    /// cannot be created.
+    pub fn force_software_encoder_env() -> bool {
+        force_software_encoder()
+    }
+
+    pub fn selected_codec_name(&self) -> Option<String> {
+        get_codec_and_options(
+            &self.input_config,
+            self.preset,
+            self.encoder_priority_override,
+            self.is_export,
+            self.crf,
+        )
+        .into_iter()
+        .next()
+        .map(|(codec, _)| codec.name().to_string())
+    }
+
     #[cfg(target_os = "macos")]
-    pub fn build_videotoolbox_hw_input(
-        self,
-        output: &mut format::context::Output,
-    ) -> Result<H264Encoder, H264EncoderError> {
+    pub fn can_use_videotoolbox_hw_input(&self) -> bool {
+        self.validate_videotoolbox_hw_input().is_ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn validate_videotoolbox_hw_input(
+        &self,
+    ) -> Result<ValidatedVideoToolboxHwInput, H264EncoderError> {
         let input_config = self.input_config;
-        let software_fallback = Box::new(self.clone());
 
         if input_config.pixel_format != ffmpeg::format::Pixel::NV12 {
             return Err(H264EncoderError::VideoToolboxHwInput(format!(
@@ -581,6 +601,25 @@ impl H264EncoderBuilder {
         let codec =
             encoder::find_by_name("h264_videotoolbox").ok_or(H264EncoderError::CodecNotFound)?;
         let encoder_options = self.videotoolbox_hw_input_options(session)?;
+        Ok(ValidatedVideoToolboxHwInput {
+            output_width,
+            output_height,
+            session,
+            codec,
+            encoder_options,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn build_videotoolbox_hw_input_detached(self) -> Result<H264Encoder, H264EncoderError> {
+        let input_config = self.input_config;
+        let ValidatedVideoToolboxHwInput {
+            output_width,
+            output_height,
+            session,
+            codec,
+            encoder_options,
+        } = self.validate_videotoolbox_hw_input()?;
 
         let hw_frames = VideoToolboxHwFrames::new(output_width, output_height)
             .map_err(|e| H264EncoderError::VideoToolboxHwInput(e.to_string()))?;
@@ -624,12 +663,6 @@ impl H264EncoderBuilder {
             encoder.open_as_with(codec, encoder_options)?
         };
 
-        let mut output_stream = output.add_stream(codec)?;
-        let stream_index = output_stream.index();
-        output_stream.set_time_base((1, H264Encoder::TIME_BASE));
-        output_stream.set_rate(input_config.frame_rate);
-        output_stream.set_parameters(&encoder);
-
         info!(
             width = output_width,
             height = output_height,
@@ -640,7 +673,7 @@ impl H264EncoderBuilder {
         );
 
         Ok(H264Encoder {
-            base: EncoderBase::new(stream_index),
+            base: EncoderBase::new(0),
             encoder,
             converter: None,
             output_format: ffmpeg::format::Pixel::VIDEOTOOLBOX,
@@ -652,7 +685,7 @@ impl H264EncoderBuilder {
             converted_frame_pool: None,
             hw_upload: HwUpload::default(),
             videotoolbox_hw: Some(Arc::new(hw_frames)),
-            software_fallback: Some(software_fallback),
+            software_fallback: None,
             #[cfg(test)]
             injected_failure: None,
             #[cfg(test)]
@@ -660,6 +693,34 @@ impl H264EncoderBuilder {
             hardware_session: None,
             past_ceiling_hardware: session == VideoToolboxHwInputSession::NonRealtime,
         })
+    }
+
+    /// Builds an `h264_videotoolbox` encoder that consumes IOSurface-backed
+    /// NV12 CVPixelBuffers directly (`AV_PIX_FMT_VIDEOTOOLBOX`), skipping the
+    /// per-frame CPU plane copy a software-input encoder requires. Frames are
+    /// queued through [`H264Encoder::wrap_videotoolbox_pixel_buffer`].
+    ///
+    /// Fails (so the caller can fall back to the software-input path) when
+    /// the input is not NV12, scaling is requested, the target frame rate
+    /// exceeds VideoToolbox's estimated capability, or the hardware contexts
+    /// cannot be created.
+    #[cfg(target_os = "macos")]
+    pub fn build_videotoolbox_hw_input(
+        self,
+        output: &mut format::context::Output,
+    ) -> Result<H264Encoder, H264EncoderError> {
+        let frame_rate = self.input_config.frame_rate;
+        let software_fallback = Box::new(self.clone());
+        let mut encoder = self.build_videotoolbox_hw_input_detached()?;
+
+        let mut output_stream = output.add_stream(encoder::find_by_name("h264_videotoolbox"))?;
+        output_stream.set_time_base((1, H264Encoder::TIME_BASE));
+        output_stream.set_rate(frame_rate);
+        output_stream.set_parameters(&encoder.encoder);
+
+        encoder.base = EncoderBase::new(output_stream.index());
+        encoder.software_fallback = Some(software_fallback);
+        Ok(encoder)
     }
 
     #[cfg(target_os = "macos")]
@@ -1235,10 +1296,29 @@ pub enum QueueFrameError {
 }
 
 impl H264Encoder {
-    const TIME_BASE: i32 = 90000;
+    pub const TIME_BASE: i32 = 90000;
 
     pub fn builder(input_config: VideoInfo) -> H264EncoderBuilder {
         H264EncoderBuilder::new(input_config)
+    }
+
+    pub fn has_b_frames(&self) -> bool {
+        unsafe {
+            let ctx = self.encoder.as_ptr();
+            (*ctx).has_b_frames != 0 || (*ctx).max_b_frames > 0
+        }
+    }
+
+    pub fn extradata(&self) -> Vec<u8> {
+        unsafe {
+            let ctx = self.encoder.as_ptr();
+            if (*ctx).extradata.is_null() || (*ctx).extradata_size <= 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts((*ctx).extradata, (*ctx).extradata_size as usize)
+                    .to_vec()
+            }
+        }
     }
 
     /// Whether this encoder was built with
@@ -3598,6 +3678,77 @@ mod video_bitrate_tests {
                 "{fps} fps: {}",
                 encoder.bit_rate()
             );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn detached_videotoolbox_emits_idrs_with_parameter_sets_and_no_b_frames() {
+        ffmpeg::init().ok();
+        let fps = 30u32;
+        let gop = DEFAULT_KEYFRAME_INTERVAL_SECS * fps;
+        let mut config = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Nv12, 320, 180, fps);
+        config.time_base = ffmpeg::Rational::new(1, fps as i32);
+        let builder = H264EncoderBuilder::new(config)
+            .with_bpp(0.08)
+            .with_export_settings();
+        assert!(builder.can_use_videotoolbox_hw_input());
+        let mut encoder = match builder.build_videotoolbox_hw_input_detached() {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                eprintln!("skipped: detached VideoToolbox unavailable: {error}");
+                return;
+            }
+        };
+        assert!(!encoder.has_b_frames());
+
+        let mut nv12 = frame::Video::new(format::Pixel::NV12, 320, 180);
+        let mut queue = crate::PacketQueue::new(config.time_base);
+        let mut converted = None;
+        for i in 0..(gop * 2 + 5) {
+            nv12.data_mut(0).fill((32 + (i % 180)) as u8);
+            nv12.data_mut(1).fill(128);
+            let mut hw = encoder.test_videotoolbox_frame(&nv12);
+            hw.set_pts(Some(i64::from(i)));
+            hw.set_kind(if i % gop == 0 {
+                ffmpeg::picture::Type::I
+            } else {
+                ffmpeg::picture::Type::None
+            });
+            encoder
+                .queue_frame_reusable(&mut hw, &mut converted, Duration::MAX, &mut queue)
+                .unwrap();
+        }
+        encoder.flush_to(&mut queue).unwrap();
+        let packets = queue.take();
+        assert_eq!(packets.len(), (gop * 2 + 5) as usize);
+        let has_sps_pps = |data: &[u8]| {
+            let mut sps = false;
+            let mut pps = false;
+            let mut i = 0;
+            while i + 4 <= data.len() {
+                if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                    let nal = data[i + 3] & 0x1f;
+                    sps |= nal == 7;
+                    pps |= nal == 8;
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            sps && pps
+        };
+        for (index, packet) in packets.iter().enumerate() {
+            assert_eq!(packet.pts(), Some(index as i64));
+            assert_eq!(packet.dts(), Some(index as i64));
+            if index % gop as usize == 0 {
+                assert!(packet.is_key(), "frame {index} must be a keyframe");
+                assert!(
+                    has_sps_pps(packet.data().unwrap_or_default()),
+                    "keyframe {index} must carry Annex-B SPS/PPS (extradata len={})",
+                    encoder.extradata().len()
+                );
+            }
         }
     }
 }

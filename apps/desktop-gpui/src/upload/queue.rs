@@ -932,11 +932,13 @@ impl<B: UploadBackend> Manager<B> {
         mut state: UploadState,
         mut cancelled: tokio::sync::watch::Receiver<bool>,
     ) {
+        let _upload_guard = super::ActiveUploadGuard::begin();
         let context = upload.request_context.clone();
         let reads = upload.reads.clone();
+        let mut verified_cleanup = None;
         let result = std::panic::AssertUnwindSafe(with_upload_context(context, reads, async {
             tokio::select! {
-                result = self.attempt(&project, &mut upload, &mut state) => result,
+                result = self.attempt(&project, &mut upload, &mut state, &mut verified_cleanup) => result,
                 _ = cancellation(&mut cancelled) => Err("Upload paused; the local recording is preserved".to_string()),
             }
         })).catch_unwind().await.unwrap_or_else(|_| Err("The upload worker failed; the local recording is preserved".into()));
@@ -962,7 +964,15 @@ impl<B: UploadBackend> Manager<B> {
                 }
                 tracing::warn!(path = %project.display(), %error, "Instant upload remains local");
             }
-            Ok(_) => {}
+            Ok(_) => {
+                if let Some(cleanup) = verified_cleanup {
+                    if paused || *cancelled.borrow() {
+                        tracing::info!(path = %project.display(), "Verified upload kept locally because uploads are stopping");
+                    } else {
+                        remove_after_automations(project, None, cleanup).await;
+                    }
+                }
+            }
         }
         self.wake.notify_one();
     }
@@ -972,6 +982,7 @@ impl<B: UploadBackend> Manager<B> {
         project: &Path,
         upload: &mut InstantUpload,
         state: &mut UploadState,
+        verified_cleanup: &mut Option<VerifiedCleanup>,
     ) -> Result<Option<Duration>, String> {
         validate_local(project, state)?;
         self.backend.check_account(state)?;
@@ -1076,19 +1087,23 @@ impl<B: UploadBackend> Manager<B> {
             check_segment_cancelled(&upload.cancel)?;
             if !cleanup_cleared {
                 tracing::warn!(path = %project.display(), "Verified upload kept locally because its cleanup entry could not be cleared");
-            } else if let Err(error) = cleanup.and_then(|cleanup| {
-                if automations.is_some() || crate::automation::instant_rules_running(project) {
-                    tokio::spawn(remove_after_automations(
-                        project.to_path_buf(),
-                        automations,
-                        cleanup,
-                    ));
-                    Ok(())
-                } else {
-                    cleanup.remove(project)
+            } else {
+                match cleanup {
+                    Ok(cleanup)
+                        if automations.is_some()
+                            || crate::automation::instant_rules_running(project) =>
+                    {
+                        tokio::spawn(remove_after_automations(
+                            project.to_path_buf(),
+                            automations,
+                            cleanup,
+                        ));
+                    }
+                    Ok(cleanup) => *verified_cleanup = Some(cleanup),
+                    Err(error) => {
+                        tracing::warn!(path = %project.display(), %error, "Verified upload kept locally because cleanup failed");
+                    }
                 }
-            }) {
-                tracing::warn!(path = %project.display(), %error, "Verified upload kept locally because cleanup failed");
             }
         }
         Ok(None)
@@ -1532,7 +1547,7 @@ impl VerifiedCleanup {
         }
         drop(self);
         require_project_uploadable(project).map_err(std::io::Error::other)?;
-        std::fs::remove_dir_all(project)
+        crate::editor_export_ahead::remove_recording_and_cache(project)
     }
 }
 

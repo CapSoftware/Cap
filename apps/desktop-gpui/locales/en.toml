@@ -275,6 +275,10 @@ label = "Keep drawings on screen"
 description = "Plays a short sound when you add a marker during a Studio recording. Your microphone or system audio can pick it up."
 label = "Play a sound for markers"
 
+[settings.general.recording.prepare_exports]
+description = "Renders the video while the editor is idle, so MP4 exports finish much faster."
+label = "Prepare exports in the background"
+
 [settings.general.storage]
 choose_folder = "Choose folder"
 default_location = { text = "Default (Application Support)", context = "Shown in place of a folder path when recordings use the default location." }

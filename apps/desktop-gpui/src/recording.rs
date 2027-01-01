@@ -1591,10 +1591,12 @@ impl ActiveRecording {
                 return (true, Err(anyhow!(error)));
             }
             let output = directory.clone();
-            let result = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&directory))
-                .await
-                .context("Studio discard task failed")
-                .and_then(|result| result.map_err(anyhow::Error::from));
+            let result = tokio::task::spawn_blocking(move || {
+                crate::editor_export_ahead::remove_recording_and_cache(&directory)
+            })
+            .await
+            .context("Studio discard task failed")
+            .and_then(|result| result.map_err(anyhow::Error::from));
             (true, result.map(|_| output))
         }))
     }
@@ -1920,7 +1922,7 @@ impl ActiveRecording {
                         ));
                     }
                 }
-                std::fs::remove_dir_all(&dir)
+                crate::editor_export_ahead::remove_recording_and_cache(&dir)
             }
         })
         .await

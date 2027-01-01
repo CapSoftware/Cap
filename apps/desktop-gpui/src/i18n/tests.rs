@@ -378,6 +378,10 @@ fn english_matches_the_literals_it_replaced() {
             "Play a sound for markers".into(),
         ),
         (
+            tr::settings::general::recording::prepare_exports::label(),
+            "Prepare exports in the background".into(),
+        ),
+        (
             tr::settings::general::privacy::streaming_mode::label(),
             "Streaming mode".into(),
         ),
@@ -481,6 +485,10 @@ fn english_matches_the_literals_it_replaced() {
             "Plays a short sound when you add a marker during a Studio recording. Your \
                              microphone or system audio can pick it up."
                 .into(),
+        ),
+        (
+            tr::settings::general::recording::prepare_exports::description(),
+            "Renders the video while the editor is idle, so MP4 exports finish much faster.".into(),
         ),
         (
             tr::settings::general::storage::choose_folder(),

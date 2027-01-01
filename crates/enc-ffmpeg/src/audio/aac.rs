@@ -31,6 +31,18 @@ enum Priming {
     TrimToFfmpegAac,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AacStreamParams {
+    pub codec_name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frame_size: u32,
+    pub initial_padding: i32,
+    pub bit_rate: i64,
+    pub time_base: ffmpeg::Rational,
+    pub extradata: Vec<u8>,
+}
+
 pub struct AACEncoder {
     base: AudioEncoderBase,
     stream_index: usize,
@@ -131,6 +143,36 @@ impl AACEncoder {
         Self::init(input_config, output)
     }
 
+    pub fn init_for_export_detached(input_config: AudioInfo) -> Result<Self, AACEncoderError> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut options = ffmpeg::Dictionary::new();
+            options.set("aac_at_mode", "abr");
+            match Self::init_with_codec_opt(
+                "aac_at",
+                options,
+                Self::OUTPUT_BITRATE,
+                Priming::Keep,
+                input_config,
+                None,
+            ) {
+                Ok(encoder) => return Ok(encoder),
+                Err(error) => {
+                    tracing::warn!(%error, "AudioToolbox AAC encoder unavailable, using FFmpeg's");
+                }
+            }
+        }
+
+        Self::init_with_codec_opt(
+            "aac",
+            ffmpeg::Dictionary::new(),
+            Self::OUTPUT_BITRATE,
+            Priming::Keep,
+            input_config,
+            None,
+        )
+    }
+
     fn init_with_codec(
         name: &str,
         options: ffmpeg::Dictionary,
@@ -138,6 +180,17 @@ impl AACEncoder {
         priming: Priming,
         input_config: AudioInfo,
         output: &mut format::context::Output,
+    ) -> Result<Self, AACEncoderError> {
+        Self::init_with_codec_opt(name, options, bit_rate, priming, input_config, Some(output))
+    }
+
+    fn init_with_codec_opt(
+        name: &str,
+        options: ffmpeg::Dictionary,
+        bit_rate: usize,
+        priming: Priming,
+        input_config: AudioInfo,
+        output: Option<&mut format::context::Output>,
     ) -> Result<Self, AACEncoderError> {
         let codec = encoder::find_by_name(name).ok_or(AACEncoderError::CodecNotFound)?;
         let audio_codec = codec.audio()?;
@@ -209,16 +262,43 @@ impl AACEncoder {
             Priming::Keep => 0,
         };
 
-        let mut output_stream = output.add_stream(codec)?;
-        output_stream.set_time_base(FFRational(1, output_config.rate()));
-        output_stream.set_parameters(&encoder);
-
-        let stream_index = output_stream.index();
+        let stream_index = if let Some(output) = output {
+            let mut output_stream = output.add_stream(codec)?;
+            output_stream.set_time_base(FFRational(1, output_config.rate()));
+            output_stream.set_parameters(&encoder);
+            output_stream.index()
+        } else {
+            0
+        };
         Ok(Self {
             base: AudioEncoderBase::new(encoder, resampler, stream_index)
                 .with_leading_trim(leading_trim),
             stream_index,
         })
+    }
+
+    pub fn stream_params(&self) -> AacStreamParams {
+        let encoder = self.base.encoder();
+        let (initial_padding, bit_rate, extradata) = unsafe {
+            let ctx = encoder.as_ptr();
+            let extradata = if (*ctx).extradata.is_null() || (*ctx).extradata_size <= 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts((*ctx).extradata, (*ctx).extradata_size as usize)
+                    .to_vec()
+            };
+            ((*ctx).initial_padding, (*ctx).bit_rate, extradata)
+        };
+        AacStreamParams {
+            codec_name: self.codec_name().unwrap_or_default(),
+            sample_rate: encoder.rate(),
+            channels: encoder.channels(),
+            frame_size: encoder.frame_size(),
+            initial_padding,
+            bit_rate,
+            time_base: encoder.time_base(),
+            extradata,
+        }
     }
 
     pub fn stream_index(&self) -> usize {

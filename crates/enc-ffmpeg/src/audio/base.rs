@@ -35,6 +35,10 @@ impl AudioEncoderBase {
         self.encoder.codec().map(|codec| codec.name().to_owned())
     }
 
+    pub fn encoder(&self) -> &encoder::Audio {
+        &self.encoder
+    }
+
     pub fn send_frame<S: PacketSink + ?Sized>(
         &mut self,
         mut frame: frame::Audio,

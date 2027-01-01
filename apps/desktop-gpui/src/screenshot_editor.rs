@@ -2552,9 +2552,11 @@ impl ScreenshotEditorWindow {
         self.export_status = ExportStatus::Rendering;
         cx.notify();
 
+        let foreground = crate::editor_export_ahead::ForegroundExport::begin();
         let config = self.project.clone();
         let bundle = self.bundle.clone();
         cx.spawn_in(window, async move |this, cx| {
+            let _foreground = foreground;
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
             let request = ExportRequest::Render {
                 config: config.clone(),

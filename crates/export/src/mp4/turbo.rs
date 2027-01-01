@@ -58,6 +58,15 @@ struct TurboPlan {
     threads: usize,
 }
 
+pub(super) fn one_encoder_is_faster(missing_frames: u32, total_frames: u32) -> bool {
+    u64::from(missing_frames) * MAX_CHUNKS as u64 <= u64::from(total_frames)
+}
+
+/// More threads behind one encoder make its files larger.
+pub(super) fn chunk_threads(cores: usize) -> usize {
+    (cores / (cores / CORES_PER_CHUNK).clamp(1, MAX_CHUNKS)).max(1)
+}
+
 fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> TurboPlan {
     let count = match requested {
         Some(count) => count.clamp(1, MAX_CHUNKS).min(total_frames.max(1) as usize),
@@ -88,7 +97,7 @@ fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> 
 /// and 60 fps. At 60 fps the hardware encoder spends its higher bitrate on
 /// repeated source frames that libx264 makes nearly free, so matching it
 /// takes 3 steps more quality; at 15 fps 2 steps less still beats it.
-fn constant_quality(bpp: f32, fps: u32) -> u8 {
+pub(crate) fn constant_quality(bpp: f32, fps: u32) -> u8 {
     const POINTS: [(f32, f32); 4] = [(0.04, 22.0), (0.08, 20.0), (0.15, 18.0), (0.3, 15.0)];
     let position = bpp.max(f32::MIN_POSITIVE).log2();
     let crf = POINTS
@@ -198,7 +207,7 @@ impl EncoderSettings {
     }
 }
 
-const STOPPED: &str = "Export cancelled";
+pub(crate) const STOPPED: &str = "Export cancelled";
 
 fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
     shared: RenderShared,
@@ -260,7 +269,7 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
         })
 }
 
-fn fill_input(
+pub(super) fn fill_input(
     input: &ExportFrame,
     frame: &mut ffmpeg::frame::Video,
     pts: i64,
@@ -452,7 +461,7 @@ impl PacketSink for FirstPacketSink<'_> {
 }
 
 /// SPS and PPS NAL units of an Annex B access unit.
-fn parameter_sets(access_unit: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn parameter_sets(access_unit: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut index = 0;
     while index + 3 <= access_unit.len() {
@@ -481,7 +490,7 @@ fn parameter_sets(access_unit: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
-fn same_parameter_sets(first: Option<&[u8]>, other: Option<&[u8]>) -> bool {
+pub(crate) fn same_parameter_sets(first: Option<&[u8]>, other: Option<&[u8]>) -> bool {
     match (first, other) {
         (Some(first), Some(other)) => {
             let sets = parameter_sets(first);

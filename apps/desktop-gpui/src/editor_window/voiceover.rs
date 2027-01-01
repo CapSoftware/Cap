@@ -118,6 +118,10 @@ impl EditorWindow {
             .is_some_and(|panel| panel.signal.is_some())
     }
 
+    pub(crate) fn any_voiceover_recording() -> bool {
+        capture::Signal::in_use()
+    }
+
     pub(super) fn voiceover_playback_audio(&self) -> bool {
         self.voiceover.as_ref().is_none_or(|panel| panel.play_audio)
     }

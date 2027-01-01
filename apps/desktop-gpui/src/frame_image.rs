@@ -116,6 +116,7 @@ pub fn render(
     cx: &mut App,
 ) -> Task<anyhow::Result<RgbaImage>> {
     gpui_tokio::Tokio::spawn_result(cx, async move {
+        let _foreground = crate::editor_export_ahead::ForegroundExport::begin();
         let started = std::time::Instant::now();
         let StillSettings {
             project,
