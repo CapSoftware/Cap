@@ -28,6 +28,8 @@ type EventHandler<K extends keyof RecorderEventMap> = (
 	event: RecorderEventMap[K],
 ) => void;
 
+const nowMs = () => Math.floor(performance.now());
+
 export class CapRecorder {
 	private options: Required<
 		Pick<RecorderOptions, "createUpload" | "apiBase" | "mode">
@@ -48,6 +50,8 @@ export class CapRecorder {
 	private selectedMimeType = "";
 	private maxDurationMs: number;
 	private maxDurationTimeout: ReturnType<typeof setTimeout> | null = null;
+	private limitMs = 0;
+	private startLimitTimer: (() => void) | null = null;
 	private listeners = new Map<
 		string,
 		Set<EventHandler<keyof RecorderEventMap>>
@@ -180,7 +184,13 @@ export class CapRecorder {
 			});
 			this.recorder = recorder;
 			this.recordingStopped = new Promise<void>((resolve) => {
-				recorder.onstop = () => resolve();
+				recorder.onstop = () => {
+					resolve();
+					// If every track ends during a pause, only the limit is left to finish.
+					if (this.recorder === recorder && this._phase === "paused") {
+						this.startLimitTimer?.();
+					}
+				};
 			});
 
 			this.chunks = [];
@@ -209,9 +219,16 @@ export class CapRecorder {
 
 			this.recorder.start(1000);
 			this.accumulatedMs = 0;
-			this.lastResumeTime = Date.now();
-			this.startDurationTimer();
-			this.maxDurationTimeout = setTimeout(stop, maxDurationMs);
+			this.lastResumeTime = nowMs();
+			this.limitMs = maxDurationMs;
+			this.startLimitTimer = () => {
+				if (this.maxDurationTimeout) clearTimeout(this.maxDurationTimeout);
+				this.maxDurationTimeout = setTimeout(
+					stop,
+					Math.max(0, maxDurationMs - this.accumulatedMs),
+				);
+			};
+			this.startTimers();
 			this.setPhase("recording");
 		} catch (error) {
 			if (startup.signal.aborted) return;
@@ -224,17 +241,18 @@ export class CapRecorder {
 
 	pause(): void {
 		if (this._phase !== "recording" || !this.recorder) return;
-		this.accumulatedMs += Date.now() - this.lastResumeTime;
+		this.accumulatedMs += nowMs() - this.lastResumeTime;
 		this.recorder.pause();
-		this.stopDurationTimer();
+		this.stopTimers();
+		if (this.accumulatedMs >= this.limitMs) this.startLimitTimer?.();
 		this.setPhase("paused");
 	}
 
 	resume(): void {
 		if (this._phase !== "paused" || !this.recorder) return;
 		this.recorder.resume();
-		this.lastResumeTime = Date.now();
-		this.startDurationTimer();
+		this.lastResumeTime = nowMs();
+		this.startTimers();
 		this.setPhase("recording");
 	}
 
@@ -251,9 +269,9 @@ export class CapRecorder {
 		const stopped = this.recordingStopped;
 		this._durationMs =
 			this.accumulatedMs +
-			(this._phase === "recording" ? Date.now() - this.lastResumeTime : 0);
+			(this._phase === "recording" ? nowMs() - this.lastResumeTime : 0);
 		this.setPhase("stopping");
-		this.stopDurationTimer();
+		this.stopTimers();
 
 		if (recorder.state !== "inactive") recorder.stop();
 		await stopped;
@@ -324,15 +342,19 @@ export class CapRecorder {
 		}
 	}
 
-	private startDurationTimer() {
+	private startTimers() {
 		this.durationInterval = setInterval(() => {
-			this._durationMs =
-				this.accumulatedMs + (Date.now() - this.lastResumeTime);
+			this._durationMs = this.accumulatedMs + (nowMs() - this.lastResumeTime);
 			this.emit("durationchange", { durationMs: this._durationMs });
 		}, 100);
+		this.startLimitTimer?.();
 	}
 
-	private stopDurationTimer() {
+	private stopTimers() {
+		if (this.maxDurationTimeout) {
+			clearTimeout(this.maxDurationTimeout);
+			this.maxDurationTimeout = null;
+		}
 		if (this.durationInterval) {
 			clearInterval(this.durationInterval);
 			this.durationInterval = null;
@@ -342,11 +364,8 @@ export class CapRecorder {
 	private cleanup() {
 		this.startup?.abort();
 		this.startup = null;
-		this.stopDurationTimer();
-		if (this.maxDurationTimeout) {
-			clearTimeout(this.maxDurationTimeout);
-			this.maxDurationTimeout = null;
-		}
+		this.stopTimers();
+		this.startLimitTimer = null;
 		if (this.streams) {
 			releaseStreams(this.streams);
 			this.streams = null;

@@ -48,11 +48,31 @@ export async function GET(request: NextRequest) {
 			return Response.json({ error: "Forbidden" }, { status: 403 });
 		}
 
-		if (capId && !(await canViewCapAnalytics(user.id, orgId, capId))) {
-			return Response.json({ error: "Forbidden" }, { status: 403 });
+		let analyticsOrgId = orgId;
+		if (capId) {
+			const cap = await canViewCapAnalytics(user.id, orgId, capId);
+			if (!cap) {
+				return Response.json({ error: "Forbidden" }, { status: 403 });
+			}
+			if (
+				cap.ownedByUser &&
+				!spaceId &&
+				cap.orgId !== orgId &&
+				(await getOrganizationAccess(
+					user.id,
+					Organisation.OrganisationId.make(cap.orgId),
+				))
+			) {
+				analyticsOrgId = cap.orgId;
+			}
 		}
 
-		const data = await getOrgAnalyticsData(orgId, range, spaceId, capId);
+		const data = await getOrgAnalyticsData(
+			analyticsOrgId,
+			range,
+			spaceId,
+			capId,
+		);
 		return Response.json({ data });
 	} catch (error) {
 		console.error("Failed to load analytics", error);

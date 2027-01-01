@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trackEvent } from "@/app/utils/analytics";
 import { SpeedController } from "@/components/tools/SpeedController";
+import { TrimmingTool } from "@/components/tools/TrimmingTool";
 import { resolveMediaDuration } from "@/lib/media-duration";
 
 vi.mock("@/lib/tool-audio", () => ({ needsAudioTrack: async () => false }));
@@ -66,6 +67,21 @@ function withoutDuration(
 	return seeks;
 }
 
+// Behaves like Safari with the same file: the duration reads NaN until the
+// whole file has been read. Model a browser that stops at the metadata.
+function inSafari(video: HTMLVideoElement) {
+	const seeks = withoutDuration(video, { duration: Number.NaN });
+	const finishReading = (duration = REAL_DURATION) => {
+		if (video.preload !== "auto") return;
+		Object.defineProperty(video, "duration", {
+			configurable: true,
+			value: duration,
+		});
+		video.dispatchEvent(new Event("durationchange"));
+	};
+	return { seeks, finishReading };
+}
+
 describe("resolveMediaDuration", () => {
 	afterEach(() => {
 		vi.useRealTimers();
@@ -79,7 +95,7 @@ describe("resolveMediaDuration", () => {
 		expect(seek).not.toHaveBeenCalled();
 	});
 
-	it.each([Number.NaN, 0, -1])(
+	it.each([0, -1])(
 		"rejects a duration of %s without seeking",
 		async (duration) => {
 			const video = document.createElement("video");
@@ -89,6 +105,42 @@ describe("resolveMediaDuration", () => {
 			expect(seek).not.toHaveBeenCalled();
 		},
 	);
+
+	it("waits for Safari to read the duration instead of seeking", async () => {
+		const video = document.createElement("video");
+		video.preload = "metadata";
+		const { seeks, finishReading } = inSafari(video);
+		const result = resolveMediaDuration(video);
+		for (const type of ["durationchange", "progress", "loadeddata"]) {
+			video.dispatchEvent(new Event(type));
+		}
+		finishReading();
+		await expect(result).resolves.toBe(REAL_DURATION);
+		expect(seeks).toEqual([]);
+	});
+
+	it.each([0, -1])(
+		"rejects if Safari reads a duration of %s",
+		async (duration) => {
+			const video = document.createElement("video");
+			video.preload = "metadata";
+			const { seeks, finishReading } = inSafari(video);
+			const result = resolveMediaDuration(video);
+			finishReading(duration);
+			await expect(result).rejects.toThrow(UNREADABLE);
+			expect(seeks).toEqual([]);
+		},
+	);
+
+	it("seeks past the end if the duration changes from NaN to Infinity", async () => {
+		const video = document.createElement("video");
+		inSafari(video);
+		const result = resolveMediaDuration(video);
+		const seeks = withoutDuration(video);
+		video.dispatchEvent(new Event("durationchange"));
+		await expect(result).resolves.toBe(REAL_DURATION);
+		expect(seeks).toEqual([PAST_THE_END, 0]);
+	});
 
 	it("finds a missing duration by seeking past the end, then rewinds", async () => {
 		const video = document.createElement("video");
@@ -128,15 +180,21 @@ describe("resolveMediaDuration", () => {
 		await expect(result).rejects.toThrow(UNREADABLE);
 	});
 
-	it.each(["error", "emptied"])(
-		"rejects if the video fires %s while its duration is being read",
-		async (type) => {
+	it.each([
+		["error", Number.POSITIVE_INFINITY],
+		["emptied", Number.POSITIVE_INFINITY],
+		["error", Number.NaN],
+		["emptied", Number.NaN],
+	])(
+		"rejects if the video fires %s while its duration reads %s",
+		async (type, duration) => {
 			const video = document.createElement("video");
-			withoutDuration(video);
+			withoutDuration(video, { duration });
 			const result = resolveMediaDuration(video);
+			const { seeking } = video;
 			video.dispatchEvent(new Event(type));
 			await expect(result).rejects.toThrow(UNREADABLE);
-			expect(video.seeking).toBe(true);
+			expect(video.seeking).toBe(seeking);
 		},
 	);
 
@@ -230,14 +288,15 @@ describe("resolveMediaDuration", () => {
 	});
 
 	it.each([
-		["looking for the end", 0, [PAST_THE_END]],
-		["rewinding", 1, [PAST_THE_END, 0]],
+		["looking for the end", Number.POSITIVE_INFINITY, 0, [PAST_THE_END]],
+		["rewinding", Number.POSITIVE_INFINITY, 1, [PAST_THE_END, 0]],
+		["waiting for Safari", Number.NaN, 0, []],
 	])(
 		"clears its timer and listeners when aborted while %s",
-		async (_, finishedSeeks, expected) => {
+		async (_, duration, finishedSeeks, expected) => {
 			vi.useFakeTimers();
 			const video = document.createElement("video");
-			const seeks = withoutDuration(video);
+			const seeks = withoutDuration(video, { duration });
 			const add = vi.spyOn(video, "addEventListener");
 			const remove = vi.spyOn(video, "removeEventListener");
 			const controller = new AbortController();
@@ -362,7 +421,7 @@ describe("tools given a WebM without a duration", () => {
 	const fileInput = () =>
 		container.querySelector<HTMLInputElement>("input[type=file]");
 
-	const open = (tool: typeof SpeedController) =>
+	const open = (tool: typeof SpeedController | typeof TrimmingTool) =>
 		act(async () => root.render(createElement(tool)));
 
 	const fire = (video: HTMLVideoElement, type: string) =>
@@ -380,6 +439,15 @@ describe("tools given a WebM without a duration", () => {
 		await act(async () =>
 			input.dispatchEvent(new Event("change", { bubbles: true })),
 		);
+	};
+
+	const openInTrimTool = async () => {
+		await open(TrimmingTool);
+		await selectFile();
+		await advance();
+		const preview = container.querySelector("video") as HTMLVideoElement;
+		expect(preview.getAttribute("src")).toBe("blob:tool-1");
+		return preview;
 	};
 
 	const selectInSpeedTool = async (name: string) => {
@@ -404,6 +472,133 @@ describe("tools given a WebM without a duration", () => {
 		return { probe, video };
 	};
 
+	it("lets the trim tool open it instead of loading forever", async () => {
+		const preview = await openInTrimTool();
+		await fire(preview, "loadedmetadata");
+		expect(container.textContent).toContain("Loading video...");
+
+		await advance();
+		expect(container.textContent).toContain("Duration: 0:03");
+		expect(container.textContent).toContain("Selected segment: 0:00 to 0:03");
+		expect(container.textContent).not.toContain("Loading video...");
+		expect(preview.currentTime).toBe(0);
+	});
+
+	it.each([
+		["the header says 0", 0],
+		["seeking finds 0", Number.POSITIVE_INFINITY],
+	])("lets the trim tool try another file when %s", async (_, duration) => {
+		const preview = await openInTrimTool();
+		withoutDuration(preview, { duration, found: 0 });
+		await fire(preview, "loadedmetadata");
+		await advance();
+		expect(container.textContent).toContain(
+			"Could not read the video's length. Please try a different file.",
+		);
+		expect(container.textContent).not.toContain("Loading video...");
+		expect(unloaded).toContain(preview);
+		expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:tool-1");
+
+		await selectFile("another.webm");
+		await advance();
+		expect(preview.getAttribute("src")).toBe("blob:tool-2");
+		withoutDuration(preview);
+		await fire(preview, "loadedmetadata");
+		await advance();
+		expect(container.textContent).toContain("Duration: 0:03");
+	});
+
+	it("keeps the trim tool's own message when the video fails to load", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const preview = await openInTrimTool();
+		await fire(preview, "loadedmetadata");
+		await fire(preview, "error");
+		expect(fileInput()).not.toBeNull();
+		expect(container.textContent).toContain(
+			"Failed to load video. Please try a different file or format.",
+		);
+	});
+
+	it("stops the trim tool reading the duration when it unmounts", async () => {
+		const preview = await openInTrimTool();
+		await fire(preview, "loadedmetadata");
+		expect(preview.seeking).toBe(true);
+		await act(async () => root.unmount());
+
+		await advance();
+		expect(preview.seeking).toBe(false);
+		expect(seeksByVideo.get(preview)).toEqual([PAST_THE_END]);
+		expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+	});
+
+	it("has the trim tool wait for Safari to read the duration", async () => {
+		const preview = await openInTrimTool();
+		expect(preview.preload).toBe("metadata");
+		const { seeks, finishReading } = inSafari(preview);
+		await fire(preview, "loadedmetadata");
+		await advance();
+		expect(container.textContent).toContain("Loading video...");
+
+		await act(async () => finishReading());
+		expect(container.textContent).toContain("Duration: 0:03");
+		expect(container.textContent).toContain("Selected segment: 0:00 to 0:03");
+		expect(container.textContent).not.toContain("Loading video...");
+		expect(seeks).toEqual([]);
+	});
+
+	it("lets the trim tool try another file if Safari never finds the duration", async () => {
+		const preview = await openInTrimTool();
+		inSafari(preview);
+		await fire(preview, "loadedmetadata");
+		await advance(29_000);
+		expect(container.textContent).toContain("Loading video...");
+
+		await advance(1000);
+		expect(container.textContent).toContain(
+			"Could not read the video's length. Please try a different file.",
+		);
+		expect(container.textContent).not.toContain("Loading video...");
+		expect(fileInput()).not.toBeNull();
+	});
+
+	it("keeps the end selected first when seeking loads the metadata again", async () => {
+		const preview = await openInTrimTool();
+		const { finishReading } = inSafari(preview);
+		await fire(preview, "loadedmetadata");
+		await act(async () => finishReading());
+		const [start, end] =
+			container.querySelectorAll<HTMLInputElement>("input[type=range]");
+		if (!start || !end) throw new Error("Missing trim times");
+		const change = async (slider: HTMLInputElement, time: string) => {
+			const setter = Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set;
+			if (!setter) throw new Error("Missing range setter");
+			setter.call(slider, time);
+			await act(async () =>
+				slider.dispatchEvent(new Event("input", { bubbles: true })),
+			);
+		};
+		await change(end, "2");
+		await change(start, "1");
+		await advance();
+		await fire(preview, "loadedmetadata");
+		expect(container.textContent).toContain("Selected segment: 0:01 to 0:02");
+	});
+
+	it("cancels the trim tool's pending length read on unmount", async () => {
+		const preview = await openInTrimTool();
+		const { finishReading } = inSafari(preview);
+		await fire(preview, "loadedmetadata");
+		const pending = vi.getTimerCount();
+		await act(async () => root.unmount());
+		expect(vi.getTimerCount()).toBeLessThan(pending);
+		finishReading();
+		await advance(30_000);
+		expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+	});
+
 	it("shows the speed tool its real duration", async () => {
 		await open(SpeedController);
 		const probe = await selectInSpeedTool("recording.webm");
@@ -412,6 +607,53 @@ describe("tools given a WebM without a duration", () => {
 		expect(container.textContent).toContain("Duration: 0:03");
 		expect(container.textContent).toContain("Estimated output duration: 0:02");
 		expect(unloaded).toContain(probe);
+	});
+
+	it("shows the speed tool the duration once Safari has read it", async () => {
+		await open(SpeedController);
+		const probe = await selectInSpeedTool("recording.webm");
+		const { seeks, finishReading } = inSafari(probe);
+		await fire(probe, "loadedmetadata");
+		expect(container.textContent).toContain("Resolution: 320x180");
+		expect(container.textContent).not.toMatch(/duration:/i);
+
+		await act(async () => finishReading());
+		expect(container.textContent).toContain("Duration: 0:03");
+		expect(seeks).toEqual([]);
+		expect(unloaded).toContain(probe);
+	});
+
+	it("shows a message in Speed when the duration is still missing after 30 seconds", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const { video } = await processInSpeedTool();
+		inSafari(video);
+		await fire(video, "canplay");
+		await advance(29_000);
+		expect(container.textContent).toContain("Processing... 0%");
+		await advance(1000);
+		expect(container.textContent).toContain(
+			"Processing failed: Could not read the video's duration",
+		);
+		expect(Recorder.instances).toHaveLength(0);
+		expect(unloaded).toContain(video);
+	});
+
+	it("has the speed tool wait for Safari to read the duration before recording", async () => {
+		const { video } = await processInSpeedTool();
+		const { seeks, finishReading } = inSafari(video);
+		await fire(video, "canplay");
+		await advance();
+		expect(container.textContent).toContain("Processing... 0%");
+		expect(Recorder.instances).toHaveLength(0);
+
+		await act(async () => finishReading());
+		expect(Recorder.instances).toHaveLength(1);
+		expect(Recorder.instances[0]?.state).toBe("recording");
+		expect(seeks).toEqual([]);
+
+		await fire(video, "ended");
+		await advance(500);
+		expect(container.textContent).toContain("Download 1.5x Video");
 	});
 
 	it.each([
