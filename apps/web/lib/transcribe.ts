@@ -179,7 +179,6 @@ export async function transcribeVideo(
 		: null;
 	const previousStatus =
 		video.transcriptionStatus === "SKIPPED" ? "SKIPPED" : null;
-	let claimed = false;
 
 	try {
 		const transitionResult = await db()
@@ -207,7 +206,6 @@ export async function transcribeVideo(
 				message: TRANSCRIPTION_ALREADY_HANDLED_MESSAGE,
 			};
 		}
-		claimed = true;
 
 		console.log(
 			`[transcribeVideo] Triggering transcription workflow for video ${videoId}`,
@@ -230,17 +228,15 @@ export async function transcribeVideo(
 	} catch (error) {
 		console.error("[transcribeVideo] Failed to trigger workflow:", error);
 
-		if (claimed) {
-			await db()
-				.update(videos)
-				.set({ transcriptionStatus: previousStatus })
-				.where(
-					and(
-						eq(videos.id, videoId),
-						eq(videos.transcriptionStatus, "PROCESSING"),
-					),
-				);
-		}
+		await db()
+			.update(videos)
+			.set({ transcriptionStatus: previousStatus })
+			.where(
+				and(
+					eq(videos.id, videoId),
+					eq(videos.transcriptionStatus, "PROCESSING"),
+				),
+			);
 
 		return {
 			success: false,

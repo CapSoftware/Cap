@@ -472,6 +472,22 @@ describe("transcribeVideo", () => {
 			expect(result.message).toBe("Failed to start transcription workflow");
 		});
 
+		it("releases the Cap when the connection drops while claiming it", async () => {
+			mockQueryResult = [
+				{ video: { id: "video-123", transcriptionStatus: null } },
+			];
+			mockWhereUpdate.mockRejectedValueOnce(new Error("Connection lost"));
+
+			const result = await transcribeVideo(
+				"video-123" as Video.VideoId,
+				"user-456",
+			);
+
+			expect(result.success).toBe(false);
+			expect(mockStart).not.toHaveBeenCalled();
+			expect(mockSet).toHaveBeenLastCalledWith({ transcriptionStatus: null });
+		});
+
 		it("restores SKIPPED when reopening a transcript fails to start", async () => {
 			mockQueryResult = [
 				{ video: { id: "video-123", transcriptionStatus: "SKIPPED" } },
