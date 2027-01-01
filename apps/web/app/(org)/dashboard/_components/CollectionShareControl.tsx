@@ -6,7 +6,7 @@ import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
 import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
 import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
 import { faSliders } from "@fortawesome/free-solid-svg-icons/faSliders";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -22,6 +22,8 @@ import { CollectionShareDialog } from "./CollectionShareDialog";
 
 type PublicPageSettings = PublicCollection.PublicPageSettings;
 type PublicPageSettingsUpdate = PublicCollection.PublicPageSettingsUpdate;
+
+const saveKey = (collectionId: string) => ["collection-share", collectionId];
 
 interface CollectionShareControlProps {
 	kind: "folder" | "space";
@@ -42,6 +44,7 @@ export const CollectionShareControl = ({
 }: CollectionShareControlProps) => {
 	const router = useRouter();
 	const rpc = useRpcClient();
+	const queryClient = useQueryClient();
 	const { setUpgradeModalOpen } = useDashboardContext();
 	const { url, copied, copy } = useCopyCollectionLink(collectionId);
 	const displayUrl = url.replace(/^https?:\/\//, "");
@@ -53,14 +56,18 @@ export const CollectionShareControl = ({
 	const [open, setOpen] = useState(false);
 
 	useEffect(() => setPub(isPublic), [isPublic]);
-	useEffect(
-		() => setDraft(PublicCollection.resolvePublicPageSettings(settings)),
-		[settings],
-	);
+	useEffect(() => {
+		if (queryClient.isMutating({ mutationKey: saveKey(collectionId) })) return;
+		setDraft(PublicCollection.resolvePublicPageSettings(settings));
+	}, [settings, queryClient, collectionId]);
 
 	const onError = (error: unknown) => {
 		setPub(isPublic);
-		setDraft(PublicCollection.resolvePublicPageSettings(settings));
+		const isLastSave =
+			queryClient.isMutating({ mutationKey: saveKey(collectionId) }) === 1;
+		if (isLastSave)
+			setDraft(PublicCollection.resolvePublicPageSettings(settings));
+		router.refresh();
 		toast.error(
 			getClientErrorMessage(
 				error,
@@ -69,8 +76,13 @@ export const CollectionShareControl = ({
 		);
 	};
 	const onSuccess = () => router.refresh();
+	const saveInOrder = {
+		mutationKey: saveKey(collectionId),
+		scope: { id: saveKey(collectionId).join() },
+	};
 
 	const folderMutation = useEffectMutation({
+		...saveInOrder,
 		mutationFn: (data: {
 			public?: boolean;
 			settings?: PublicPageSettingsUpdate;
@@ -85,6 +97,7 @@ export const CollectionShareControl = ({
 	});
 
 	const spaceMutation = useMutation({
+		...saveInOrder,
 		mutationFn: async (data: {
 			public?: boolean;
 			settings?: PublicPageSettingsUpdate;

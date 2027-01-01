@@ -27,6 +27,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 let root: Root;
 let container: HTMLDivElement;
+let queryClient: QueryClient;
 
 const publicEnv = {
 	webUrl: "https://cap.so",
@@ -57,6 +58,8 @@ async function type(input: HTMLInputElement, text: string) {
 }
 
 beforeEach(() => {
+	mocks.save.mockReset();
+	queryClient = new QueryClient();
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal(
 		"ResizeObserver",
@@ -77,10 +80,7 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-it("keeps the next field typeable while the previous one saves", async () => {
-	const firstSave = Promise.withResolvers<{ success: boolean }>();
-	mocks.save.mockReturnValueOnce(firstSave.promise);
-	mocks.save.mockResolvedValue({ success: true });
+async function showSettings(settings: { title?: string; subtitle?: string }) {
 	await act(async () =>
 		root.render(
 			createElement(
@@ -88,38 +88,75 @@ it("keeps the next field typeable while the previous one saves", async () => {
 				{ value: publicEnv },
 				createElement(
 					QueryClientProvider,
-					{ client: new QueryClient() },
+					{ client: queryClient },
 					createElement(CollectionShareControl, {
 						kind: "space",
 						collectionId: "space",
 						isPublic: true,
 						canManage: true,
 						isPro: true,
-						settings: null,
+						settings,
 					}),
 				),
 			),
 		),
 	);
+}
+
+async function openDialog() {
+	await showSettings({});
 	await act(async () =>
 		Array.from(document.querySelectorAll("button"))
 			.find((element) => element.textContent === "Customize")
 			?.click(),
 	);
+}
 
-	await act(async () => field("Title").focus());
-	await type(field("Title"), "Launch videos");
+async function edit(name: string, text: string) {
+	await act(async () => field(name).focus());
+	await type(field(name), text);
+}
+
+const savedSettings = () =>
+	mocks.save.mock.calls.map(([patch]) => patch.settings);
+
+it("keeps what you type in the next field while the previous one saves", async () => {
+	const titleSave = Promise.withResolvers<{ success: boolean }>();
+	const subtitleSave = Promise.withResolvers<{ success: boolean }>();
+	mocks.save.mockReturnValueOnce(titleSave.promise);
+	mocks.save.mockReturnValueOnce(subtitleSave.promise);
+	await openDialog();
+
+	await edit("Title", "Launch videos");
 	await act(async () => field("Subtitle").focus());
-	expect(mocks.save).toHaveBeenCalledTimes(1);
+	expect(savedSettings()).toEqual([{ title: "Launch videos" }]);
 	expect(field("Subtitle").disabled).toBe(false);
 
-	await type(field("Subtitle"), "Everything we shipped");
-	await act(async () => firstSave.resolve({ success: true }));
+	await edit("Subtitle", "Everything we shipped");
 	await act(async () => field("Button label").focus());
-	expect(mocks.save.mock.calls.map(([patch]) => patch.settings)).toEqual([
+	await act(async () => titleSave.resolve({ success: true }));
+	await showSettings({ title: "Launch videos" });
+	expect(field("Subtitle").value).toBe("Everything we shipped");
+
+	await act(async () => subtitleSave.resolve({ success: true }));
+	expect(savedSettings()).toEqual([
 		{ title: "Launch videos" },
 		{ subtitle: "Everything we shipped" },
 	]);
-	expect(field("Title").value).toBe("Launch videos");
-	expect(field("Subtitle").value).toBe("Everything we shipped");
+});
+
+it("saves two quick changes to one field in the order they were made", async () => {
+	const firstSave = Promise.withResolvers<{ success: boolean }>();
+	mocks.save.mockReturnValueOnce(firstSave.promise);
+	mocks.save.mockResolvedValue({ success: true });
+	await openDialog();
+
+	await edit("Title", "Draft");
+	await act(async () => field("Subtitle").focus());
+	await edit("Title", "Final");
+	await act(async () => field("Subtitle").focus());
+	expect(savedSettings()).toEqual([{ title: "Draft" }]);
+
+	await act(async () => firstSave.resolve({ success: true }));
+	expect(savedSettings()).toEqual([{ title: "Draft" }, { title: "Final" }]);
 });
