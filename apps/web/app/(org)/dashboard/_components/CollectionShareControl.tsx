@@ -141,6 +141,7 @@ export const CollectionShareControl = ({
 			toast.error(
 				getClientErrorMessage(error, "Could not update the collection logo."),
 			),
+		scope,
 	});
 
 	const isPending =

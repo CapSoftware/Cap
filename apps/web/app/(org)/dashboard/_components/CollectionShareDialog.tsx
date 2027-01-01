@@ -416,7 +416,7 @@ function TextField({
 		setDraft(undefined);
 		if (next === value) return;
 		const refreshed = value !== draft.original;
-		if (refreshed && next && next === draft.original.trim()) return;
+		if (refreshed && draft.text && next === draft.original.trim()) return;
 		onCommit(next);
 	};
 

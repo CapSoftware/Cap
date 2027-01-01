@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { PublicCollection } from "@cap/web-domain";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -7,12 +8,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CollectionShareControl } from "@/app/(org)/dashboard/_components/CollectionShareControl";
 import { PublicEnvContext } from "@/utils/public-env";
 
-const mocks = vi.hoisted(() => ({ save: vi.fn() }));
+const mocks = vi.hoisted(() => ({ save: vi.fn(), logo: vi.fn() }));
 
 vi.mock("@/actions/collections/visibility", () => ({
 	setSpaceCollectionVisibility: mocks.save,
 }));
-vi.mock("@/actions/collections/logo", () => ({ setCollectionLogo: vi.fn() }));
+vi.mock("@/actions/collections/logo", () => ({
+	setCollectionLogo: mocks.logo,
+}));
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 	useDashboardContext: () => ({ setUpgradeModalOpen: vi.fn() }),
 }));
@@ -59,6 +62,7 @@ async function type(input: HTMLInputElement, text: string) {
 
 beforeEach(() => {
 	mocks.save.mockReset();
+	mocks.logo.mockReset();
 	queryClient = new QueryClient();
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal(
@@ -80,7 +84,7 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-async function showSettings(settings: { title?: string; subtitle?: string }) {
+async function showSettings(settings: PublicCollection.PublicPageSettings) {
 	await act(async () =>
 		root.render(
 			createElement(
@@ -247,6 +251,35 @@ it("saves a cleared title that was refreshed while you were typing", async () =>
 	await act(async () => field("Subtitle").focus());
 	expect(field("Title").value).toBe("");
 	expect(savedSettings()).toEqual([{ title: "" }]);
+});
+
+it("keeps a refreshed title when only a space was typed", async () => {
+	await openDialog();
+	await edit("Title", " ");
+	await showSettings({ title: "Published" });
+	await act(async () => field("Subtitle").focus());
+
+	expect(field("Title").value).toBe("Published");
+	expect(savedSettings()).toEqual([]);
+});
+
+it("removes the logo after the changes made before it are saved", async () => {
+	const titleSave = Promise.withResolvers<{ success: boolean }>();
+	mocks.save.mockReturnValueOnce(titleSave.promise);
+	mocks.logo.mockResolvedValue({ success: true });
+	await openDialog();
+	await showSettings({ logoMode: "custom", logoUrl: "logo.png" });
+	await edit("Title", "Launch videos");
+	await act(async () => field("Subtitle").focus());
+	await act(async () =>
+		Array.from(document.querySelectorAll("button"))
+			.find((element) => element.textContent === "Remove")
+			?.click(),
+	);
+	expect(mocks.logo).not.toHaveBeenCalled();
+
+	await act(async () => titleSave.resolve({ success: true }));
+	expect(mocks.logo).toHaveBeenCalledOnce();
 });
 
 it("saves a title when only the space at its end is removed", async () => {
