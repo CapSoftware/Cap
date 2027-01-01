@@ -114,6 +114,12 @@ function redactProcessOutput(output: string, url: string): string {
 		.replace(/https?:\/\/[^\s"'<>]+/g, redactUrl);
 }
 
+// MP3 has no timestamps, so a late start or a gap has to become silence or
+// every word after it is transcribed too early. FFmpeg holds that silence in
+// memory, so the filter adds at most two minutes of it.
+const FILL_MISSING_AUDIO_FILTER =
+	"asetpts='N+clip(PTS*TB*SR-N,0,120*SR)',aresample=async=1:first_pts=0";
+
 function getAudioExtractArgs(
 	videoUrl: string,
 	options: Required<AudioExtractionOptions>,
@@ -123,10 +129,8 @@ function getAudioExtractArgs(
 		"-i",
 		videoUrl,
 		"-vn",
-		// MP3 has no timestamps, so a late start or a gap has to become silence
-		// or every word after it is transcribed too early.
 		"-af",
-		"aresample=async=1:first_pts=0",
+		FILL_MISSING_AUDIO_FILTER,
 		"-acodec",
 		options.codec,
 		"-b:a",

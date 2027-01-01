@@ -245,6 +245,18 @@ describe("mediaAudio integration tests", () => {
 			}
 		});
 
+		test("adds at most two minutes of silence when audio starts very late", async () => {
+			const dirPath = await mkdtemp(join(tmpdir(), "cap-audio-very-late-"));
+			const videoPath = join(dirPath, "late.mp4");
+			try {
+				await $`ffmpeg -v error -f lavfi -i color=s=64x64:r=1:d=2 -itsoffset 86400 -f lavfi -i sine=d=1 -c:v libx264 -c:a aac ${videoPath}`;
+				const audio = await extractAudio(`file://${videoPath}`);
+				expect(audio.byteLength).toBeLessThan(2.5 * 1024 * 1024);
+			} finally {
+				await rm(dirPath, { recursive: true, force: true });
+			}
+		});
+
 		test("throws error for video without audio track", async () => {
 			await expect(extractAudio(TEST_VIDEO_NO_AUDIO)).rejects.toThrow();
 		});
