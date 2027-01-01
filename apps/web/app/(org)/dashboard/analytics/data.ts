@@ -717,7 +717,6 @@ const queryCountries = (
 	type Row = { name: string; views: number };
 	return dailyOrRaw(
 		bucket,
-
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
@@ -773,7 +772,6 @@ const queryCities = (
 	type Row = { country: string; city: string; views: number };
 	return dailyOrRaw(
 		bucket,
-
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
@@ -829,7 +827,6 @@ const queryBrowsers = (
 		? rawEffect
 		: dailyOrRaw(
 				bucket,
-
 				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 				rawEffect,
 			);
@@ -886,7 +883,6 @@ const queryDevices = (
 		? rawEffect
 		: dailyOrRaw(
 				bucket,
-
 				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 				rawEffect,
 			);
@@ -943,7 +939,6 @@ const queryOperatingSystems = (
 		? rawEffect
 		: dailyOrRaw(
 				bucket,
-
 				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 				rawEffect,
 			);
@@ -999,7 +994,6 @@ const queryTopCaps = (
 	type Row = { pathname: string; views: number };
 	return dailyOrRaw(
 		bucket,
-
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
