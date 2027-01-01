@@ -224,6 +224,42 @@ it("keeps a refreshed title after an edit is undone in the field", async () => {
 	expect(savedSettings()).toEqual([]);
 });
 
+it("keeps a refreshed title when the edit is undone after the refresh", async () => {
+	await openDialog();
+	await showSettings({ title: "Original" });
+	await edit("Title", "Draft");
+	await showSettings({ title: "Refreshed" });
+	await edit("Title", "Original");
+	await act(async () => field("Subtitle").focus());
+
+	expect(field("Title").value).toBe("Refreshed");
+	expect(savedSettings()).toEqual([]);
+});
+
+it("saves a cleared title that was refreshed while you were typing", async () => {
+	mocks.save.mockResolvedValue({ success: true });
+	await openDialog();
+	await edit("Title", "Draft");
+	await showSettings({ title: "Published" });
+	await edit("Title", "");
+	expect(field("Title").value).toBe("");
+
+	await act(async () => field("Subtitle").focus());
+	expect(field("Title").value).toBe("");
+	expect(savedSettings()).toEqual([{ title: "" }]);
+});
+
+it("saves a title when only the space at its end is removed", async () => {
+	mocks.save.mockResolvedValue({ success: true });
+	await openDialog();
+	await showSettings({ title: "Launch " });
+	await edit("Title", "Launch");
+	await act(async () => field("Subtitle").focus());
+
+	expect(field("Title").value).toBe("Launch");
+	expect(savedSettings()).toEqual([{ title: "Launch" }]);
+});
+
 it("keeps what you are typing when an earlier save of that field is rejected", async () => {
 	const titleSave = Promise.withResolvers<{ success: boolean }>();
 	mocks.save.mockReturnValueOnce(titleSave.promise);

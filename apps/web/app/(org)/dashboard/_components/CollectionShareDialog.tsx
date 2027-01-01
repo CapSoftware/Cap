@@ -414,7 +414,9 @@ function TextField({
 		if (!draft) return;
 		const next = draft.text.trim();
 		setDraft(undefined);
-		if (next === value || next === draft.original.trim()) return;
+		if (next === value) return;
+		const refreshed = value !== draft.original;
+		if (refreshed && next && next === draft.original.trim()) return;
 		onCommit(next);
 	};
 
@@ -432,7 +434,8 @@ function TextField({
 				onChange={(e) => {
 					const text = e.target.value;
 					const original = draft?.original ?? value;
-					setDraft(text === original ? undefined : { original, text });
+					const undone = text === original && text === value;
+					setDraft(undone ? undefined : { original, text });
 				}}
 				onBlur={commit}
 				onKeyDown={(e) => {
