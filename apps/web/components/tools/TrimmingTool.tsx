@@ -3,6 +3,7 @@
 import { Button } from "@cap/ui";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
+import { resolveMediaDuration } from "@/lib/media-duration";
 import { formatClock } from "@/lib/player-time";
 import { recordTrim, TrimError, TrimRecordingError } from "@/lib/record-trim";
 import {
@@ -105,6 +106,7 @@ export const TrimmingTool = () => {
 		destination: MediaStreamAudioDestinationNode;
 		speakers: GainNode;
 	} | null>(null);
+	const durationReadRef = useRef<AbortController | null>(null);
 
 	const isVideoFile = (file: File): boolean => {
 		return (
@@ -123,6 +125,7 @@ export const TrimmingTool = () => {
 	};
 
 	const cleanupResources = () => {
+		durationReadRef.current?.abort();
 		retryRate.current = null;
 		setRetryRecorder(false);
 		trimRef.current?.abort();
@@ -252,17 +255,9 @@ export const TrimmingTool = () => {
 		}
 	};
 
-	const handleVideoLoaded = () => {
+	const handleVideoLoaded = async () => {
 		if (videoPreviewRef.current) {
 			const video = videoPreviewRef.current;
-
-			if (
-				Number.isNaN(video.duration) ||
-				video.duration === Infinity ||
-				video.duration === 0
-			) {
-				return;
-			}
 
 			if (videoState.info) {
 				if (retryRate.current !== null) {
@@ -273,7 +268,31 @@ export const TrimmingTool = () => {
 				return;
 			}
 
-			const duration = video.duration;
+			durationReadRef.current?.abort();
+			const controller = new AbortController();
+			const { signal } = controller;
+			durationReadRef.current = controller;
+
+			const duration = await resolveMediaDuration(video, { signal }).catch(
+				() => null,
+			);
+			if (signal.aborted) return;
+			if (duration === null) {
+				URL.revokeObjectURL(video.src);
+				video.removeAttribute("src");
+				video.load();
+				setFileState((prev) => ({
+					...prev,
+					file: null,
+					videoSrc: null,
+					isLoading: false,
+					error:
+						prev.error ??
+						"Could not read the video's length. Please try a different file.",
+				}));
+				return;
+			}
+
 			const dimensions = `${video.videoWidth}x${video.videoHeight}`;
 
 			setVideoState((prev) => ({
@@ -865,6 +884,7 @@ export const TrimmingTool = () => {
 
 	useEffect(() => {
 		return () => {
+			durationReadRef.current?.abort();
 			trimRef.current?.abort();
 			if (latestVideoSrcRef.current) {
 				URL.revokeObjectURL(latestVideoSrcRef.current);
