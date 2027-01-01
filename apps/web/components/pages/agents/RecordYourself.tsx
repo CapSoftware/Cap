@@ -10,15 +10,15 @@ import { BODY_TEXT } from "@/components/pages/HomeTwo/theme";
 const steps = [
 	{
 		name: "Choose a mode",
-		text: "Sign in and pick Instant mode. It uploads while you record, so the share link is ready the moment you stop. Studio mode records to your computer and opens the editor instead.",
+		text: "Sign in and pick Instant mode. It uploads while you record, so the share link is ready the moment you stop. Studio mode records to your computer instead.",
 	},
 	{
 		name: "Pick what to record",
-		text: "Choose Display, Window or Area. Pick your mic in the picker that reads No microphone, and turn on System audio to include the sound your computer plays.",
+		text: "Choose Display, Window or Area, then pick the microphone you want to record your voice with.",
 	},
 	{
 		name: "Record and share",
-		text: "Click Start recording, then Stop recording when you are done. Viewers can leave timestamped comments, replies and emoji reactions on the link.",
+		text: "Click Start recording, then share the link. Viewers can leave timestamped comments, replies and emoji reactions on it.",
 	},
 ] as const;
 
@@ -61,8 +61,7 @@ export const RecordYourself = () => (
 			>
 				Cap Pro
 			</Link>
-			, which is priced per user. If your team is moving from Loom, organization
-			admins and owners can bulk import Loom videos for members from a CSV file.
+			, which is priced per user.
 		</p>
 	</Section>
 );
