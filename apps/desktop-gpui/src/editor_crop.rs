@@ -1726,7 +1726,7 @@ impl EditorWindow {
         crate::editor_window::request_frame(
             instance,
             (time * f64::from(EDITOR_PREVIEW_FPS)).floor() as u32,
-            self.preview_resolution(),
+            crate::editor_window::preview_resolution(self.preview_quality),
         );
     }
 
