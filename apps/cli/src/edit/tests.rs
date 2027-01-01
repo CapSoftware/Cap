@@ -588,6 +588,28 @@ fn explicit_caption_words_round_trip_punctuation_spacing_and_legacy_bounds() {
 }
 
 #[test]
+fn retiming_a_caption_accepts_the_spacing_it_was_saved_with() {
+    let mut segment = json!({
+        "id":"spoken","start":1,"end":3,"text":"built with .NET",
+        "words":[
+            {"start":1,"end":1.5,"text":"built"},
+            {"start":1.5,"end":2,"text":"with"},
+            {"start":2,"end":3,"text":".NET"}
+        ]
+    });
+    let mut original = change(&config(), json!({"append":{"captionSegments":[segment]}}));
+    original.captions.as_mut().unwrap().segments[0].text = "built with.NET".into();
+    segment["text"] = json!("built with.NET");
+    segment["start"] = json!(1.25);
+    segment["words"][0]["start"] = json!(1.25);
+    let retimed = change(
+        &original,
+        json!({"update":{"captionSegments":[{"index":0,"set":segment}]}}),
+    );
+    assert_eq!(retimed.captions.unwrap().segments[0].start, 1.25);
+}
+
+#[test]
 fn sparse_changes_preserve_other_settings_and_untouched_track_items() {
     let before = change(
         &config(),

@@ -44,9 +44,9 @@ pub fn caption_token_attaches_to_previous(previous: &str, text: &str) -> bool {
     let mut rest = text.trim().chars();
     match rest.next() {
         Some('.') => match rest.next() {
-            Some(next) if next.is_ascii_digit() => {
-                previous.trim_end().ends_with(|c: char| c.is_ascii_digit())
-            }
+            Some(next) if next.is_numeric() => previous
+                .trim_end()
+                .ends_with(|c: char| c.is_numeric() || "$€£¥₹-−+".contains(c)),
             Some(next) => !next.is_alphabetic(),
             None => true,
         },
@@ -341,6 +341,9 @@ mod tests {
             ("Open the .env file", "Open the .env file"),
             ("Built with .NET and React .", "Built with .NET and React."),
             ("pi is 3 .14", "pi is 3.14"),
+            ("pi is ３ .14", "pi is ３.14"),
+            ("only $ .99", "only $.99"),
+            ("down to − .5", "down to −.5"),
             ("five o 'clock", "five o'clock"),
             ("d ’accord", "d’accord"),
             ("Give 'em the ’90s", "Give 'em the ’90s"),
