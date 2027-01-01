@@ -8,8 +8,8 @@ fn baseline_normalize(words: Vec<CaptionWord>) -> Vec<CaptionWord> {
         if text.is_empty() {
             continue;
         }
-        if caption_token_attaches_to_previous(text)
-            && let Some(previous) = normalized.last_mut()
+        if let Some(previous) = normalized.last_mut()
+            && caption_token_attaches_to_previous(&previous.text, text)
         {
             previous.text.push_str(text);
             previous.end = word.end;

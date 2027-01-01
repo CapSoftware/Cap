@@ -129,7 +129,9 @@ fn flatten(
     for (text, start, end, source) in raw {
         let spoken = !cap_project::disfluency::normalize_word(text).is_empty();
         match words.last_mut() {
-            Some(previous) if !spoken || caption_token_attaches_to_previous(text) => {
+            Some(previous)
+                if !spoken || caption_token_attaches_to_previous(&previous.text, text) =>
+            {
                 previous.text.push_str(text);
                 if spoken {
                     previous.end = previous.end.max(end);

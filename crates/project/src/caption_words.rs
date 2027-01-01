@@ -40,10 +40,16 @@ const WORDS_WITH_LEADING_APOSTROPHE: [&str; 7] = ["em", "til", "cause", "bout", 
 
 /// Punctuation and endings like "'s" join the word before them. Words written
 /// with a leading mark (".NET", "'em", "'90s") stand on their own.
-pub fn caption_token_attaches_to_previous(text: &str) -> bool {
+pub fn caption_token_attaches_to_previous(previous: &str, text: &str) -> bool {
     let mut rest = text.trim().chars();
     match rest.next() {
-        Some('.') => !rest.next().is_some_and(char::is_alphabetic),
+        Some('.') => match rest.next() {
+            Some(next) if next.is_ascii_digit() => {
+                previous.trim_end().ends_with(|c: char| c.is_ascii_digit())
+            }
+            Some(next) => !next.is_alphabetic(),
+            None => true,
+        },
         Some('\'' | '’') => {
             let word = rest
                 .as_str()
@@ -96,7 +102,7 @@ pub fn normalize_caption_words(mut words: Vec<CaptionWord>) -> Vec<CaptionWord> 
         true
     });
     words.dedup_by(|word, previous| {
-        if caption_token_attaches_to_previous(&word.text) {
+        if caption_token_attaches_to_previous(&previous.text, &word.text) {
             previous.text.push_str(&word.text);
             previous.end = word.end;
             true
@@ -121,7 +127,7 @@ pub fn caption_text_from_words<'a>(words: impl IntoIterator<Item = &'a CaptionWo
             continue;
         }
 
-        if !text.is_empty() && !caption_token_attaches_to_previous(word_text) {
+        if !text.is_empty() && !caption_token_attaches_to_previous(&text, word_text) {
             text.push(' ');
         }
         text.push_str(word_text);
@@ -351,6 +357,24 @@ mod tests {
             let texts: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
             assert_eq!(texts.join(" "), expected);
         }
+    }
+
+    #[test]
+    fn a_leading_decimal_keeps_its_word_and_timing_after_rebuilding() {
+        let words = vec![
+            word("That's", 0),
+            word("'bout", 1),
+            word(".5", 2),
+            word("inches", 3),
+        ];
+        let rebuilt = normalize_caption_words(normalize_caption_words(words.clone()));
+        assert_eq!(rebuilt.len(), words.len());
+        for (actual, expected) in rebuilt.iter().zip(&words) {
+            assert_eq!(actual.text, expected.text);
+            assert_eq!(actual.start, expected.start);
+            assert_eq!(actual.end, expected.end);
+        }
+        assert_eq!(caption_text_from_words(&rebuilt), "That's 'bout .5 inches");
     }
 
     #[test]
