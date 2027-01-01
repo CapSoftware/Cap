@@ -12,6 +12,8 @@ use crate::{
     write_json,
 };
 
+const MAX_TITLE_LENGTH: usize = 255;
+
 #[derive(Args)]
 pub struct UploadArgs {
     /// Path to a video file (.mp4) or a '.cap' project directory to upload
@@ -198,12 +200,12 @@ impl UploadArgs {
             let output = meta.output_path();
             if output.exists() {
                 instant_integrity::require_uploadable_file(&output)?;
-                return Ok((output, Some(meta.pretty_name)));
+                return Ok((output, default_title(&meta.pretty_name)));
             }
             if self.export {
                 let exported = export::export_project_default(input.clone()).await?;
                 instant_integrity::require_uploadable_file(&exported)?;
-                return Ok((exported, Some(meta.pretty_name)));
+                return Ok((exported, default_title(&meta.pretty_name)));
             }
             Err(format!(
                 "Project has no exported video at {}; run `cap export {}` first, or pass --export to export it automatically",
@@ -430,6 +432,19 @@ pub(crate) fn probe_video_meta(path: &Path) -> Result<VideoMeta, String> {
     })
 }
 
+fn default_title(project_name: &str) -> Option<String> {
+    let mut length = 0;
+    let title: String = project_name
+        .trim()
+        .chars()
+        .take_while(|c| {
+            length += c.len_utf16();
+            length <= MAX_TITLE_LENGTH
+        })
+        .collect();
+    (!title.is_empty()).then_some(title)
+}
+
 async fn create_video(
     http: &Client,
     server: &str,
@@ -566,7 +581,7 @@ async fn upload_file(http: &Client, put_url: &str, path: &Path) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
-    use super::{VideoMeta, agent_upload_payload, create_video, uses_agent_upload};
+    use super::{VideoMeta, agent_upload_payload, create_video, default_title, uses_agent_upload};
     use crate::credentials::AgentCredentialSource;
 
     #[tokio::test]
@@ -641,6 +656,17 @@ mod tests {
             assert!(error.contains("incomplete video"), "{error}");
             assert!(!output.exists());
         }
+    }
+
+    #[test]
+    fn project_titles_always_fit_what_the_server_accepts() {
+        assert_eq!(default_title(" Demo "), Some("Demo".to_string()));
+        assert_eq!(default_title("  "), None);
+        assert_eq!(default_title(&"a".repeat(300)), Some("a".repeat(255)));
+        assert_eq!(
+            default_title(&"\u{1D11E}".repeat(200)),
+            Some("\u{1D11E}".repeat(127))
+        );
     }
 
     #[test]
