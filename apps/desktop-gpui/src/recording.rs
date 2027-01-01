@@ -3337,6 +3337,7 @@ async fn start_with_inputs(
     config: StartConfig,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
+    crate::network_health::wait_for_probe().await;
     #[cfg(target_os = "linux")]
     validate_linux_camera_request(
         config.mode,
@@ -3384,7 +3385,7 @@ async fn start_with_inputs(
         .map(str::to_string);
 
     let mut recording_limit = None;
-    let pre_created_video = if config.mode == RecordingMode::Instant {
+    let (pre_created_video, upload_organization_id) = if config.mode == RecordingMode::Instant {
         let prepared = crate::upload::prepare_instant_upload(
             matches!(config.target, ScreenCaptureTarget::CameraOnly),
             project_name,
@@ -3406,15 +3407,16 @@ async fn start_with_inputs(
                     .context("Missing Instant upload account")?,
             });
         }
-        Some(video)
+        (Some(video), prepared.organization_id)
     } else {
-        None
+        (None, None)
     };
 
     let result = start_attempt_with_upload(
         config,
         project_dir,
         pre_created_video.clone(),
+        upload_organization_id,
         #[cfg(target_os = "linux")]
         attempt.clone(),
     )
@@ -3502,6 +3504,7 @@ async fn start_attempt_with_upload(
     mut config: StartConfig,
     project_dir: PathBuf,
     pre_created_video: Option<cap_project::VideoUploadInfo>,
+    upload_organization_id: Option<String>,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
     // The selected camera stays selected for the next video recording, but an
@@ -3740,7 +3743,10 @@ async fn start_attempt_with_upload(
             )
         }
         RecordingMode::Instant => {
-            let instant_max_resolution = config.instant_resolution(&settings)?;
+            let instant_max_resolution = crate::network_health::max_width(
+                config.instant_resolution(&settings)?,
+                upload_organization_id.as_deref(),
+            );
             let mut builder =
                 instant_recording::Actor::builder(project_dir.clone(), config.target.clone())
                     .with_system_audio(config.system_audio)

@@ -119,6 +119,7 @@ mod menus;
 mod mode_select_window;
 #[allow(dead_code, reason = "shared by the screenshot features as they adopt it")]
 mod motion;
+mod network_health;
 mod notch_crop;
 mod notifications;
 mod onboarding_audio;
@@ -618,6 +619,7 @@ fn main() {
         keylat::install(cx);
 
         let session = RecordingSession::init(cx);
+        crate::network_health::init(cx);
         crate::sign_in::SignIn::init(cx);
         crate::feeds::Feeds::init(cx);
         crate::media_access::MediaAccess::init(cx);
