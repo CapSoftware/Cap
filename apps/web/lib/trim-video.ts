@@ -140,7 +140,8 @@ async function convert(
 		const { mimeType } = await input.getFormat();
 		if (mimeType !== "video/mp4" && mimeType !== "video/quicktime")
 			return { decline: "format" };
-		const range = await getMp4Trim(file, input, signal);
+		const visibleEnds = new Map<number, number>();
+		const range = await getMp4Trim(file, input, signal, visibleEnds);
 		const trim = {
 			start: Math.max(start, range?.start ?? 0),
 			end: Math.min(end, range?.end ?? Infinity),
@@ -173,12 +174,15 @@ async function convert(
 			Math.abs(duration - previewDuration) > 0.1 + 1e-7
 		)
 			return { decline: "clock", clock: "length" };
+		const soundEnd = sourceSound
+			? Math.min(
+					trim.end,
+					visibleEnds.get(sourceSound.id) ?? Infinity,
+					await sourceSound.computeDuration(),
+				)
+			: 0;
 		const audio =
-			sourceSound &&
-			soundStart < trim.end &&
-			(await sourceSound.computeDuration()) > trim.start
-				? sourceSound
-				: null;
+			soundStart < soundEnd && soundEnd > trim.start ? sourceSound : null;
 		if (!audio && !video) return { decline: "selection" };
 
 		if (av.length !== Number(!!sourceSound) + Number(!!video))
@@ -234,7 +238,7 @@ async function convert(
 		});
 		stage = "selection";
 		signal.throwIfAborted();
-		const expected = await plan(video, audio, trim, signal);
+		const expected = await plan(video, audio, trim, signal, soundEnd);
 		const observed: number[] = [];
 		const trace = { frames: 0, sum: 0, rate: 0 };
 		stage = "codec";
@@ -244,9 +248,7 @@ async function convert(
 		const lead = lag ? 1024 : 0;
 		const span = trim.end - trim.start;
 		const visibleStart = audio ? Math.max(0, soundStart - trim.start) : 0;
-		const visibleEnd = audio
-			? Math.min(span, (await audio.computeDuration()) - trim.start)
-			: 0;
+		const visibleEnd = audio ? soundEnd - trim.start : 0;
 		const pack = firstBlock(lead, span, visibleStart, visibleEnd);
 		const ahead =
 			audio && aac ? Math.max(0, Math.min(0.1, trim.start - soundStart)) : 0;
@@ -348,7 +350,7 @@ async function convert(
 		await runMediaConversion(
 			conversion,
 			output,
-			{ signal, onProgress },
+			{ signal, onProgress, watchIdle: false },
 			"Could not complete",
 		);
 		const blob = chunks.finish();

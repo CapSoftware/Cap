@@ -37,13 +37,17 @@ async function read(track: InputTrack, signal: AbortSignal, cut?: Limits) {
 	const flags = { metadataOnly: true };
 	const from = cut ? await sink.getKeyPacket(cut.start, flags) : null;
 	const rows: Item[] = [];
+	let nextKey: number | undefined;
 	for await (const packet of sink.packets(
 		from ?? undefined,
 		undefined,
 		flags,
 	)) {
 		signal.throwIfAborted();
-		if (cut && packet.timestamp >= cut.end && packet.type === "key") break;
+		// Open GOPs can present the packets following a key picture before it.
+		if (nextKey !== undefined && packet.timestamp > nextKey) break;
+		if (cut && packet.timestamp >= cut.end && packet.type === "key")
+			nextKey = packet.timestamp;
 		const { timestamp, duration } = packet;
 		check(
 			Number.isFinite(timestamp + duration) &&
@@ -101,13 +105,16 @@ export async function plan(
 	audio: InputTrack | null,
 	cut: Limits,
 	signal: AbortSignal,
+	soundEnd = cut.end,
 ): Promise<Selection> {
 	const pictures = video ? await read(video, signal, cut) : [];
 	if (video) {
 		const bounds = limits(pictures);
 		check(bounds.gap <= 0.0011 && bounds.overlap <= 0.0011, "source frames");
 	}
-	const sound = audio ? limits(await read(audio, signal, cut)) : null;
+	const sound = audio
+		? limits(await read(audio, signal, { start: cut.start, end: soundEnd }))
+		: null;
 	if (sound)
 		check(sound.gap <= 0.0011 && sound.overlap <= 0.0011, "source samples");
 	const seconds = pictures.reduce((sum, row) => sum + row.duration, 0);

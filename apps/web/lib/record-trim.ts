@@ -41,7 +41,6 @@ export function recordTrim({
 	isSafari,
 	onHiddenWithAudio,
 	signal,
-	tab,
 	progress,
 }: {
 	video: HTMLVideoElement;
@@ -54,7 +53,6 @@ export function recordTrim({
 	isSafari: boolean;
 	onHiddenWithAudio?: (previewRate: number) => void;
 	signal: AbortSignal;
-	tab: { wasHidden: boolean };
 	progress: (value: number) => void;
 }) {
 	const previewRate = video.playbackRate;
@@ -64,6 +62,7 @@ export function recordTrim({
 		let timer: ReturnType<typeof setTimeout>;
 		let recorder: MediaRecorder | undefined;
 		let started = false;
+		let wasHidden = document.hidden;
 		let finished = false;
 		let flushing = false;
 		let generation = 0;
@@ -243,7 +242,7 @@ export function recordTrim({
 				frame = requestAnimationFrame(capture);
 			} catch (err) {
 				if (turn === generation) {
-					if (recorder?.state === "recording" && tab.wasHidden) timedOut();
+					if (recorder?.state === "recording" && wasHidden) timedOut();
 					else fail(err);
 				}
 			}
@@ -260,7 +259,7 @@ export function recordTrim({
 		}
 		function visibility() {
 			if (finished) return;
-			if (document.hidden) tab.wasHidden = true;
+			if (document.hidden) wasHidden = true;
 			if (flushing) return;
 			if (recorder && (video.ended || video.currentTime >= endTime)) {
 				finish();

@@ -14,6 +14,7 @@ import {
 	Output,
 } from "mediabunny";
 import { afterEach, expect, it, vi } from "vitest";
+import { getMp4Trim } from "../../lib/mp4-presentation";
 import * as runner from "../../lib/run-media-conversion";
 import { trimBrowser } from "../../lib/trim-browser";
 import { firstBlock } from "../../lib/trim-sound";
@@ -207,6 +208,46 @@ it("only counts visible time when a file stops making progress", async () => {
 	}
 });
 
+it("uses visible time during encoding and cancels the stalled conversion", async () => {
+	const file = await movie([0, 0.04, 0.08, 0.12, 0.16, 0.2, 0.24, 0.28]);
+	vi.spyOn(InputVideoTrack.prototype, "canDecode").mockResolvedValue(true);
+	vi.stubGlobal("VideoEncoder", {
+		isConfigSupported: async () => ({ supported: true }),
+	});
+	const tab = { hidden: true };
+	vi.stubGlobal("document", tab);
+	const execute = vi.fn(() => new Promise<void>(() => {}));
+	const cancel = vi.fn(async () => {});
+	vi.spyOn(Conversion, "init").mockResolvedValueOnce(
+		Object.assign(Object.create(Conversion.prototype) as Conversion, {
+			isValid: true,
+			discardedTracks: [],
+			execute,
+			cancel,
+		}),
+	);
+	vi.useFakeTimers();
+	try {
+		const job = trimVideo(file, 0, 0.3, {
+			previewDuration: 0.32,
+			signal: new AbortController().signal,
+			onProgress: vi.fn(),
+		});
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(execute).toHaveBeenCalledOnce();
+		expect(cancel).not.toHaveBeenCalled();
+		tab.hidden = false;
+		await vi.advanceTimersByTimeAsync(29999);
+		expect(cancel).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(job).resolves.toEqual({ decline: "idle" });
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it.each(["finalizing", "finalized"] as const)(
 	"allows 120 seconds once the output is %s",
 	async (state) => {
@@ -295,7 +336,11 @@ it("declines files without a readable container", async () => {
 	expect(result).toEqual({ decline: "format" });
 });
 
-async function movie(times: number[], transfer?: "pq" | "hlg") {
+async function movie(
+	times: number[],
+	transfer?: "pq" | "hlg",
+	secondKey?: number,
+) {
 	const bytes = await readFile(
 		join(__dirname, "../fixtures/mp4-with-audio.mp4"),
 	);
@@ -326,9 +371,16 @@ async function movie(times: number[], transfer?: "pq" | "hlg") {
 		out.addVideoTrack(track);
 		await out.start();
 		for (const [i, timestamp] of times.entries()) {
-			const duration = (times[i + 1] ?? timestamp + 0.04) - timestamp;
+			const duration =
+				secondKey === undefined
+					? (times[i + 1] ?? timestamp + 0.04) - timestamp
+					: 0.04;
 			await track.add(
-				packet.clone({ timestamp, duration, type: i ? "delta" : "key" }),
+				packet.clone({
+					timestamp,
+					duration,
+					type: i && i !== secondKey ? "delta" : "key",
+				}),
 				i ? undefined : { decoderConfig: config },
 			);
 		}
@@ -385,6 +437,59 @@ it.each(["pq", "hlg"] as const)(
 		}
 	},
 );
+
+it("respects the audio track duration in the movie presentation", async () => {
+	const bytes = await readFile(
+		join(__dirname, "../fixtures/mp4-with-audio.mp4"),
+	);
+	const scale = bytes.readUInt32BE(bytes.indexOf("mvhd") + 16);
+	bytes.writeUInt32BE(Math.round(1.93 * scale), bytes.lastIndexOf("elst") + 12);
+	const file = new Blob([new Uint8Array(bytes)]);
+	const input = new Input({
+		formats: ALL_FORMATS,
+		source: new BlobSource(file),
+	});
+	try {
+		const sound = await input.getPrimaryAudioTrack();
+		if (!sound) throw Error("Missing track");
+		const ends = new Map<number, number>();
+		const signal = new AbortController().signal;
+		await getMp4Trim(file, input, signal, ends);
+		const result = await plan(
+			await input.getPrimaryVideoTrack(),
+			sound,
+			{ start: 1, end: 2 },
+			signal,
+			ends.get(sound.id),
+		);
+		expect(result.sound?.last).toBeCloseTo(0.93, 5);
+		expect(result.end).toBe(2);
+	} finally {
+		input.dispose();
+	}
+});
+
+it("plans pictures in presentation order across an open group", async () => {
+	const file = await movie([0, 0.04, 0.16, 0.08, 0.12, 0.2], undefined, 2);
+	const input = new Input({
+		formats: ALL_FORMATS,
+		source: new BlobSource(file),
+	});
+	try {
+		const video = await input.getPrimaryVideoTrack();
+		const result = await plan(
+			video,
+			null,
+			{ start: 0, end: 0.14 },
+			new AbortController().signal,
+		);
+		expect(result.video.map((t) => Math.round(t * 1000))).toEqual([
+			0, 40, 40, 40, 80, 40, 120, 20,
+		]);
+	} finally {
+		input.dispose();
+	}
+});
 
 it("plans the visible part of a long first picture on a variable-rate track", async () => {
 	const file = await movie([0, 0.2, 0.24, 0.28, 0.4, 0.44, 0.5]);

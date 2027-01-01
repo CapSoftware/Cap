@@ -694,7 +694,6 @@ export const TrimmingTool = () => {
 						}
 					: undefined,
 			signal,
-			tab,
 			progress: (value) => progress(value / 100),
 		});
 		signal.throwIfAborted();

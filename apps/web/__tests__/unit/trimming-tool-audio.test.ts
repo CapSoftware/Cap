@@ -1334,6 +1334,28 @@ it("discards a pending cut when choosing a different file", async () => {
 	expect(button("Download Trimmed Video")).toBeUndefined();
 });
 
+it("offers the Safari retry after switching tabs during a direct cut", async () => {
+	safari();
+	const { start, video } = await prepareCut();
+	vi.stubGlobal("VideoEncoder", class {});
+	vi.mocked(trimVideo).mockImplementationOnce(async () => {
+		visibility(true);
+		visibility(false);
+		return { decline: "codec" };
+	});
+	vi.mocked(video.play).mockRejectedValueOnce(
+		new DOMException("denied", "NotAllowedError"),
+	);
+	await start();
+	expect(container.textContent).toContain(
+		"Safari needs one more click. Click Trim Video again.",
+	);
+	expect(trackEvent).toHaveBeenCalledWith(
+		"trimming_tool_click_needed",
+		expect.objectContaining({ wasHidden: true, path: "recorder" }),
+	);
+});
+
 it("starts the recorder with a second click if Safari asks for one", async () => {
 	safari();
 	const { start, video } = await prepareCut();
