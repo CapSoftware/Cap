@@ -197,9 +197,9 @@ export const RATE_LIMIT_IDS = {
 	AGENT_AUTHORIZATION: "rl_agent_authorization",
 	AGENT_UNLOCK: "rl_agent_unlock",
 	AGENT_LOOM_IMPORT: "rl_loom_import_per_user",
-	/** Email OTP verification attempts (brute-force guard). Suggested: 20 / 10m per key (email). */
+	/** Email OTP verification attempts (brute-force guard). Suggested: 20 / 10m per email and per network. */
 	AUTH_OTP_VERIFY: "rl_auth_otp_verify",
-	/** Email OTP / magic-link send (mailbomb + token-reseed guard). Suggested: 10 / 10m per key (email). */
+	/** Email OTP / magic-link send (mailbomb + token-reseed guard). Suggested: 10 / 10m per email and per network. */
 	AUTH_OTP_SEND: "rl_auth_otp_send",
 	/** Unauthed Loom download/convert (ffmpeg + memory DoS). Suggested: 10 / 1m per IP. */
 	LOOM_DOWNLOAD: "rl_loom_download",

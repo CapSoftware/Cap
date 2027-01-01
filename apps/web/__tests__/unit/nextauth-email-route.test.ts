@@ -79,6 +79,22 @@ describe("email sign-in requests", () => {
 		);
 	});
 
+	it("stops a network-limited send before NextAuth and keeps the email budget untouched", async () => {
+		const req = emailSignIn("person@example.com");
+		req.headers.set("x-real-ip", "192.0.2.8");
+		mocks.isRateLimited.mockResolvedValueOnce(true);
+		const response = await POST(req, context("signin", "email"));
+		expect(response.status).toBe(429);
+		expect(mocks.isRateLimited).toHaveBeenCalledTimes(1);
+		expect(mocks.isRateLimited).toHaveBeenCalledWith(
+			"rl_auth_otp_send",
+			expect.objectContaining({
+				key: expect.stringMatching(/^email-code-send-network:/),
+			}),
+		);
+		expect(mocks.nextAuth).not.toHaveBeenCalled();
+	});
+
 	it("uses one bucket per normalized email", async () => {
 		await POST(emailSignIn(" Person@Example.COM "), context("signin", "email"));
 		await POST(emailSignIn("person@example.com"), context("signin", "email"));
