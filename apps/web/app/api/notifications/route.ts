@@ -3,16 +3,36 @@ import { getCurrentUser } from "@cap/database/auth/session";
 import { notifications, users } from "@cap/database/schema";
 import { Notification as APINotification } from "@cap/web-api-contract";
 import { ImageUploads } from "@cap/web-backend";
-import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
+import { type ImageUpload, User } from "@cap/web-domain";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { NextResponse } from "next/server";
+import { type NextRequest, NextResponse } from "next/server";
 import type { NotificationType } from "@/lib/Notification";
 import { runPromise } from "@/lib/server";
-import { jsonExtractString } from "@/utils/sql";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+const DEFAULT_LIMIT = 100;
+const MAX_LIMIT = 500;
+const MAX_OFFSET = 10000;
+
+function parseLimit(raw: string | null) {
+	if (raw === null) return DEFAULT_LIMIT;
+	const parsed = Number.parseInt(raw, 10);
+	if (!Number.isFinite(parsed)) return DEFAULT_LIMIT;
+	return Math.min(MAX_LIMIT, Math.max(1, parsed));
+}
+
+function parseOffset(raw: string | null) {
+	if (raw === null) return 0;
+	const parsed = Number.parseInt(raw, 10);
+	if (!Number.isFinite(parsed)) return 0;
+	return Math.min(MAX_OFFSET, Math.max(0, parsed));
+}
+
+export async function GET(request: NextRequest) {
+	const limit = parseLimit(request.nextUrl.searchParams.get("limit"));
+	const offset = parseOffset(request.nextUrl.searchParams.get("offset"));
 	const currentUser = await getCurrentUser();
 	if (!currentUser) {
 		return new Response(JSON.stringify({ error: "Unauthorized" }), {
@@ -21,40 +41,25 @@ export async function GET() {
 	}
 
 	try {
-		const [notificationsWithAuthors, countResults] = await Promise.all([
+		const [notificationRows, countResults] = await Promise.all([
 			db()
 				.select({
-					notification: {
-						id: notifications.id,
-						type: notifications.type,
-						data: notifications.data,
-						readAt: notifications.readAt,
-						createdAt: notifications.createdAt,
-					},
-					author: {
-						id: users.id,
-						name: users.name,
-						avatar: users.image,
-					},
+					id: notifications.id,
+					type: notifications.type,
+					data: notifications.data,
+					readAt: notifications.readAt,
+					createdAt: notifications.createdAt,
 				})
 				.from(notifications)
-				.leftJoin(
-					users,
-					and(
-						ne(notifications.type, "anon_view"),
-						eq(jsonExtractString(notifications.data, "authorId"), users.id),
-					),
-				)
 				.where(
 					and(
 						eq(notifications.recipientId, currentUser.id),
 						eq(notifications.orgId, currentUser.activeOrganizationId),
 					),
 				)
-				.orderBy(
-					desc(isNull(notifications.readAt)),
-					desc(notifications.createdAt),
-				),
+				.orderBy(desc(notifications.createdAt), desc(notifications.id))
+				.limit(limit)
+				.offset(offset),
 			db()
 				.select({
 					type: notifications.type,
@@ -69,6 +74,51 @@ export async function GET() {
 				)
 				.groupBy(notifications.type),
 		]);
+
+		const authorIds: User.UserId[] = [];
+		const seenAuthorIds = new Set<string>();
+		for (const notification of notificationRows) {
+			if (notification.type === "anon_view") continue;
+			const authorId = notification.data?.authorId;
+			if (
+				typeof authorId !== "string" ||
+				authorId.length === 0 ||
+				seenAuthorIds.has(authorId)
+			)
+				continue;
+			seenAuthorIds.add(authorId);
+			authorIds.push(User.UserId.make(authorId));
+		}
+
+		const authorById = new Map<
+			string,
+			{
+				id: User.UserId;
+				name: string | null;
+				avatar: ImageUpload.ImageUrlOrKey | null;
+			}
+		>();
+		if (authorIds.length > 0) {
+			const authorRows = await db()
+				.select({
+					id: users.id,
+					name: users.name,
+					avatar: users.image,
+				})
+				.from(users)
+				.where(inArray(users.id, authorIds));
+			for (const author of authorRows) authorById.set(author.id, author);
+		}
+
+		const notificationsWithAuthors = notificationRows.map((notification) => ({
+			notification,
+			author:
+				notification.type === "anon_view"
+					? null
+					: notification.data?.authorId
+						? (authorById.get(notification.data.authorId) ?? null)
+						: null,
+		}));
 
 		type NotificationCountKey = Exclude<NotificationType, "anon_view">;
 		const formattedCountResults: Record<NotificationCountKey, number> = {
@@ -88,6 +138,29 @@ export async function GET() {
 
 		const formattedNotifications = await Effect.gen(function* () {
 			const imageUploads = yield* ImageUploads;
+
+			const distinctAvatars = [
+				...new Set(
+					authorIds.flatMap((authorId) => {
+						const author = authorById.get(authorId);
+						return author?.avatar ? [author.avatar] : [];
+					}),
+				),
+			];
+			const resolvedAvatars = yield* Effect.forEach(
+				distinctAvatars,
+				(avatar) =>
+					imageUploads
+						.resolveImageUrl(avatar)
+						.pipe(Effect.catchAll(() => Effect.succeed(null))),
+				{ concurrency: 5 },
+			);
+			const avatarByKey = new Map(
+				distinctAvatars.map((avatar, index) => [
+					avatar,
+					resolvedAvatars[index] ?? null,
+				]),
+			);
 
 			return yield* Effect.all(
 				notificationsWithAuthors.map(({ notification, author }) =>
@@ -111,9 +184,7 @@ export async function GET() {
 						if (!author) return null;
 
 						const resolvedAvatar = author.avatar
-							? yield* imageUploads
-									.resolveImageUrl(author.avatar)
-									.pipe(Effect.catchAll(() => Effect.succeed(null)))
+							? (avatarByKey.get(author.avatar) ?? null)
 							: null;
 
 						return yield* Effect.try({

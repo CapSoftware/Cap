@@ -106,6 +106,10 @@ export const contract = {
 		get: {
 			method: "GET",
 			path: "/notifications",
+			query: z.object({
+				limit: z.number().int().optional(),
+				offset: z.number().int().optional(),
+			}),
 			responses: {
 				200: z.object({
 					notifications: z.array(Notification),

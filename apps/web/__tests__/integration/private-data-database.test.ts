@@ -5,6 +5,7 @@ import { Organisation, User, Video } from "@cap/web-domain";
 import { count, eq, inArray } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import type { Effect as RequestEffect } from "effect/Effect";
+import type { NextRequest } from "next/server";
 import { describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/api/notifications/route";
 import { getMcpCap } from "@/lib/mcp-data";
@@ -156,7 +157,9 @@ describe.runIf(hasTestDatabase)("Private data", () => {
 					id: own.videoId,
 				});
 				expect(await getMcpCap(user.id, other.videoId)).toBeNull();
-				const response = await GET();
+				const response = await GET({
+					nextUrl: new URL("http://localhost/api/notifications"),
+				} as unknown as NextRequest);
 				expect(response.status).toBe(200);
 				expect(await response.json()).toMatchObject({
 					notifications: [own],
