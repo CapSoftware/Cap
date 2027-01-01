@@ -153,6 +153,18 @@ impl CursorTimelineMemo {
         timeline
     }
 
+    /// Whether `get` would answer without building, or waiting for a build.
+    fn holds(&self, settings: [u32; 10], hover_generation: u64) -> bool {
+        let entries = match self.entries.try_lock() {
+            Ok(entries) => entries,
+            Err(std::sync::TryLockError::Poisoned(entries)) => entries.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        entries
+            .iter()
+            .any(|entry| entry.settings == settings && entry.hover_generation == hover_generation)
+    }
+
     /// Holds the memo as a build in progress does.
     #[cfg(test)]
     pub(crate) fn hold_for_test(&self) -> impl Drop + '_ {
@@ -194,6 +206,8 @@ impl CursorTimelineMemo {
 pub(super) struct PreviewCursorCache {
     entries: Vec<PreviewCursorCacheEntry>,
     event_orders: Vec<PreviewCursorOrderEntry>,
+    build: Option<tokio::task::JoinHandle<()>>,
+    stand_ins: Vec<(Arc<CursorEvents>, Arc<PrecomputedCursorTimeline>)>,
 }
 
 struct PreviewCursorOrderEntry {
@@ -309,6 +323,82 @@ impl PreviewCursorCache {
             timeline: Arc::clone(&timeline),
         });
         Some(timeline)
+    }
+
+    /// As `get_from`, but a timeline that still has to be built is built on
+    /// another thread. Until `built` returns, the clip's last timeline stands
+    /// in for it, or the recorded pointer when there is none yet.
+    fn get_without_waiting(
+        &mut self,
+        recording_clip: u32,
+        cursor: &Arc<CursorEvents>,
+        hover_changes: &Arc<HoverChanges>,
+        project: &ProjectConfiguration,
+        shared: &Arc<CursorTimelineMemo>,
+    ) -> Option<Arc<PrecomputedCursorTimeline>> {
+        let settings = cursor_timeline_settings(&project.cursor);
+        let hover_generation = hover_changes.generation();
+        let last = self.entries.iter().find(|entry| {
+            entry.recording_clip == recording_clip && Arc::ptr_eq(&entry.cursor, cursor)
+        });
+        let ready = last.is_some_and(|entry| {
+            entry.settings == settings && entry.hover_generation == hover_generation
+        }) || shared.holds(settings, hover_generation);
+        // A style with its own cursor builds a variant of the timeline it is
+        // given, which a stand-in would only throw away.
+        let styled = project.timeline.as_ref().is_some_and(|timeline| {
+            timeline
+                .style_segments
+                .iter()
+                .any(|style| style.overrides.cursor.is_some())
+        });
+        if ready || styled || project.cursor.raw || cursor.moves.is_empty() {
+            return self.get_from(recording_clip, cursor, hover_changes, project, Some(shared));
+        }
+
+        let stand_in = last
+            .map(|entry| &entry.timeline)
+            .or_else(|| {
+                self.stand_ins
+                    .iter()
+                    .find(|(events, _)| Arc::ptr_eq(events, cursor))
+                    .map(|(_, stand_in)| stand_in)
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                let stand_in = Arc::new(PrecomputedCursorTimeline::new(cursor, None, None));
+                self.stand_ins
+                    .push((Arc::clone(cursor), Arc::clone(&stand_in)));
+                stand_in
+            });
+        if self.build.is_none() {
+            let (shared, cursor, hover_changes, config) = (
+                Arc::clone(shared),
+                Arc::clone(cursor),
+                Arc::clone(hover_changes),
+                project.cursor.clone(),
+            );
+            self.build = Some(tokio::task::spawn_blocking(move || {
+                shared.get(&cursor, &hover_changes, &config);
+            }));
+        }
+        Some(stand_in)
+    }
+
+    /// Returns when the timeline being built is ready to be asked for again.
+    async fn built(&mut self) {
+        if let Some(build) = &mut self.build {
+            let result = build.await;
+            self.build = None;
+            match result {
+                Ok(()) => {
+                    self.stand_ins.clear();
+                    return;
+                }
+                Err(error) => warn!("Failed to build the preview cursor timeline: {error}"),
+            }
+        }
+        std::future::pending().await
     }
 }
 
@@ -1441,6 +1531,7 @@ impl EditorInstance {
             let mut playback_rx = self.playback_active_rx.clone();
             let mut still_due: Option<(tokio::time::Instant, PreviewFrameInstruction)> = None;
             let mut render_still = false;
+            let mut presented_still = false;
 
             loop {
                 let still_deadline = still_due.map(|(at, _)| at);
@@ -1460,6 +1551,10 @@ impl EditorInstance {
                             continue;
                         }
                         render_still = true;
+                    }
+                    _ = cursor_cache.built() => {
+                        render_still =
+                            presented_still && !preview_rx.has_changed().unwrap_or(false);
                     }
                     changed = playback_rx.changed(), if has_source_video => {
                         if changed.is_err() {
@@ -1490,6 +1585,7 @@ impl EditorInstance {
                     else {
                         break;
                     };
+                    presented_still = false;
 
                     if let Some(token) = prefetch_cancel_token.take() {
                         token.cancel();
@@ -1744,12 +1840,12 @@ impl EditorInstance {
                                     outgoing_zoom.ensure_precomputed_until(
                                         (frame_number as f32 + 1.0) / fps as f32,
                                     );
-                                    let outgoing_cursor_timeline = cursor_cache.get_from(
+                                    let outgoing_cursor_timeline = cursor_cache.get_without_waiting(
                                         outgoing.segment.recording_clip,
                                         &outgoing_media.cursor,
                                         &outgoing_media.hover_changes,
                                         &project,
-                                        Some(&outgoing_media.cursor_timelines),
+                                        &outgoing_media.cursor_timelines,
                                     );
                                     if preview_superseded(&preview_rx, last_presented) {
                                         continue;
@@ -1802,12 +1898,12 @@ impl EditorInstance {
                                 continue;
                             }
 
-                            let cursor_timeline = cursor_cache.get_from(
+                            let cursor_timeline = cursor_cache.get_without_waiting(
                                 recording_clip,
                                 &segment_medias.cursor,
                                 &segment_medias.hover_changes,
                                 &project,
-                                Some(&segment_medias.cursor_timelines),
+                                &segment_medias.cursor_timelines,
                             );
                             if preview_superseded(&preview_rx, last_presented) {
                                 continue;
@@ -1888,6 +1984,7 @@ impl EditorInstance {
                                 };
                                 if render_confirmed {
                                     rendered = true;
+                                    presented_still = still_now;
                                     last_presented = Some(Instant::now());
                                     break;
                                 }
@@ -2829,6 +2926,78 @@ mod tests {
             &emptied
                 .get_from(0, &cursor, &hover_changes, &project, Some(&memo))
                 .unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_first_preview_shows_the_recorded_pointer_until_its_timeline_is_built() {
+        let cursor = preview_cursor_events();
+        let hover_changes = Arc::new(HoverChanges::default());
+        let mut project = ProjectConfiguration::default();
+        project.cursor.follow = cap_project::CursorFollow::Trailing;
+        let memo = Arc::new(CursorTimelineMemo::default());
+        let mut cache = PreviewCursorCache::default();
+
+        let building = memo.hold_for_test();
+        let stand_in = cache
+            .get_without_waiting(0, &cursor, &hover_changes, &project, &memo)
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &stand_in,
+            &cache
+                .get_without_waiting(0, &cursor, &hover_changes, &project, &memo)
+                .unwrap()
+        ));
+        let raw = PrecomputedCursorTimeline::new(&cursor, None, None);
+        for step in 0..=200 {
+            let time = step as f32 * 0.01;
+            assert_eq!(
+                stand_in.interpolate(time).map(|at| at.position.coord),
+                raw.interpolate(time).map(|at| at.position.coord),
+                "at {time}"
+            );
+        }
+
+        drop(building);
+        cache.built().await;
+        assert!(Arc::ptr_eq(
+            &cache
+                .get_without_waiting(0, &cursor, &hover_changes, &project, &memo)
+                .unwrap(),
+            &memo.get(&cursor, &hover_changes, &project.cursor)
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_preview_keeps_its_timeline_while_the_newest_settings_are_built() {
+        let cursor = preview_cursor_events();
+        let hover_changes = Arc::new(HoverChanges::default());
+        let mut project = ProjectConfiguration::default();
+        let memo = Arc::new(CursorTimelineMemo::default());
+        let mut cache = PreviewCursorCache::default();
+        cache.get_without_waiting(0, &cursor, &hover_changes, &project, &memo);
+        cache.built().await;
+        let mut get = async |project: &ProjectConfiguration, built: bool| {
+            if built {
+                cache.built().await;
+            }
+            cache
+                .get_without_waiting(0, &cursor, &hover_changes, project, &memo)
+                .unwrap()
+        };
+        let before = get(&project, false).await;
+
+        for _ in 0..3 {
+            project.cursor.tension += 10.0;
+            assert!(Arc::ptr_eq(&before, &get(&project, false).await));
+        }
+
+        // The first change was building, so the last one is built after it.
+        assert!(Arc::ptr_eq(&before, &get(&project, true).await));
+        let newest = get(&project, true).await;
+        assert!(Arc::ptr_eq(
+            &newest,
+            &memo.get(&cursor, &hover_changes, &project.cursor)
         ));
     }
 
