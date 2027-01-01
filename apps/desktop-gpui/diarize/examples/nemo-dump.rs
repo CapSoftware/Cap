@@ -16,7 +16,12 @@ fn read_wav(path: &Path) -> Vec<f32> {
         let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
         if &bytes[at..at + 4] == b"data" {
             let body = &bytes[at + 8..(at + 8 + len).min(bytes.len())];
-            return body.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
+            return body
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
+                .collect();
         }
         at += 8 + len + (len & 1);
     }
@@ -43,5 +48,11 @@ fn main() {
     let [_, sys] = runner.finish().expect("voices");
     let secs = t.elapsed().as_secs_f64();
     std::fs::write(&args[2], sys.raw()).expect("write");
-    eprintln!("frames {} voices {} wall {:.2}s audio {:.0}s", sys.frames(), sys.voices(), secs, samples.len() as f64 / 16_000.0);
+    eprintln!(
+        "frames {} voices {} wall {:.2}s audio {:.0}s",
+        sys.frames(),
+        sys.voices(),
+        secs,
+        samples.len() as f64 / 16_000.0
+    );
 }
