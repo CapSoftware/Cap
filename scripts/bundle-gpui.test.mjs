@@ -8,6 +8,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -19,9 +20,12 @@ import {
 	gpuiPlatformConfig,
 	mainBinaryName,
 	parseOptions,
+	stageMacosFramework,
 	targetPlatform,
+	verifyLinuxBundleConfig,
 	verifyWindowsFfmpeg,
 } from "./bundle-gpui.mjs";
+import { createLinuxBundleConfig } from "./linux-bundle-config.mjs";
 
 const readJson = (relative) =>
 	JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
@@ -160,9 +164,12 @@ test("the Windows installer ends idle MCP servers but never a CLI recording", ()
 	assert.equal(lines.filter((line) => line.startsWith("Push ")).length, 1);
 });
 
-test("platform resources point at the shared native dependencies", () => {
+test("macOS bundles the staged libraries and Windows uses the native dependencies", () => {
 	assert.deepEqual(gpuiPlatformConfig("darwin"), {
 		bundle: {
+			macOS: {
+				frameworks: ["target/macos-bundle-deps/Spacedrive.framework"],
+			},
 			resources: {
 				"../../target/native-deps/onnxruntime/lib/libonnxruntime.dylib":
 					"onnxruntime/lib/libonnxruntime.dylib",
@@ -244,6 +251,76 @@ test("the Windows installer copies nothing while a CLI from this install runs", 
 		"!undef CapToolsCheck",
 	]);
 });
+
+test("Linux bundling rejects old configs that ship libheif without its notice", async (t) => {
+	const root = await fs.mkdtemp(path.join(tmpdir(), "cap bundle "));
+	t.after(() => fs.rm(root, { recursive: true, force: true }));
+	const file = path.join(root, "tauri.linux.conf.json");
+	await assert.rejects(verifyLinuxBundleConfig(file), /Missing .*cap-setup/);
+	for (const format of ["deb", "rpm", "appimage"]) {
+		const config = createLinuxBundleConfig([
+			"libavcodec.so.61",
+			"libheif.so.1",
+		]);
+		await fs.writeFile(file, JSON.stringify(config));
+		await verifyLinuxBundleConfig(file);
+		config.bundle.linux[format].files["/usr/lib/cap/libheif.so.1"] =
+			"../../target/native-deps/cap-deb-libs/libheif.so.1";
+		await fs.writeFile(file, JSON.stringify(config));
+		await assert.rejects(verifyLinuxBundleConfig(file), /libheif.*cap-setup/);
+	}
+});
+
+test(
+	"macOS stages a relocatable framework without headers and preserves the SDK",
+	{
+		skip: process.platform === "win32",
+	},
+	async (t) => {
+		const root = await fs.mkdtemp(path.join(tmpdir(), "cap bundle "));
+		t.after(() => fs.rm(root, { recursive: true, force: true }));
+		const sdk = path.join(root, "native-deps");
+		const stage = path.join(root, "stage");
+		const framework = "Spacedrive.framework";
+		const version = path.join(sdk, framework, "Versions/A");
+		for (const dir of ["Headers", "Libraries", "Resources"]) {
+			await fs.mkdir(path.join(version, dir), { recursive: true });
+			await fs.symlink(
+				`Versions/Current/${dir}`,
+				path.join(sdk, framework, dir),
+			);
+		}
+		await fs.symlink("A", path.join(version, "../Current"));
+		await fs.writeFile(path.join(version, "Headers/avcodec.h"), "header");
+		await fs.writeFile(path.join(version, "Resources/LICENSE"), "license");
+		await fs.writeFile(path.join(version, "Libraries/codec.1.dylib"), "codec");
+		await fs.symlink(
+			"codec.1.dylib",
+			path.join(version, "Libraries/codec.dylib"),
+		);
+
+		await stageMacosFramework(sdk, stage);
+		assert.equal(
+			await fs.readFile(path.join(version, "Headers/avcodec.h"), "utf8"),
+			"header",
+		);
+		const bundled = path.join(stage, framework);
+		for (const dir of ["Headers", "Versions/A/Headers"]) {
+			await assert.rejects(fs.lstat(path.join(bundled, dir)), {
+				code: "ENOENT",
+			});
+		}
+		await fs.rename(sdk, path.join(root, "moved"));
+		assert.equal(
+			await fs.readFile(path.join(bundled, "Resources/LICENSE"), "utf8"),
+			"license",
+		);
+		assert.equal(
+			await fs.readFile(path.join(bundled, "Libraries/codec.dylib"), "utf8"),
+			"codec",
+		);
+	},
+);
 
 test("tauri bundle runs against the GPUI crate with its pinned toolchain", () => {
 	assert.deepEqual(bundleArguments("x86_64-unknown-linux-gnu", ["--verbose"]), [

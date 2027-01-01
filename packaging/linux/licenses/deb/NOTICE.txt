@@ -21,12 +21,6 @@ FFmpeg 7.1
   https://github.com/spacedriveapp/native-deps/releases/download/v0.26/native-deps-aarch64-linux-gnu-src.tar.xz
   Build recipe: https://github.com/spacedriveapp/native-deps/tree/v0.26
 
-libheif 1.19.5
-  Files: /usr/lib/cap/libheif.so.1, from native-deps v0.26.
-  Licence: GNU Lesser General Public License, version 3 or later, in
-  native-deps/heif.COPYING.
-  Source: https://github.com/strukturag/libheif
-
 ONNX Runtime 1.30.0
   Files: /usr/lib/cap/libonnxruntime.so and libonnxruntime.so.1, from the
   Microsoft.ML.OnnxRuntime NuGet package.

@@ -69,10 +69,8 @@ cap-project = { path = "../../crates/project" }
 cap-automation = { path = "../../crates/automation" }
 # The cursor style picker draws the same SVG assets the renderer composites.
 # gpui's `svg()` keeps only a glyph's alpha, so the two-tone cursor art has to
-# be rasterised instead: `resvg` at the pin cap-rendering already builds, into
-# a `RenderImage` (`src/editor_sidebar/cursor.rs`).
+# be rasterised into a `RenderImage` (`src/editor_sidebar/cursor.rs`).
 cap-cursor-info = { path = "../../crates/cursor-info" }
-resvg = "0.45"
 rodio = { version = "0.19.0", default-features = false, features = [
     "mp3",
     "vorbis",
@@ -272,7 +270,13 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+resvg = "0.46"
+
 [target.'cfg(target_os = "linux")'.dependencies]
+# Linux also loads third-party SVG app icons. resvg 0.46 changes pixels in
+# embedded JPEGs with odd dimensions.
+resvg = "0.45"
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 zbus = { version = "5", default-features = false }
 # SIGTERM at logout and shutdown (`src/linux_session_end.rs`).
