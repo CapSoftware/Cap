@@ -12,14 +12,17 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const INIT_SEGMENT_NAME: &str = "init.mp4";
 const MANIFEST_VERSION: u32 = 2;
+
+/// Recovery probes completed .m4s files on disk, so hot flushes need not rewrite the whole manifest per segment.
+const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
 
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
@@ -71,6 +74,7 @@ struct AudioSegmentMux {
 
     segment_tx: SegmentSender,
     init_notified: bool,
+    last_in_progress_manifest_write: Mutex<Option<(Instant, usize)>>,
 }
 
 impl MuxTarget for AudioSegmentMux {
@@ -243,6 +247,7 @@ impl DashAudioSegmentEncoder {
             frames_since_segment_scan: 0,
             segment_tx: SegmentSender::default(),
             init_notified: false,
+            last_in_progress_manifest_write: Mutex::new(None),
         };
         let segment_tx = mux.segment_tx.clone();
 
@@ -399,7 +404,7 @@ impl AudioSegmentMux {
         }
 
         if self.current_index != first_index {
-            self.write_in_progress_manifest();
+            self.write_in_progress_manifest_throttled();
         }
     }
 
@@ -458,11 +463,36 @@ impl AudioSegmentMux {
         };
 
         let manifest_path = self.base_path.join("manifest.json");
-        if let Err(e) = atomic_write_json(&manifest_path, &manifest) {
-            tracing::warn!(
-                "Failed to write audio in-progress manifest to {}: {e}",
-                manifest_path.display()
-            );
+        match atomic_write_json(&manifest_path, &manifest) {
+            Ok(()) => {
+                *self
+                    .last_in_progress_manifest_write
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some((Instant::now(), self.completed_segments.len()));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to write audio in-progress manifest to {}: {e}",
+                    manifest_path.display()
+                );
+            }
+        }
+    }
+
+    fn write_in_progress_manifest_throttled(&self) {
+        let last = *self
+            .last_in_progress_manifest_write
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // The first segment's listed duration excludes AAC priming only this encoder knows, so list it promptly.
+        let due = last.is_none_or(|(written_at, listed)| {
+            listed == 0
+                || Instant::now().saturating_duration_since(written_at)
+                    >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
+        });
+        if due {
+            self.write_in_progress_manifest();
         }
     }
 
@@ -1017,5 +1047,47 @@ mod tests {
 
         assert!(manifest["is_complete"].as_bool().unwrap());
         assert!(manifest["total_duration"].is_number());
+    }
+
+    #[test]
+    fn throttled_audio_manifest_lists_first_segment_promptly_then_throttles() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = DashAudioSegmentEncoder::init(
+            base_path.clone(),
+            test_audio_info(),
+            DashAudioSegmentEncoderConfig::default(),
+        )
+        .unwrap();
+        let manifest_path = base_path.join("manifest.json");
+        let initial = std::fs::read(&manifest_path).unwrap();
+        encoder.mux.with_target(|mux| {
+            mux.completed_segments.push(AudioSegmentInfo {
+                path: base_path.join("segment_001.m4s"),
+                index: 1,
+                duration: Duration::from_secs(3),
+                file_size: Some(10),
+            });
+            mux.current_index = 2;
+            mux.write_in_progress_manifest_throttled();
+        });
+        let first = std::fs::read(&manifest_path).unwrap();
+        assert_ne!(first, initial);
+        encoder.mux.with_target(|mux| {
+            mux.completed_segments.push(AudioSegmentInfo {
+                path: base_path.join("segment_002.m4s"),
+                index: 2,
+                duration: Duration::from_secs(3),
+                file_size: Some(10),
+            });
+            mux.current_index = 3;
+            mux.write_in_progress_manifest_throttled();
+        });
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), first);
+        encoder
+            .mux
+            .with_target(|mux| mux.write_in_progress_manifest());
+        assert_ne!(std::fs::read(&manifest_path).unwrap(), first);
     }
 }

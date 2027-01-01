@@ -4,7 +4,8 @@ use serde::Serialize;
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 
 use crate::mux::segmented_stream::{SegmentCompletedEvent, SegmentMediaType, VideoSegmentInfo};
@@ -12,6 +13,9 @@ use crate::mux::segmented_stream::{SegmentCompletedEvent, SegmentMediaType, Vide
 const INIT_SEGMENT_NAME: &str = "init.mp4";
 const MANIFEST_VERSION: u32 = 5;
 const MANIFEST_TYPE: &str = "m4s_segments";
+
+/// Recovery rediscovers fsynced segment files missing from a lagging manifest, so hot flushes need not rewrite it per segment.
+const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
 
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
@@ -88,6 +92,7 @@ pub struct FragmentManifestTracker {
     codec_info: CodecInfo,
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     init_notified: bool,
+    last_in_progress_manifest_write: Mutex<Option<Instant>>,
 }
 
 impl FragmentManifestTracker {
@@ -110,6 +115,7 @@ impl FragmentManifestTracker {
             codec_info,
             segment_tx: None,
             init_notified: false,
+            last_in_progress_manifest_write: Mutex::new(None),
         }
     }
 
@@ -214,7 +220,7 @@ impl FragmentManifestTracker {
         }
 
         if self.current_index != first_index {
-            self.write_in_progress_manifest();
+            self.write_in_progress_manifest_throttled();
         }
     }
 
@@ -265,11 +271,31 @@ impl FragmentManifestTracker {
         };
 
         let manifest_path = self.base_path.join("manifest.json");
-        if let Err(e) = atomic_write_json(&manifest_path, &manifest) {
-            tracing::warn!(
-                "Failed to write in-progress manifest to {}: {e}",
-                manifest_path.display()
-            );
+        match atomic_write_json(&manifest_path, &manifest) {
+            Ok(()) => {
+                *self
+                    .last_in_progress_manifest_write
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to write in-progress manifest to {}: {e}",
+                    manifest_path.display()
+                );
+            }
+        }
+    }
+
+    fn write_in_progress_manifest_throttled(&self) {
+        let last = *self
+            .last_in_progress_manifest_write
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if last.is_none_or(|last| {
+            Instant::now().saturating_duration_since(last) >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
+        }) {
+            self.write_in_progress_manifest();
         }
     }
 
@@ -581,5 +607,34 @@ mod tests {
         assert!((events[0].duration - 1.731_277_777).abs() < 1e-9);
         assert!(!base.join("segment_002.m4s").exists());
         assert_eq!(tracker.completed_segments().len(), 1);
+    }
+
+    #[test]
+    fn throttled_in_progress_manifest_skips_within_interval_and_force_always_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().to_path_buf();
+        let mut tracker =
+            FragmentManifestTracker::new(base.clone(), &test_video_info(), Duration::from_secs(2));
+        tracker.write_initial_manifest();
+        let manifest_path = base.join("manifest.json");
+        let initial = std::fs::read(&manifest_path).unwrap();
+        tracker.completed_segments.push(VideoSegmentInfo {
+            path: base.join("segment_001.m4s"),
+            index: 1,
+            duration: Duration::from_secs(2),
+            file_size: Some(10),
+        });
+        tracker.current_index = 2;
+        tracker.write_in_progress_manifest_throttled();
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), initial);
+        tracker.completed_segments.push(VideoSegmentInfo {
+            path: base.join("segment_002.m4s"),
+            index: 2,
+            duration: Duration::from_secs(2),
+            file_size: Some(10),
+        });
+        tracker.current_index = 3;
+        tracker.write_in_progress_manifest();
+        assert_ne!(std::fs::read(&manifest_path).unwrap(), initial);
     }
 }

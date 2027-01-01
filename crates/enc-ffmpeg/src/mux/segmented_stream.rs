@@ -340,6 +340,7 @@ struct SegmentLedger {
     segment_tx: SegmentSender,
     init_notified: bool,
     cancelled: Arc<AtomicBool>,
+    last_in_progress_manifest_write: Mutex<Option<Instant>>,
 }
 
 impl MuxTarget for SegmentMux {
@@ -655,6 +656,9 @@ struct CodecInfo {
 
 const MANIFEST_VERSION: u32 = 5;
 
+/// Recovery rediscovers fsynced segment files missing from a lagging manifest, so hot flushes need not rewrite it per segment.
+const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
+
 #[derive(Serialize)]
 struct Manifest {
     version: u32,
@@ -945,6 +949,7 @@ impl SegmentedVideoEncoder {
                 segment_tx: segment_tx.clone(),
                 init_notified: false,
                 cancelled: Arc::default(),
+                last_in_progress_manifest_write: Mutex::new(None),
             }),
             initial_manifest_pending: true,
             encoder_tail_lost: false,
@@ -1547,7 +1552,7 @@ impl SegmentLedger {
         let first_index = self.current_index;
         self.collect_pending_segments();
         if self.current_index != first_index && !self.is_cancelled() {
-            self.write_in_progress_manifest();
+            self.write_in_progress_manifest_throttled();
         }
     }
 
@@ -1647,6 +1652,17 @@ impl SegmentLedger {
                 "Failed to write in-progress manifest to {}: {e}",
                 manifest_path.display()
             );
+        } else if !self.is_cancelled() {
+            *lock(&self.last_in_progress_manifest_write) = Some(Instant::now());
+        }
+    }
+
+    fn write_in_progress_manifest_throttled(&self) {
+        let last = *lock(&self.last_in_progress_manifest_write);
+        if last.is_none_or(|last| {
+            Instant::now().saturating_duration_since(last) >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
+        }) {
+            self.write_in_progress_manifest();
         }
     }
 
@@ -4554,5 +4570,108 @@ mod tests {
         let mut probe = SinkProbe::new(&mut rejecting);
         assert!(probe.write_packet(ffmpeg::Packet::copy(b"no")).is_err());
         assert!(probe.failed);
+    }
+
+    fn dummy_ledger(base_path: PathBuf) -> SegmentLedger {
+        SegmentLedger {
+            base_path,
+            current_index: 1,
+            completed_segments: Vec::new(),
+            codec_info: CodecInfo {
+                width: 320,
+                height: 240,
+                frame_rate_num: 30,
+                frame_rate_den: 1,
+                time_base_num: 1,
+                time_base_den: 1_000_000,
+                pixel_format: "NV12".to_string(),
+            },
+            segment_tx: SegmentSender::default(),
+            init_notified: false,
+            cancelled: Arc::default(),
+            last_in_progress_manifest_write: Mutex::new(None),
+        }
+    }
+
+    fn push_dummy_segment(ledger: &mut SegmentLedger, index: u32) {
+        ledger.completed_segments.push(VideoSegmentInfo {
+            path: ledger.base_path.join(format!("segment_{index:03}.m4s")),
+            index,
+            duration: Duration::from_secs(2),
+            file_size: Some(123_456),
+        });
+        ledger.current_index = index + 1;
+    }
+
+    #[test]
+    fn throttled_in_progress_manifest_skips_within_interval_and_force_always_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut ledger = dummy_ledger(base_path.clone());
+        push_dummy_segment(&mut ledger, 1);
+        ledger.write_in_progress_manifest_throttled();
+        let manifest_path = base_path.join("manifest.json");
+        let first = std::fs::read(&manifest_path).unwrap();
+        push_dummy_segment(&mut ledger, 2);
+        ledger.write_in_progress_manifest_throttled();
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), first);
+        ledger.write_in_progress_manifest();
+        let forced = std::fs::read(&manifest_path).unwrap();
+        assert_ne!(forced, first);
+        let parsed: serde_json::Value = serde_json::from_slice(&forced).unwrap();
+        assert_eq!(parsed["segments"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    #[ignore]
+    fn in_progress_manifest_write_volume() {
+        let measure = |throttled: bool| {
+            let temp = tempfile::tempdir().unwrap();
+            let base_path = temp.path().to_path_buf();
+            let mut ledger = dummy_ledger(base_path.clone());
+            let manifest_path = base_path.join("manifest.json");
+            let started = Instant::now();
+            let mut written: u64 = 0;
+            let mut previous: Option<(std::time::SystemTime, u64)> = None;
+            let mut snapshots = Vec::new();
+            for index in 1..=1000u32 {
+                push_dummy_segment(&mut ledger, index);
+                if throttled {
+                    ledger.write_in_progress_manifest_throttled();
+                } else {
+                    ledger.write_in_progress_manifest();
+                }
+                if let Ok(metadata) = std::fs::metadata(&manifest_path)
+                    && let Ok(modified) = metadata.modified()
+                {
+                    let current = (modified, metadata.len());
+                    if previous != Some(current) {
+                        written += metadata.len();
+                        previous = Some(current);
+                    }
+                }
+                if matches!(index, 250 | 500 | 1000) {
+                    let len = std::fs::metadata(&manifest_path).unwrap().len();
+                    snapshots.push((index, written, started.elapsed(), len));
+                }
+            }
+            let final_len = std::fs::metadata(&manifest_path).unwrap().len();
+            (snapshots, final_len)
+        };
+        let (before, before_len) = measure(false);
+        let (after, after_len) = measure(true);
+        for ((index, bytes, elapsed, len), (_, after_bytes, after_elapsed, _)) in
+            before.iter().zip(after.iter())
+        {
+            eprintln!(
+                "n={index} before_bytes={bytes} before_elapsed={elapsed:?} manifest_len={len} \
+                 after_bytes={after_bytes} after_elapsed={after_elapsed:?}"
+            );
+        }
+        let slope = (before[2].3 - before[0].3) as f64 / (before[2].0 - before[0].0) as f64;
+        eprintln!(
+            "final_manifest_len={before_len} throttled_final_len={after_len} bytes_per_entry={slope:.1}"
+        );
+        assert!(after.last().unwrap().1 < before.last().unwrap().1);
     }
 }
