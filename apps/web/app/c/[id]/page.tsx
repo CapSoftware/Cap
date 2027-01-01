@@ -277,7 +277,7 @@ function CollectionContent({
 	data: NonNullable<Awaited<ReturnType<typeof getPublicCollectionPageData>>>;
 }) {
 	const renderedAt = Date.now();
-	const hasContent = data.folders.length > 0 || data.videos.length > 0;
+	const hasContent = data.folders.length > 0 || data.totalCount > 0;
 	const { layout, gridColumns } = data.collection.publicPage;
 	const containerClass =
 		layout === "list"
@@ -325,7 +325,7 @@ function CollectionContent({
 				/>
 			)}
 
-			{data.totalPages > 1 && (
+			{(data.totalPages > 1 || data.currentPage > 1) && (
 				<div className="flex justify-center pt-2">
 					<CapPagination
 						currentPage={data.currentPage}
