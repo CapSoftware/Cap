@@ -1148,14 +1148,10 @@ pub(crate) fn is_local_drive_path(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// The Instant video an opened project plays: its own `content/output.mp4`,
-/// when that is a regular file.
+/// A project opened from outside Cap is played only through the file the
+/// upload queue would accept for it.
 fn instant_video(project_path: &Path) -> Option<PathBuf> {
-    let video = project_path.join("content/output.mp4");
-    video
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_file())
-        .then_some(video)
+    crate::upload::queue::local_output(project_path).ok()
 }
 
 fn capture_mode_label(mode: &CaptureMode) -> String {
@@ -1476,8 +1472,16 @@ mod tests {
         assert_eq!(instant_video(&project), None);
 
         std::fs::remove_dir(&video).unwrap();
+        std::fs::write(&video, b"").unwrap();
+        assert_eq!(instant_video(&project), None);
+
         std::fs::write(&video, b"video").unwrap();
-        assert_eq!(instant_video(&project), Some(video));
+        assert_eq!(instant_video(&project), Some(video.clone()));
+
+        let linked = root.path().join("linked.cap");
+        std::fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(project.join("content"), linked.join("content")).unwrap();
+        assert_eq!(instant_video(&linked), None);
     }
 
     #[test]
