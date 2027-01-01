@@ -694,6 +694,9 @@ fn keycode_to_string(key: &device_query::Keycode) -> (String, String) {
         Keycode::NumpadAdd => ("+", "NumpadAdd"),
         Keycode::NumpadDivide => ("/", "NumpadDivide"),
         Keycode::NumpadMultiply => ("*", "NumpadMultiply"),
+        Keycode::NumpadDecimal => (".", "NumpadDecimal"),
+        Keycode::NumpadEquals => ("=", "NumpadEquals"),
+        Keycode::NumpadEnter => ("Enter", "NumpadEnter"),
         Keycode::Grave => ("`", "Grave"),
         Keycode::Minus => ("-", "Minus"),
         Keycode::Equal => ("=", "Equal"),
@@ -2176,6 +2179,25 @@ mod key_change_tests {
                 press("a", "A", false),
             ]
         );
+    }
+
+    #[test]
+    fn numpad_keys_show_what_they_type() {
+        let mut presses = vec![];
+        push_key_changes(
+            &[],
+            &[
+                Keycode::Numpad1,
+                Keycode::NumpadDecimal,
+                Keycode::Numpad5,
+                Keycode::NumpadEquals,
+                Keycode::NumpadEnter,
+            ],
+            32.0,
+            &mut presses,
+        );
+        let shown: Vec<_> = presses.iter().map(|press| press.key.as_str()).collect();
+        assert_eq!(shown, ["1", ".", "5", "=", "Enter"]);
     }
 
     #[test]
