@@ -349,6 +349,28 @@ describe("share comments rendering", () => {
 		expect(updatedSeek).toHaveBeenCalledWith(12);
 	});
 
+	it("brings a sent reply into view once it is in the list", async () => {
+		comments = discussion(30);
+		await render();
+		await reply("root-0");
+		await type(row("root-0").querySelector("textarea"), "Thanks");
+		const scrolledTo: string[] = [];
+		Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+			configurable: true,
+			value(this: HTMLElement) {
+				scrolledTo.push(this.id);
+			},
+		});
+		success.mockImplementationOnce((saved: CommentType) => {
+			comments = [...comments, saved];
+		});
+		await click(button("Reply"));
+		await render();
+		expect(scrolledTo).toEqual(["comment-saved"]);
+		await render();
+		expect(scrolledTo).toEqual(["comment-saved"]);
+	});
+
 	it("saves no video time on a share that cannot seek", async () => {
 		comments = discussion(1);
 		await render(null as never);
