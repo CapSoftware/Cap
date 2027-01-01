@@ -230,7 +230,8 @@ fn settle_finished_in(
             continue;
         }
         let waiting = listed.meeting.as_ref().is_some_and(|m| {
-            m.ended_at.is_some() && (m.extra.contains_key(KEPT_FROM_KEY) || flag(listed, SCRATCH_KEY))
+            m.ended_at.is_some()
+                && (m.extra.contains_key(KEPT_FROM_KEY) || flag(listed, SCRATCH_KEY))
         });
         if !waiting || flag(listed, REPAIR_KEY) {
             continue;
