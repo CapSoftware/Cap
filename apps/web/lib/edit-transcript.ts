@@ -470,6 +470,37 @@ export function groupEditTranscriptWords(
 	return groups;
 }
 
+export function findTranscriptMatches(
+	words: readonly EditTranscriptWord[],
+	query: string,
+) {
+	const needle = query.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+	if (!needle) return [];
+
+	const wordOffsets: number[] = [];
+	let text = "";
+	for (const word of words) {
+		wordOffsets.push(text.length);
+		text += `${word.text.toLocaleLowerCase()} `;
+	}
+
+	let wordIndex = 0;
+	const wordAt = (position: number) => {
+		while ((wordOffsets[wordIndex + 1] ?? text.length) <= position) wordIndex++;
+		return wordIndex;
+	};
+
+	const matches: { startIndex: number; endIndex: number }[] = [];
+	let position = text.indexOf(needle);
+	while (position !== -1) {
+		const startIndex = wordAt(position);
+		const endIndex = wordAt(position + needle.length - 1);
+		matches.push({ startIndex, endIndex });
+		position = text.indexOf(needle, wordOffsets[endIndex + 1] ?? text.length);
+	}
+	return matches;
+}
+
 export function normalizeTranscriptSelection(
 	firstIndex: number,
 	secondIndex: number,
