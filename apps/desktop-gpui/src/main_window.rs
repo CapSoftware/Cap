@@ -1082,13 +1082,36 @@ fn input_refresh_is_current(
     current_generation == generation && current_menu == Some(menu)
 }
 
+/// The target picker's list and thumbnail scans run only while no recording is
+/// starting, running or saving: a picker left open behind a hidden main window
+/// must not take screenshots alongside the recording's own capture.
+fn target_poll_scan_allowed(phase: &Phase) -> bool {
+    *phase == Phase::Idle
+}
+
 fn input_refresh_scan_allowed(current: bool, visible_idle_and_owned: bool) -> Option<bool> {
     current.then_some(visible_idle_and_owned)
 }
 
 #[cfg(test)]
 mod input_refresh_tests {
-    use super::{DeviceMenu, input_refresh_is_current, input_refresh_scan_allowed};
+    use super::{
+        DeviceMenu, Phase, input_refresh_is_current, input_refresh_scan_allowed,
+        target_poll_scan_allowed,
+    };
+
+    #[test]
+    fn target_picker_scans_pause_outside_an_idle_session() {
+        assert!(target_poll_scan_allowed(&Phase::Idle));
+        for phase in [
+            Phase::Starting,
+            Phase::Recording { paused: false },
+            Phase::Recording { paused: true },
+            Phase::Stopping,
+        ] {
+            assert!(!target_poll_scan_allowed(&phase), "{phase:?}");
+        }
+    }
 
     #[test]
     fn hidden_or_busy_picker_pauses_and_resumes_without_a_scan() {
@@ -2496,6 +2519,17 @@ impl MainWindow {
         self.target_poll_task = Some(cx.spawn_in(window, async move |this, cx| {
             let mut last_display_capture: Option<std::time::Instant> = None;
             loop {
+                let Ok(scan) = this.update_in(cx, |this, _window, cx| {
+                    target_poll_scan_allowed(&this.session.read(cx).phase)
+                }) else {
+                    return;
+                };
+                if !scan {
+                    cx.background_executor()
+                        .timer(target_thumbnails::LIST_STALE_TIME)
+                        .await;
+                    continue;
+                }
                 let list = cx
                     .background_executor()
                     .spawn(async { devices::TargetSnapshot::enumerate() })
