@@ -417,7 +417,10 @@ fn recording_item(path: PathBuf, meta: RecordingMeta, sort_time_millis: f64) -> 
 /// Recordings only: `list_screenshots` is a separate command behind a separate
 /// settings page.
 pub fn list_recordings_in(dirs: &[PathBuf]) -> Vec<RecordingItem> {
-    recording_items_in(dirs).collect()
+    scanned_recordings_full_in(dirs)
+        .into_iter()
+        .map(ScannedRecording::into_item)
+        .collect()
 }
 
 fn recording_items_in(dirs: &[PathBuf]) -> impl Iterator<Item = RecordingItem> {
@@ -451,7 +454,7 @@ impl ScannedRecording {
     }
 }
 
-fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecording> {
+fn scanned_paths_in(dirs: &[PathBuf]) -> Vec<(PathBuf, f64)> {
     let mut paths = Vec::new();
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -459,22 +462,115 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_dir() || is_fresh_blank(&path) {
-                continue;
+            match entry.file_type() {
+                Ok(file_type) if file_type.is_dir() => {
+                    if is_fresh_blank(&path) {
+                        continue;
+                    }
+                    let sort_time_millis = entry
+                        .metadata()
+                        .map_or(0.0, |metadata| metadata_sort_time_millis(&metadata));
+                    paths.push((path, sort_time_millis));
+                }
+                Ok(file_type) if file_type.is_symlink() => {
+                    let Ok(metadata) = path.metadata() else {
+                        continue;
+                    };
+                    if !metadata.is_dir() || is_fresh_blank(&path) {
+                        continue;
+                    }
+                    paths.push((path, metadata_sort_time_millis(&metadata)));
+                }
+                Ok(_) => continue,
+                Err(_) => {
+                    if !path.is_dir() || is_fresh_blank(&path) {
+                        continue;
+                    }
+                    let sort_time_millis = media_sort_time_millis(&path);
+                    paths.push((path, sort_time_millis));
+                }
             }
-            let sort_time_millis = media_sort_time_millis(&path);
-            paths.push((path, sort_time_millis));
         }
     }
     paths.sort_by(|(_, a), (_, b)| b.total_cmp(a));
-    paths.into_iter().filter_map(|(path, sort_time_millis)| {
-        let meta = RecordingMeta::load_for_project(&path).ok()?;
-        Some(ScannedRecording {
-            path,
-            meta,
-            sort_time_millis,
+    paths
+}
+
+fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecording> {
+    scanned_paths_in(dirs)
+        .into_iter()
+        .filter_map(|(path, sort_time_millis)| {
+            let meta = RecordingMeta::load_for_project(&path).ok()?;
+            Some(ScannedRecording {
+                path,
+                meta,
+                sort_time_millis,
+            })
         })
-    })
+}
+
+fn scanned_recordings_full_in(dirs: &[PathBuf]) -> Vec<ScannedRecording> {
+    let paths = scanned_paths_in(dirs);
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|parallelism| parallelism.get())
+        .unwrap_or(4)
+        .min(paths.len());
+    if threads <= 1 {
+        return paths
+            .into_iter()
+            .filter_map(|(path, sort_time_millis)| {
+                let meta = RecordingMeta::load_for_project(&path).ok()?;
+                Some(ScannedRecording {
+                    path,
+                    meta,
+                    sort_time_millis,
+                })
+            })
+            .collect();
+    }
+    let load_chunk = |chunk: &[(PathBuf, f64)]| {
+        chunk
+            .iter()
+            .filter_map(|(path, sort_time_millis)| {
+                let meta = RecordingMeta::load_for_project(path).ok()?;
+                Some(ScannedRecording {
+                    path: path.clone(),
+                    meta,
+                    sort_time_millis: *sort_time_millis,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let chunk_size = paths.len().div_ceil(threads);
+    let mut chunks: Vec<Vec<ScannedRecording>> = (0..paths.len().div_ceil(chunk_size))
+        .map(|_| Vec::new())
+        .collect();
+    let mut failed: Vec<usize> = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (index, chunk) in paths.chunks(chunk_size).enumerate() {
+            let spawned = std::thread::Builder::new().spawn_scoped(scope, || load_chunk(chunk));
+            match spawned {
+                Ok(handle) => handles.push((index, handle)),
+                Err(_) => failed.push(index),
+            }
+        }
+        for (index, handle) in handles {
+            match handle.join() {
+                Ok(loaded) => chunks[index] = loaded,
+                Err(_) => failed.push(index),
+            }
+        }
+    });
+    for index in failed {
+        let start = index * chunk_size;
+        let end = (start + chunk_size).min(paths.len());
+        chunks[index] = load_chunk(&paths[start..end]);
+    }
+    chunks.into_iter().flatten().collect()
 }
 
 pub fn recording_at(path: &Path) -> Option<RecordingItem> {
@@ -501,7 +597,8 @@ pub fn find_incomplete_recordings_in(
     dirs: &[PathBuf],
     active_recording: Option<&Path>,
 ) -> Vec<IncompleteRecordingItem> {
-    scanned_recordings_in(dirs)
+    scanned_recordings_full_in(dirs)
+        .into_iter()
         .filter(|recording| {
             let status = recording.status();
             (matches!(

@@ -71,12 +71,69 @@ fn recording_type(meta: &RecordingMeta) -> &'static str {
     }
 }
 
+fn load_recordings_parallel(
+    candidates: Vec<(PathBuf, SystemTime)>,
+) -> Vec<(PathBuf, SystemTime, RecordingMeta)> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|parallelism| parallelism.get())
+        .unwrap_or(4)
+        .min(candidates.len());
+    if threads <= 1 {
+        return candidates
+            .into_iter()
+            .filter_map(|(path, created)| {
+                let meta = RecordingMeta::load_for_project(&path).ok()?;
+                Some((path, created, meta))
+            })
+            .collect();
+    }
+    let load_chunk = |chunk: &[(PathBuf, SystemTime)]| {
+        chunk
+            .iter()
+            .filter_map(|(path, created)| {
+                let meta = RecordingMeta::load_for_project(path).ok()?;
+                Some((path.clone(), *created, meta))
+            })
+            .collect::<Vec<_>>()
+    };
+    let chunk_size = candidates.len().div_ceil(threads);
+    let mut chunks: Vec<Vec<(PathBuf, SystemTime, RecordingMeta)>> =
+        vec![Vec::new(); candidates.len().div_ceil(chunk_size)];
+    let mut failed: Vec<usize> = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (index, chunk) in candidates.chunks(chunk_size).enumerate() {
+            let spawned = std::thread::Builder::new()
+                .spawn_scoped(scope, || load_chunk(chunk));
+            match spawned {
+                Ok(handle) => handles.push((index, handle)),
+                Err(_) => failed.push(index),
+            }
+        }
+        for (index, handle) in handles {
+            match handle.join() {
+                Ok(loaded) => chunks[index] = loaded,
+                Err(_) => failed.push(index),
+            }
+        }
+    });
+    for index in failed {
+        let start = index * chunk_size;
+        let end = (start + chunk_size).min(candidates.len());
+        chunks[index] = load_chunk(&candidates[start..end]);
+    }
+    chunks.into_iter().flatten().collect()
+}
+
 fn collect_rows(
     dirs: &[PathBuf],
     fail_on_unreadable: bool,
-    created_at: impl Fn(&Path) -> std::io::Result<SystemTime>,
+    created_at: impl Fn(&Path, &std::fs::Metadata) -> std::io::Result<SystemTime>,
 ) -> Result<Vec<RecordingRow>, String> {
-    let mut entries: Vec<(PathBuf, SystemTime, RecordingMeta)> = Vec::new();
+    let mut candidates: Vec<(PathBuf, SystemTime)> = Vec::new();
     for dir in dirs {
         if !dir.exists() {
             continue;
@@ -91,16 +148,43 @@ fn collect_rows(
                 ));
             }
         };
-        entries.extend(contents.filter_map(|entry| {
-            let path = entry.ok()?.path();
-            if !path.is_dir() || !path.file_name()?.to_str()?.ends_with(".cap") {
-                return None;
+        for entry in contents.flatten() {
+            let path = entry.path();
+            let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if !file_name.ends_with(".cap") {
+                continue;
             }
-            let meta = RecordingMeta::load_for_project(&path).ok()?;
-            let created = created_at(&path).unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((path, created, meta))
-        }));
+            let created = match entry.file_type() {
+                Ok(file_type) if file_type.is_dir() => match entry.metadata() {
+                    Ok(metadata) => created_at(&path, &metadata).unwrap_or(SystemTime::UNIX_EPOCH),
+                    Err(_) => SystemTime::UNIX_EPOCH,
+                },
+                Ok(file_type) if file_type.is_symlink() => {
+                    let Ok(metadata) = path.metadata() else {
+                        continue;
+                    };
+                    if !metadata.is_dir() {
+                        continue;
+                    }
+                    created_at(&path, &metadata).unwrap_or(SystemTime::UNIX_EPOCH)
+                }
+                Ok(_) => continue,
+                Err(_) => {
+                    let Ok(metadata) = path.metadata() else {
+                        continue;
+                    };
+                    if !metadata.is_dir() {
+                        continue;
+                    }
+                    created_at(&path, &metadata).unwrap_or(SystemTime::UNIX_EPOCH)
+                }
+            };
+            candidates.push((path, created));
+        }
     }
+    let mut entries = load_recordings_parallel(candidates);
 
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.1));
 
@@ -132,7 +216,7 @@ pub fn list(dir: Option<PathBuf>, format: OutputFormat) -> Result<(), String> {
         library_dirs(&app_data)
     };
 
-    let rows = collect_rows(&dirs, dir.is_some(), |path| path.metadata()?.created())?;
+    let rows = collect_rows(&dirs, dir.is_some(), |_, metadata| metadata.created())?;
 
     match format {
         OutputFormat::Json => write_json(&rows),
@@ -256,7 +340,7 @@ mod tests {
         let rows = collect_rows(
             &[root.path().join("default"), root.path().join("custom")],
             true,
-            |path| {
+            |path, _| {
                 let (_, _, seconds) = recordings
                     .iter()
                     .find(|(recording_path, _, _)| recording_path == path)
@@ -279,12 +363,12 @@ mod tests {
         write_recording(&available.join("example.cap"), "Available");
         std::fs::write(&unavailable, "no longer a directory").unwrap();
 
-        let rows = collect_rows(&[unavailable.clone(), available], false, |path| {
-            path.metadata()?.created()
+        let rows = collect_rows(&[unavailable.clone(), available], false, |_, metadata| {
+            metadata.created()
         })
         .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "Available");
-        assert!(collect_rows(&[unavailable], true, |path| path.metadata()?.created()).is_err());
+        assert!(collect_rows(&[unavailable], true, |_, metadata| metadata.created()).is_err());
     }
 }
