@@ -91,7 +91,6 @@ export function VerifyOTPForm({
 			const session = await sessionRes.json();
 			if (!session?.user) {
 				setCode(["", "", "", "", "", ""]);
-				inputRefs.current[0]?.focus();
 				throw "Invalid code. Please try again.";
 			}
 		},
@@ -108,6 +107,12 @@ export function VerifyOTPForm({
 			}
 		},
 	});
+
+	// The inputs are disabled until the failed attempt settles, and a
+	// disabled input cannot take focus.
+	useEffect(() => {
+		if (handleVerify.isError) inputRefs.current[0]?.focus();
+	}, [handleVerify.isError]);
 
 	const handleResend = useMutation({
 		mutationFn: async () => {

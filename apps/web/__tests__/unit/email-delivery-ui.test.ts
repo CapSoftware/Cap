@@ -135,6 +135,39 @@ describe("verification page back link", () => {
 	});
 });
 
+describe("verification code errors", () => {
+	it("puts the cursor back in the first box after a wrong code", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => ({ json: async () => ({}) })),
+		);
+		const failed = Promise.withResolvers<void>();
+		mocks.toast.error.mockImplementation(() => failed.resolve());
+		await render(
+			createElement(VerifyOTPForm, {
+				email: "person@example.com",
+				emailDeliveryConfigured: true,
+			}),
+		);
+		const first = document.querySelector<HTMLInputElement>("input");
+		if (!first) throw new Error("Missing code input");
+		await act(async () => {
+			first.blur();
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(first, "123456");
+			first.dispatchEvent(new Event("input", { bubbles: true }));
+			await failed.promise;
+		});
+
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			"Invalid code. Please try again.",
+		);
+		expect(document.activeElement).toBe(first);
+	});
+});
+
 describe("invitation email delivery messages", () => {
 	it.each([false, true])(
 		"does not claim skipped emails were sent when delivery failures are %s",
