@@ -39,8 +39,20 @@ vi.mock("@cap/database/auth/session", () => ({
 	},
 }));
 
+vi.mock("next/navigation", () => ({
+	notFound: () => {
+		throw new Error("NOT_FOUND");
+	},
+	redirect: (to: string) => {
+		throw new Error(`REDIRECT ${to}`);
+	},
+}));
+
 const { POST: accept } = await import("@/app/api/invite/accept/route");
 const { POST: decline } = await import("@/app/api/invite/decline/route");
+const { default: InvitePage } = await import(
+	"@/app/(org)/invite/[inviteId]/page"
+);
 
 const databaseUrl = process.env.CAP_INFRA_TEST_DATABASE_URL;
 const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
@@ -266,6 +278,36 @@ describe.runIf(Boolean(databaseUrl))(
 
 			expect(await answer(decline, personId, inviteId)).toBe(200);
 			expect(await membershipsOf(personId)).toEqual([]);
+		});
+
+		it("keeps a member who joined through SSO when they decline the old invite", async () => {
+			const inviteId = await invite(organizationId, ownerId, email, "accepted");
+			await addMember(organizationId, personId, "member");
+
+			expect(await answer(decline, personId, inviteId)).toBe(404);
+			expect(await membershipsOf(personId)).toEqual([
+				{ organizationId, hasProSeat: false },
+			]);
+		});
+
+		it("opens a pending invite and sends a member of an answered one to the dashboard", async () => {
+			await database()
+				.update(Db.users)
+				.set({ name: "Owner" })
+				.where(eq(Db.users.id, ownerId));
+			const pending = await invite(organizationId, ownerId, email);
+			const accepted = await invite(organizationId, ownerId, email, "accepted");
+			const open = (userId: User.UserId, inviteId: string) => {
+				fixture.userId = userId;
+				return InvitePage({ params: Promise.resolve({ inviteId }) });
+			};
+
+			await expect(open(personId, pending)).resolves.toBeTruthy();
+			await expect(open(personId, accepted)).rejects.toThrow("NOT_FOUND");
+			await addMember(organizationId, personId, "member");
+			await expect(open(personId, accepted)).rejects.toThrow(
+				"REDIRECT /dashboard",
+			);
 		});
 	},
 );

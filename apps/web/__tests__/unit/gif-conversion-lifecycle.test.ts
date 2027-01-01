@@ -482,6 +482,42 @@ describe("MediaFormatConverter", () => {
 		expect(findButton("Download GIF")).toBeDefined();
 	});
 
+	it("asks for a new conversion when a GIF setting changes", async () => {
+		mocks.deferRender = true;
+		const renderStarted = Promise.withResolvers<void>();
+		const finished = Promise.withResolvers<void>();
+		mocks.renderStarted = () => renderStarted.resolve();
+		mocks.renderCompleted = () => finished.resolve();
+		await mountAndSelectFile(
+			"mp4-to-gif",
+			new File(["mp4"], "clip.mp4", { type: "video/mp4" }),
+		);
+		const dithering = container.querySelector(
+			"input[type=checkbox]",
+		) as HTMLInputElement;
+
+		await act(async () => {
+			findButton("Convert to GIF")?.click();
+			await renderStarted.promise;
+		});
+		await act(async () => dithering.click());
+		expect(dithering.checked).toBe(false);
+
+		await act(async () => {
+			mocks.deferRender = false;
+			for (const finish of mocks.pending) finish();
+			await finished.promise;
+			await flushMicrotasks();
+		});
+		expect(findButton("Download GIF")).toBeDefined();
+
+		await act(async () => dithering.click());
+		expect(dithering.checked).toBe(true);
+		expect(findButton("Download GIF")).toBeUndefined();
+		expect(findButton("Convert to GIF")).toBeDefined();
+		expect(revokedUrls).toEqual(["blob:input-1", "blob:output-2"]);
+	});
+
 	it("drops output when switching formats mid-encode", async () => {
 		mocks.deferRender = true;
 		const renderStarted = Promise.withResolvers<void>();

@@ -11013,6 +11013,10 @@ pub(crate) fn set_camera_preview_shown(shown: bool, cx: &mut App) {
             // Closing clears the flag; keep the choice so the end of the
             // recording reopens the preview, as the other platforms do.
             cx.global_mut::<AppWindows>().camera_preview_hidden = true;
+        } else {
+            // A camera switch reopens the bubble while it was hidden; showing
+            // it must clear the choice, or the toggle stays off for good.
+            cx.global_mut::<AppWindows>().camera_preview_hidden = false;
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -12130,7 +12134,22 @@ pub fn screenshot_editor_closed(bundle: &Path, cx: &mut App) {
     }
 }
 
+/// Runs [`refresh_library_after_delete`] once a recording delete finishes. It
+/// goes through the app, not the window that started the delete, so it still
+/// runs when that window closed while the delete ran.
+pub(crate) fn finish_library_recording_delete(cx: &gpui::AsyncApp) {
+    cx.update(|cx| cx.defer(refresh_library_after_delete));
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RECORDING_SURFACE_REFRESHES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 pub fn refresh_library_after_delete(cx: &mut App) {
+    #[cfg(test)]
+    RECORDING_SURFACE_REFRESHES.with(|count| count.set(count.get() + 1));
     crate::library_window::refresh(cx);
     let main = cx.global::<AppWindows>().main;
     let settings = cx.global::<AppWindows>().settings;
@@ -12952,6 +12971,25 @@ mod tests {
         });
     }
 
+    /// A camera switch opens the bubble again while the preview was hidden;
+    /// turning the preview back on must show it as on, so it can be hidden
+    /// again.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn showing_a_camera_preview_a_switch_reopened_clears_the_hidden_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut windows = test_app_windows(Vec::new());
+            windows.camera = Some(WindowHandle::new((u64::MAX - 1).into()));
+            windows.camera_preview_hidden = true;
+            cx.set_global(windows);
+            assert!(!camera_preview_shown(cx));
+            set_camera_preview_shown(true, cx);
+            assert!(camera_preview_shown(cx));
+        });
+    }
+
     #[cfg(target_os = "linux")]
     struct DeleteOrigin;
 
@@ -12964,6 +13002,61 @@ mod tests {
         ) -> impl gpui::IntoElement {
             gpui::Empty
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    struct RecordingDeleteOrigin;
+
+    #[cfg(target_os = "linux")]
+    impl gpui::Render for RecordingDeleteOrigin {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::Empty
+        }
+    }
+
+    /// The other lists still drop a deleted recording when the window the
+    /// delete came from closed before it finished.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_recording_delete_refreshes_the_lists_after_its_window_closed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_global(test_app_windows(Vec::new())));
+        let refreshes = || RECORDING_SURFACE_REFRESHES.with(|count| count.get());
+        let before = refreshes();
+
+        // The window-scoped update the deletes used never runs once the
+        // window is gone.
+        let stale = cx.add_window(|_, _| RecordingDeleteOrigin);
+        stale
+            .update(cx, |_, window, cx| {
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.update(|_, cx| cx.defer(refresh_library_after_delete))
+                            .ok();
+                    })
+                    .detach();
+                window.remove_window();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(refreshes(), before);
+
+        let origin = cx.add_window(|_, _| RecordingDeleteOrigin);
+        origin
+            .update(cx, |_, window, cx| {
+                window
+                    .spawn(cx, async move |cx| finish_library_recording_delete(cx))
+                    .detach();
+                window.remove_window();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(refreshes(), before + 1);
     }
 
     /// A screenshot deleted from a library list (Settings passes the image,
