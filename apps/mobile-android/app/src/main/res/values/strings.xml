@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cap</string>
+    <string name="button_loading_label">%1$s, loading</string>
+    <string name="error_text_label">Error: %1$s</string>
+    <string name="recorder_close">Close</string>
+    <string name="stat_label">%1$d %2$s</string>
+    <string name="tab_analytics">Analytics</string>
+    <string name="tab_caps">Caps</string>
+    <string name="tab_record">Record</string>
+    <string name="tab_settings">Settings</string>
+    <string name="thumbnail_duration_label">Duration %1$s</string>
+    <string name="thumbnail_protected">Protected</string>
+    <string name="toast_dismiss">Dismiss</string>
+</resources>
