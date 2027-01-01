@@ -61,12 +61,20 @@ export const CollectionShareControl = ({
 		setDraft(PublicCollection.resolvePublicPageSettings(settings));
 	}, [settings, queryClient, collectionId]);
 
-	const onError = (error: unknown) => {
+	const onError = (
+		error: unknown,
+		rejected: { settings?: PublicPageSettingsUpdate },
+	) => {
 		setPub(isPublic);
-		const isLastSave =
-			queryClient.isMutating({ mutationKey: saveKey(collectionId) }) === 1;
-		if (isLastSave)
-			setDraft(PublicCollection.resolvePublicPageSettings(settings));
+		const rejectedValues = new Map(Object.entries(rejected.settings ?? {}));
+		const savedSettings = PublicCollection.resolvePublicPageSettings(settings);
+		setDraft((prev) => {
+			const shown = new Map(Object.entries(prev));
+			const reverted = Object.entries(savedSettings).filter(
+				([key]) => rejectedValues.get(key) === shown.get(key),
+			);
+			return { ...prev, ...Object.fromEntries(reverted) };
+		});
 		router.refresh();
 		toast.error(
 			getClientErrorMessage(

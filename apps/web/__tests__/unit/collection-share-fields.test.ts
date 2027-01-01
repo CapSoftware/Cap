@@ -160,3 +160,44 @@ it("saves two quick changes to one field in the order they were made", async () 
 	await act(async () => firstSave.resolve({ success: true }));
 	expect(savedSettings()).toEqual([{ title: "Draft" }, { title: "Final" }]);
 });
+
+it("lets you retry a rejected field while another one is still saving", async () => {
+	const titleSave = Promise.withResolvers<{ success: boolean }>();
+	const subtitleSave = Promise.withResolvers<{ success: boolean }>();
+	mocks.save.mockReturnValueOnce(titleSave.promise);
+	mocks.save.mockReturnValueOnce(subtitleSave.promise);
+	mocks.save.mockResolvedValue({ success: true });
+	await openDialog();
+
+	await edit("Title", "Launch videos");
+	await edit("Subtitle", "Everything we shipped");
+	await act(async () => field("Button label").focus());
+	await act(async () => titleSave.resolve({ success: false }));
+	expect(field("Title").value).toBe("");
+	expect(field("Subtitle").value).toBe("Everything we shipped");
+
+	await edit("Title", "Launch videos");
+	await act(async () => field("Button label").focus());
+	await act(async () => subtitleSave.resolve({ success: true }));
+	expect(savedSettings()).toEqual([
+		{ title: "Launch videos" },
+		{ subtitle: "Everything we shipped" },
+		{ title: "Launch videos" },
+	]);
+});
+
+it("keeps a newer change to a field when the older one is rejected", async () => {
+	const firstSave = Promise.withResolvers<{ success: boolean }>();
+	const secondSave = Promise.withResolvers<{ success: boolean }>();
+	mocks.save.mockReturnValueOnce(firstSave.promise);
+	mocks.save.mockReturnValueOnce(secondSave.promise);
+	await openDialog();
+
+	await edit("Title", "Draft");
+	await act(async () => field("Subtitle").focus());
+	await edit("Title", "Final");
+	await act(async () => field("Subtitle").focus());
+	await act(async () => firstSave.resolve({ success: false }));
+	expect(field("Title").value).toBe("Final");
+	await act(async () => secondSave.resolve({ success: true }));
+});
