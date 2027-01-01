@@ -24,6 +24,7 @@ class FakeStream {
 
 let recordedStreams: FakeStream[];
 let recorder: FakeRecorder;
+let speakers: { gain: { value: number }; connect: () => void };
 
 class FakeRecorder {
 	static isTypeSupported = () => true;
@@ -75,6 +76,10 @@ class FakeAudioContext {
 		}
 		FakeAudioContext.connected.add(element);
 		return { connect: () => {} };
+	}
+	createGain() {
+		speakers = { gain: { value: 1 }, connect: () => {} };
+		return speakers;
 	}
 	createMediaStreamDestination() {
 		return {
@@ -226,6 +231,38 @@ it.each([
 			(stream) => stream.tracks.filter(({ kind }) => kind === "audio").length,
 		),
 	).toEqual([1, 1]);
+});
+
+it.each([
+	{ volume: 0.25, muted: false, heard: 0.25 },
+	{ volume: 0.25, muted: true, heard: 0 },
+])(
+	"records at full volume with the preview at volume $volume, muted $muted",
+	async ({ heard, ...preview }) => {
+		const { video, start, draw } = await prepareCut();
+		Object.assign(video, preview);
+		await start();
+		expect(recorder.state).toBe("recording");
+		expect(video).toMatchObject({ volume: 1, muted: false });
+		expect(speakers.gain.value).toBe(heard);
+		video.currentTime = 15;
+		await act(async () => draw());
+		expect(button("Download Trimmed Video")).toBeDefined();
+		expect(video).toMatchObject(preview);
+		expect(speakers.gain.value).toBe(1);
+	},
+);
+
+it("restores the preview's volume when the trim fails", async () => {
+	const { video, start } = await prepareCut();
+	video.volume = 0.25;
+	await start();
+	await act(async () => {
+		video.dispatchEvent(new Event("seeking"));
+	});
+	expect(container.textContent).toContain("Trimming failed");
+	expect(video.volume).toBe(0.25);
+	expect(speakers.gain.value).toBe(1);
 });
 
 function visibility(hidden: boolean) {

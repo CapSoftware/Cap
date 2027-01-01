@@ -104,6 +104,7 @@ export const TrimmingTool = () => {
 		video: HTMLVideoElement;
 		context: AudioContext;
 		destination: MediaStreamAudioDestinationNode;
+		speakers: GainNode;
 	} | null>(null);
 	const durationReadRef = useRef<AbortController | null>(null);
 
@@ -670,8 +671,8 @@ export const TrimmingTool = () => {
 
 		let tracks: MediaStreamTrack[] = [];
 		let audio: AudioContext | undefined;
+		let speakers: GainNode | undefined;
 
-		video.muted = false;
 		if (includeAudio && hasAudio) {
 			if (!context || !(await ready))
 				throw new TrimError("audio", audioCaptureError);
@@ -681,17 +682,29 @@ export const TrimmingTool = () => {
 			if (previewAudio?.video !== video) {
 				const source = context.createMediaElementSource(video);
 				const destination = context.createMediaStreamDestination();
+				const speakers = context.createGain();
 				source.connect(destination);
-				source.connect(context.destination);
-				previewAudio = { video, destination, context };
+				source.connect(speakers);
+				speakers.connect(context.destination);
+				previewAudio = { video, destination, speakers, context };
 				previewAudioRef.current = previewAudio;
 			}
 			tracks = previewAudio.destination.stream.getAudioTracks();
 			if (!tracks.length) throw new TrimError("audio", audioCaptureError);
 			audio = previewAudio.context;
+			speakers = previewAudio.speakers;
 		}
 		const stream = canvas.captureStream(60);
 		for (const track of tracks) stream.addTrack(track);
+
+		const { volume, muted } = video;
+		if (speakers) {
+			// The element's volume also sets the recorded level, so record at full
+			// volume and keep the preview's level on the speakers.
+			speakers.gain.value = muted ? 0 : volume;
+			video.volume = 1;
+			video.muted = false;
+		}
 
 		const chunks = await recordTrim({
 			isSafari: videoState.isSafari,
@@ -714,6 +727,11 @@ export const TrimmingTool = () => {
 					: undefined,
 			signal,
 			progress: (value) => progress(value / 100),
+		}).finally(() => {
+			if (!speakers) return;
+			video.volume = volume;
+			video.muted = muted;
+			speakers.gain.value = 1;
 		});
 		signal.throwIfAborted();
 		return {
