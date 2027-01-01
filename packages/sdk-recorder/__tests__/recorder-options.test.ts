@@ -64,7 +64,7 @@ const originals = new Map(
 		"setTimeout",
 		"clearTimeout",
 		"fetch",
-		"Date",
+		"performance",
 	].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
 );
 
@@ -96,16 +96,12 @@ beforeEach(() => {
 });
 
 function setTestClock(now: () => number) {
-	const NativeDate = Date;
-	Object.defineProperty(globalThis, "Date", {
+	Object.defineProperty(globalThis, "performance", {
 		configurable: true,
-		value: class extends NativeDate {
-			static now() {
-				return now();
-			}
-		},
+		value: { now },
 	});
 }
+
 test.each(["recording", "paused"] as const)(
 	"uploads the duration at stop when %s",
 	async (phase) => {
@@ -270,6 +266,36 @@ test("leaves paused time out of the recording limit", async () => {
 	}
 });
 
+test.each([-60_000, 60_000])(
+	"keeps the active limit when the clock shifts by %i ms",
+	async (shift) => {
+		jest.useFakeTimers();
+		serveUploads();
+		const recorder = createRecorder();
+		try {
+			const completed = new Promise((resolve) =>
+				recorder.on("complete", resolve),
+			);
+			await recorder.start({ maxDurationMs: 3000 });
+			jest.advanceTimersByTime(1000);
+			jest.setSystemTime(Date.now() + shift);
+			recorder.pause();
+			expect(recorder.durationMs).toBe(1000);
+			jest.advanceTimersByTime(4000);
+			recorder.resume();
+			jest.advanceTimersByTime(1999);
+			expect(recorder.phase).toBe("recording");
+			jest.advanceTimersByTime(1);
+			expect(recorder.phase).not.toBe("recording");
+			await completed;
+			expect(recorder.durationMs).toBe(3000);
+		} finally {
+			recorder.destroy();
+			jest.useRealTimers();
+		}
+	},
+);
+
 test("the limit still finishes a recording whose source ends during a pause", async () => {
 	jest.useFakeTimers();
 	const { uploadedBytes } = serveUploads();
@@ -327,8 +353,10 @@ test.each([0, 100])(
 			const completed = new Promise((resolve) =>
 				recorder.on("complete", resolve),
 			);
+			let now = 0;
+			setTestClock(() => now);
 			await recorder.start({ maxDurationMs });
-			jest.setSystemTime(Date.now() + maxDurationMs);
+			now = maxDurationMs;
 			recorder.pause();
 			expect(recorder.phase).toBe("paused");
 			jest.advanceTimersByTime(0);
