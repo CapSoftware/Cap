@@ -16,6 +16,10 @@ import { revalidatePath } from "next/cache";
 import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
 import { lockPlaybackGeneration } from "@/lib/comment-generation";
 import { samePlayback } from "@/lib/comment-playback";
+import {
+	linkAccessSettingsPatch,
+	resolveLinkAccessWrite,
+} from "@/lib/link-access";
 import { createNotification } from "@/lib/Notification";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 
@@ -722,6 +726,9 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 				return { state: "not_found" as const };
 			}
 			const now = new Date();
+			// Same rule as the web and mobile share paths: a private Cap drops
+			// its link access override.
+			const linkAccess = resolveLinkAccessWrite(input.public, undefined);
 			const metadata =
 				video.metadata &&
 				typeof video.metadata === "object" &&
@@ -738,6 +745,9 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 						title === undefined
 							? metadata
 							: { ...metadata, titleManuallyEdited: true },
+					...(linkAccess === undefined
+						? {}
+						: { settings: linkAccessSettingsPatch(linkAccess) }),
 				})
 				.where(eq(Db.videos.id, input.videoId));
 			const response = {

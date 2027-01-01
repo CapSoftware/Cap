@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
-import { type ButtonHTMLAttributes, createElement } from "react";
+import { act, type ButtonHTMLAttributes, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { trackEvent } from "@/app/utils/analytics";
 import { TrimmingTool } from "@/components/tools/TrimmingTool";
+import * as toolAudio from "@/lib/tool-audio";
 
 vi.mock("@cap/ui", () => ({
 	Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) =>
@@ -19,16 +21,30 @@ class FakeStream {
 }
 
 let recordedStreams: FakeStream[];
+let recorder: FakeRecorder;
 
 class FakeRecorder {
 	static isTypeSupported = () => true;
 	state = "inactive";
 	ondataavailable?: (event: { data: Blob }) => void;
+	requestData = vi.fn();
 	onstop?: () => void;
-	constructor(stream: FakeStream) {
+	onerror?: (event: Event) => void;
+	onstart?: () => void;
+	mimeType: string;
+	constructor(stream: FakeStream, options: MediaRecorderOptions) {
+		this.mimeType = options.mimeType ?? "";
 		recordedStreams.push(stream);
+		recorder = this;
 	}
 	start() {
+		this.state = "recording";
+		this.onstart?.();
+	}
+	pause() {
+		this.state = "paused";
+	}
+	resume() {
 		this.state = "recording";
 	}
 	stop() {
@@ -41,6 +57,11 @@ class FakeRecorder {
 }
 
 class FakeAudioContext {
+	async close() {}
+	async resume() {
+		this.state = "running";
+	}
+	state = "running";
 	static connected = new WeakSet<HTMLMediaElement>();
 	destination = {};
 	createMediaElementSource(element: HTMLMediaElement) {
@@ -54,7 +75,10 @@ class FakeAudioContext {
 		return { connect: () => {} };
 	}
 	createMediaStreamDestination() {
-		return { stream: { getAudioTracks: () => [{ kind: "audio" }] } };
+		return {
+			context: this,
+			stream: { getAudioTracks: () => [{ kind: "audio" }] },
+		};
 	}
 }
 
@@ -73,22 +97,31 @@ beforeEach(() => {
 	vi.spyOn(console, "error").mockImplementation(() => {});
 	vi.spyOn(console, "warn").mockImplementation(() => {});
 	recordedStreams = [];
+	vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+	vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(2);
 	vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(6);
-	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "get").mockReturnValue(6);
-	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(
-		() => {},
+	let currentTime = 0;
+	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "get").mockImplementation(
+		() => currentTime,
 	);
-	vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
-	vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-	Object.defineProperty(
-		HTMLMediaElement.prototype,
-		"webkitAudioDecodedByteCount",
-		{
-			configurable: true,
-			get: () => 1024,
+	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(
+		(value) => {
+			currentTime = value;
 		},
 	);
+	vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async () => {
+		currentTime = 6;
+	});
+	vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+	vi.spyOn(toolAudio, "needsAudioTrack").mockResolvedValue(true);
+	vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(
+		640,
+	);
+	vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(
+		360,
+	);
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+		canvas: document.createElement("canvas"),
 		drawImage: vi.fn(),
 	} as unknown as CanvasRenderingContext2D);
 	Object.defineProperty(HTMLCanvasElement.prototype, "captureStream", {
@@ -110,11 +143,9 @@ afterEach(() => {
 	container.remove();
 	URL.createObjectURL = originalCreate;
 	URL.revokeObjectURL = originalRevoke;
-	Reflect.deleteProperty(
-		HTMLMediaElement.prototype,
-		"webkitAudioDecodedByteCount",
-	);
 	Reflect.deleteProperty(HTMLCanvasElement.prototype, "captureStream");
+	vi.useRealTimers();
+	vi.clearAllMocks();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
@@ -130,7 +161,11 @@ const selectVideo = async (name: string) => {
 	);
 	const input = container.querySelector("input[type=file]") as HTMLInputElement;
 	Object.defineProperty(input, "files", {
-		value: [new File(["video"], name, { type: "video/mp4" })],
+		value: [
+			new File(["video"], name, {
+				type: name.endsWith(".webm") ? "video/webm" : "video/mp4",
+			}),
+		],
 	});
 	input.dispatchEvent(new Event("change", { bubbles: true }));
 	await loadPreview(`blob:${name}`);
@@ -181,3 +216,978 @@ it.each([
 		),
 	).toEqual([1, 1]);
 });
+
+function visibility(hidden: boolean) {
+	vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+	document.dispatchEvent(new Event("visibilitychange"));
+}
+
+async function prepareCut(end = "15") {
+	vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(30);
+	root.render(createElement(TrimmingTool));
+	await selectVideo("numbers.mp4");
+	const video = container.querySelector("video") as HTMLVideoElement;
+	const sliders =
+		container.querySelectorAll<HTMLInputElement>("input[type=range]");
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	for (const [index, slider] of sliders.entries()) {
+		const set = Object.getOwnPropertyDescriptor(
+			HTMLInputElement.prototype,
+			"value",
+		)?.set;
+		set?.call(slider, index === 0 ? "5" : end);
+		await act(async () => {
+			slider.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	}
+	if (end === "15") expect(container.textContent).toContain("0:05 to 0:15");
+	let time = 0;
+	vi.spyOn(video, "currentTime", "get").mockImplementation(() => time);
+	vi.spyOn(video, "currentTime", "set").mockImplementation((value) => {
+		time = value;
+	});
+	vi.useFakeTimers();
+	let frame: FrameRequestCallback | undefined;
+	vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
+		frame = fn;
+		return 1;
+	});
+	vi.stubGlobal("cancelAnimationFrame", () => {
+		frame = undefined;
+	});
+	vi.mocked(trackEvent).mockClear();
+	return {
+		video,
+		start: () =>
+			act(async () => {
+				button("Trim Video")?.click();
+			}),
+		draw: () => {
+			const run = frame;
+			frame = undefined;
+			run?.(performance.now());
+		},
+	};
+}
+
+it("pauses a trim while its tab is hidden and finishes at the chosen end", async () => {
+	const { video, start, draw } = await prepareCut();
+	let playing = false;
+	vi.mocked(video.play).mockImplementation(async () => {
+		playing = true;
+	});
+	vi.mocked(video.pause).mockImplementation(() => {
+		playing = false;
+	});
+	const tones: number[] = [];
+	function second() {
+		if (playing && video.currentTime < 30) {
+			if (recorder.state === "recording") tones.push(video.currentTime);
+			video.currentTime++;
+		}
+		vi.advanceTimersByTime(1000);
+		if (!document.hidden) draw();
+	}
+	await start();
+	await act(async () => {
+		for (let i = 0; i < 7; i++) second();
+		expect(video.currentTime).toBe(12);
+		visibility(true);
+		for (let i = 0; i < 20; i++) second();
+	});
+	expect(tones.at(-1)).toBe(11);
+	expect(button("Download Trimmed Video")).toBeUndefined();
+	await act(async () => visibility(false));
+	await act(async () => {
+		for (let i = 0; i < 3; i++) second();
+	});
+	expect(tones).toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+	expect(button("Download Trimmed Video")).toBeDefined();
+	expect(trackEvent).toHaveBeenCalledWith(
+		"trimming_tool_trim_completed",
+		expect.objectContaining({ wasHidden: true }),
+	);
+});
+
+it("waits for the first picture of the cut before drawing, recording or playing", async () => {
+	const { video, start, draw } = await prepareCut();
+	video.currentTime = 22;
+	const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	const ctx = document.createElement("canvas").getContext("2d");
+	await start();
+	draw();
+	expect(video.pause).toHaveBeenCalled();
+	expect(ctx?.drawImage).not.toHaveBeenCalled();
+	expect(recordedStreams).toHaveLength(0);
+	expect(video.play).not.toHaveBeenCalled();
+	seeking.mockReturnValue(false);
+	await act(async () => {
+		video.dispatchEvent(new Event("seeked"));
+	});
+	expect(ctx?.drawImage).toHaveBeenCalledWith(
+		video,
+		0,
+		0,
+		ctx?.canvas.width,
+		ctx?.canvas.height,
+	);
+	expect(vi.mocked(video.play).mock.invocationCallOrder[0]).toBeGreaterThan(
+		vi.mocked(ctx?.drawImage as CanvasRenderingContext2D["drawImage"]).mock
+			.invocationCallOrder[0] ?? 0,
+	);
+	expect(recorder.state).toBe("recording");
+});
+
+function withoutPicture() {
+	vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(0);
+	vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(0);
+}
+
+it("records an MP4 with sound and no picture", async () => {
+	withoutPicture();
+	const { video, start, draw } = await prepareCut();
+	await start();
+	expect(recordedStreams[0]?.tracks).toContainEqual({ kind: "audio" });
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(button("Download Trimmed Video")).toBeDefined();
+});
+
+it("shows a loading error when there is no picture or sound", async () => {
+	withoutPicture();
+	vi.mocked(toolAudio.needsAudioTrack).mockResolvedValue(false);
+	const { start } = await prepareCut();
+	await start();
+	expect(container.textContent).toContain(
+		"Could not load the video. Try again.",
+	);
+	expect(recordedStreams).toHaveLength(0);
+});
+
+it("asks Safari for the last piece of an audio-only recording", async () => {
+	safari();
+	withoutPicture();
+	const { video, start, draw } = await prepareCut();
+	const ctx = document.createElement("canvas").getContext("2d");
+	if (!ctx) throw new Error("Expected a canvas");
+	ctx.canvas.width = 0;
+	ctx.canvas.height = 0;
+	vi.mocked(ctx.drawImage).mockImplementation((source) => {
+		if (source === ctx.canvas)
+			throw new DOMException("Empty canvas", "InvalidStateError");
+	});
+	await start();
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(recorder.requestData).toHaveBeenCalledOnce();
+	await act(async () => {
+		recorder.ondataavailable?.({ data: new Blob(["tail"]) });
+	});
+	expect(button("Download Trimmed Video")).toBeDefined();
+});
+
+it("draws a smaller source frame across the whole original canvas", async () => {
+	const { video, start, draw } = await prepareCut();
+	const ctx = document.createElement("canvas").getContext("2d");
+	if (!ctx) throw new Error("Expected a canvas");
+	ctx.canvas.width = 640;
+	ctx.canvas.height = 360;
+	await start();
+	vi.spyOn(video, "videoWidth", "get").mockReturnValue(320);
+	vi.spyOn(video, "videoHeight", "get").mockReturnValue(180);
+	video.currentTime = 8;
+	draw();
+	expect(ctx.drawImage).toHaveBeenLastCalledWith(video, 0, 0, 640, 360);
+});
+
+it.each(["done", "failed", "cancelled"])(
+	"cuts at normal speed and restores the preview speed when %s",
+	async (outcome) => {
+		const { video, start, draw } = await prepareCut();
+		video.playbackRate = 0.5;
+		if (outcome === "failed")
+			vi.mocked(video.play).mockRejectedValueOnce(new Error("blocked"));
+		await start();
+		expect(video.play).toHaveBeenCalledOnce();
+		if (outcome === "failed") {
+			expect(container.textContent).toContain("Trimming failed:");
+		} else {
+			expect(video.playbackRate).toBe(1);
+			await act(async () => {
+				if (outcome === "cancelled")
+					window.dispatchEvent(new Event("pagehide"));
+				else {
+					video.currentTime = 15;
+					draw();
+				}
+			});
+			expect(!!button("Download Trimmed Video")).toBe(outcome === "done");
+		}
+		expect(video.playbackRate).toBe(0.5);
+	},
+);
+
+it("starts the audio context in the click before waiting for the tracks or the seek", async () => {
+	safari();
+	const { video, start } = await prepareCut();
+	const tracks = Promise.withResolvers<boolean>();
+	const order: string[] = [];
+	vi.mocked(toolAudio.needsAudioTrack).mockImplementationOnce(() => {
+		order.push("read file");
+		return tracks.promise;
+	});
+	vi.stubGlobal(
+		"AudioContext",
+		class extends FakeAudioContext {
+			state = "suspended";
+			async resume() {
+				order.push("resume");
+				await super.resume();
+			}
+		},
+	);
+	const source = vi.spyOn(
+		FakeAudioContext.prototype,
+		"createMediaElementSource",
+	);
+	await start();
+	expect(order).toEqual(["resume", "read file"]);
+	expect(source).not.toHaveBeenCalled();
+	expect(video.play).not.toHaveBeenCalled();
+	await act(async () => {
+		await vi.advanceTimersByTimeAsync(6000);
+		tracks.resolve(true);
+	});
+	expect(source).toHaveBeenCalledWith(video);
+	expect(video.play).toHaveBeenCalledOnce();
+	expect(recordedStreams[0]?.tracks).toContainEqual({ kind: "audio" });
+});
+
+it("closes the unused context for a silent file", async () => {
+	const { video, start, draw } = await prepareCut();
+	const close = vi.spyOn(FakeAudioContext.prototype, "close");
+	const source = vi.spyOn(
+		FakeAudioContext.prototype,
+		"createMediaElementSource",
+	);
+	vi.mocked(toolAudio.needsAudioTrack).mockResolvedValue(false);
+	await start();
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(close).toHaveBeenCalledOnce();
+	expect(source).not.toHaveBeenCalled();
+	expect(recordedStreams[0]?.tracks).toEqual([]);
+});
+
+it("remembers a hidden tab while waiting for the file", async () => {
+	const { video, start, draw } = await prepareCut();
+	const tracks = Promise.withResolvers<boolean>();
+	vi.mocked(toolAudio.needsAudioTrack).mockReturnValueOnce(tracks.promise);
+	await start();
+	visibility(true);
+	await act(async () => vi.advanceTimersByTimeAsync(25000));
+	visibility(false);
+	await act(async () => vi.advanceTimersByTimeAsync(19999));
+	await act(async () => {
+		tracks.resolve(true);
+	});
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(trackEvent).toHaveBeenCalledWith(
+		"trimming_tool_trim_completed",
+		expect.objectContaining({ wasHidden: true }),
+	);
+});
+
+it("locks the preview and both cut controls until the trim finishes", async () => {
+	const { video, start, draw } = await prepareCut();
+	const controls = container.querySelectorAll(
+		"input[type=range], button[title]",
+	);
+	expect(controls).toHaveLength(6);
+	expect(video.controls).toBe(true);
+	await start();
+	expect(video.controls).toBe(false);
+	for (const control of controls)
+		expect(control.matches(":disabled")).toBe(true);
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(video.controls).toBe(true);
+});
+
+it("allows choosing another video during a trim", async () => {
+	const { start } = await prepareCut();
+	await start();
+	const choose = button("Choose Different Video");
+	expect(choose?.matches(":disabled")).toBe(false);
+	await act(async () => choose?.click());
+	expect(recorder.state).toBe("inactive");
+	expect(container.querySelector("input[type=file]")).not.toBeNull();
+	expect(button("Download Trimmed Video")).toBeUndefined();
+});
+
+it("returns to the chosen start if the preview moved during the seek", async () => {
+	const { video, start } = await prepareCut();
+	const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	await start();
+	video.currentTime = 12;
+	seeking.mockReturnValue(false);
+	await act(async () => video.dispatchEvent(new Event("seeked")));
+	expect(video.currentTime).toBe(5);
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("seeks to the chosen start and accepts a rounded playback time", async () => {
+	const { video, start } = await prepareCut();
+	video.currentTime = 4.9995;
+	const seek = vi
+		.spyOn(video, "currentTime", "set")
+		.mockImplementation((value) => {
+			vi.spyOn(video, "currentTime", "get").mockReturnValue(value - 0.03);
+		});
+	seek.mockClear();
+	await start();
+	expect(seek).toHaveBeenCalledExactlyOnceWith(5);
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("accepts the same playback time after two seeks", async () => {
+	const { video, start } = await prepareCut();
+	const seek = vi.spyOn(video, "currentTime", "set").mockImplementation(() => {
+		vi.spyOn(video, "currentTime", "get").mockReturnValue(5.5);
+	});
+	seek.mockClear();
+	await start();
+	expect(seek).toHaveBeenCalledTimes(2);
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("stops if both seeks land well before the chosen start", async () => {
+	const { video, start } = await prepareCut();
+	const seek = vi.spyOn(video, "currentTime", "set").mockImplementation(() => {
+		vi.spyOn(video, "currentTime", "get").mockReturnValue(1);
+	});
+	seek.mockClear();
+	await start();
+	expect(seek).toHaveBeenCalledTimes(2);
+	expect(video.play).not.toHaveBeenCalled();
+	expect(recordedStreams).toHaveLength(0);
+	expect(container.textContent).toContain(
+		"Could not reach the start of the trim.",
+	);
+});
+
+it("stops if a second seek cannot reach the chosen start", async () => {
+	const { video, start } = await prepareCut();
+	const seek = vi
+		.spyOn(video, "currentTime", "set")
+		.mockImplementationOnce(() => {
+			vi.spyOn(video, "currentTime", "get").mockReturnValue(11);
+		})
+		.mockImplementationOnce(() => {
+			vi.spyOn(video, "currentTime", "get").mockReturnValue(12);
+		});
+	seek.mockClear();
+	await start();
+	expect(seek).toHaveBeenCalledTimes(2);
+	expect(video.play).not.toHaveBeenCalled();
+	expect(recordedStreams).toHaveLength(0);
+	expect(container.textContent).toContain(
+		"Could not reach the start of the trim.",
+	);
+});
+
+it("checks that the first picture is before the chosen end", async () => {
+	const { video, start } = await prepareCut("5.1");
+	vi.spyOn(video, "currentTime", "set").mockImplementation(() => {
+		vi.spyOn(video, "currentTime", "get").mockReturnValue(5.1);
+	});
+	await start();
+	expect(video.play).not.toHaveBeenCalled();
+	expect(recordedStreams).toHaveLength(0);
+	expect(container.textContent).toContain(
+		"Could not reach the start of the trim.",
+	);
+});
+
+it.each(["playing", "paused"])(
+	"stops once when the preview is moved while the trim is %s",
+	async (state) => {
+		const { video, start } = await prepareCut();
+		await start();
+		if (state === "paused") await act(async () => visibility(true));
+		await act(async () => {
+			video.dispatchEvent(new Event("seeking"));
+			video.dispatchEvent(new Event("seeking"));
+			visibility(false);
+			await vi.advanceTimersByTimeAsync(30000);
+		});
+		expect(recorder.state).toBe("inactive");
+		expect(container.textContent).toContain(
+			"The video was moved while it was being trimmed. Try again.",
+		);
+		expect(button("Download Trimmed Video")).toBeUndefined();
+		expect(vi.mocked(trackEvent).mock.calls.map(([name]) => name)).toEqual([
+			"trimming_tool_trim_started",
+			"trimming_tool_trim_failed",
+		]);
+		expect(vi.getTimerCount()).toBe(0);
+	},
+);
+
+it.each(["frame", "ended", "return"])(
+	"checks for a pending seek before finishing on %s",
+	async (path) => {
+		safari();
+		const { video, start, draw } = await prepareCut();
+		vi.mocked(toolAudio.needsAudioTrack).mockResolvedValue(false);
+		await start();
+		if (path === "return") await act(async () => visibility(true));
+		await act(async () => {
+			vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+			video.currentTime = 20;
+			if (path === "frame") draw();
+			else if (path === "ended") video.dispatchEvent(new Event("ended"));
+			else visibility(false);
+			video.dispatchEvent(new Event("seeking"));
+			await vi.advanceTimersByTimeAsync(2000);
+		});
+		expect(container.textContent).toContain(
+			"The video was moved while it was being trimmed. Try again.",
+		);
+		expect(button("Download Trimmed Video")).toBeUndefined();
+		expect(recorder.requestData).not.toHaveBeenCalled();
+		expect(vi.mocked(trackEvent).mock.calls.map(([name]) => name)).toEqual([
+			"trimming_tool_trim_started",
+			"trimming_tool_trim_failed",
+		]);
+		expect(recorder.state).toBe("inactive");
+		expect(vi.getTimerCount()).toBe(0);
+	},
+);
+
+it("turns off picture in picture only during the trim", async () => {
+	const { video, start, draw } = await prepareCut();
+	expect(video.hasAttribute("disablepictureinpicture")).toBe(false);
+	await start();
+	expect(video.hasAttribute("disablepictureinpicture")).toBe(true);
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(video.hasAttribute("disablepictureinpicture")).toBe(false);
+});
+
+it("uses the same start deadline for a second seek", async () => {
+	const { video, start } = await prepareCut();
+	vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	await start();
+	await act(async () => vi.advanceTimersByTimeAsync(19000));
+	video.currentTime = 13;
+	await act(async () => video.dispatchEvent(new Event("seeked")));
+	await act(async () => vi.advanceTimersByTimeAsync(1000));
+	expect(video.play).not.toHaveBeenCalled();
+	expect(container.textContent).toContain("Trimming failed:");
+	expect(video.controls).toBe(true);
+	expect(container.querySelector(":disabled")).toBeNull();
+});
+
+it("allows a slow initial seek before recording", async () => {
+	const { video, start } = await prepareCut();
+	const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	await start();
+	await act(async () => vi.advanceTimersByTimeAsync(12000));
+	seeking.mockReturnValue(false);
+	await act(async () => video.dispatchEvent(new Event("seeked")));
+	expect(recordedStreams).toHaveLength(1);
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("stops before playback when the seek reaches the end of the video", async () => {
+	const { video, start } = await prepareCut();
+	const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	await start();
+	seeking.mockReturnValue(false);
+	vi.spyOn(video, "ended", "get").mockReturnValue(true);
+	vi.spyOn(FakeRecorder.prototype, "stop").mockImplementationOnce(function (
+		this: FakeRecorder,
+	) {
+		this.state = "inactive";
+		this.onstop?.();
+	});
+	await act(async () => video.dispatchEvent(new Event("seeked")));
+	expect(video.play).not.toHaveBeenCalled();
+	expectRecordingFailure();
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+it("bounds a seek that never completes", async () => {
+	const { video, start } = await prepareCut();
+	vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	await start();
+	await act(async () => vi.advanceTimersByTimeAsync(19999));
+	expect(button("Trim Video")).toBeUndefined();
+	await act(async () => vi.advanceTimersByTimeAsync(1));
+	expect(recordedStreams).toHaveLength(0);
+	expect(button("Trim Video")?.disabled).toBe(false);
+	expect(container.textContent).toContain("Trimming failed:");
+	expect(trackEvent).toHaveBeenCalledWith(
+		"trimming_tool_trim_failed",
+		expect.objectContaining({ wasHidden: false }),
+	);
+});
+
+it("waits to start if hidden during the seek", async () => {
+	const { video, start } = await prepareCut();
+	const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+	await start();
+	visibility(true);
+	seeking.mockReturnValue(false);
+	video.dispatchEvent(new Event("seeked"));
+	await act(async () => vi.advanceTimersByTimeAsync(60000));
+	expect(recordedStreams).toHaveLength(0);
+	await act(async () => visibility(false));
+	expect(recorder.state).toBe("recording");
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("starts cleanly after hiding before the recorder start event", async () => {
+	const { video, start } = await prepareCut();
+	vi.spyOn(FakeRecorder.prototype, "start").mockImplementationOnce(function (
+		this: FakeRecorder,
+	) {
+		this.state = "recording";
+	});
+	await start();
+	const discarded = recorder;
+	video.currentTime = 5.05;
+	await act(async () => visibility(true));
+	expect(discarded.state).toBe("inactive");
+	expect(button("Download Trimmed Video")).toBeUndefined();
+	await act(async () => visibility(false));
+	expect(recorder).not.toBe(discarded);
+	expect(video.currentTime).toBe(5);
+	expect(recorder.state).toBe("recording");
+});
+
+it.each(["event", "return"])(
+	"finishes once at the cut when the last frame is hidden and the end is seen on %s",
+	async (mode) => {
+		const { video, start } = await prepareCut();
+		await start();
+		video.currentTime = 14.99;
+		visibility(true);
+		video.currentTime = 15;
+		await act(async () => {
+			if (mode === "event") video.dispatchEvent(new Event("ended"));
+			visibility(false);
+		});
+		expect(video.play).toHaveBeenCalledOnce();
+		expect(recorder.state).toBe("inactive");
+		expect(button("Download Trimmed Video")).toBeDefined();
+	},
+);
+
+it("resumes the recorder before playback, even after another switch while play is pending", async () => {
+	const { video, start } = await prepareCut();
+	await start();
+	const pending = Promise.withResolvers<void>();
+	const play = vi.mocked(video.play);
+	play.mockImplementationOnce(() => pending.promise);
+	await act(async () => {
+		visibility(true);
+		visibility(false);
+	});
+	expect(recorder.state).toBe("recording");
+	expect(play).toHaveBeenCalledTimes(2);
+	visibility(true);
+	await act(async () => {
+		pending.resolve();
+		await vi.advanceTimersByTimeAsync(60000);
+	});
+	expect(recorder.state).toBe("paused");
+	await act(async () => visibility(false));
+	expect(recorder.state).toBe("recording");
+	expect(vi.getTimerCount()).toBeGreaterThan(0);
+});
+
+it.each(["blocked", "pending"])(
+	"discards the cut if playback is %s on return",
+	async (reason) => {
+		const { video, start } = await prepareCut();
+		await start();
+		visibility(true);
+		const play = vi.mocked(video.play);
+		if (reason === "blocked")
+			play.mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"));
+		else play.mockReturnValueOnce(new Promise(() => {}));
+		await act(async () => {
+			visibility(false);
+			await vi.advanceTimersByTimeAsync(4100);
+		});
+		expect(button("Download Trimmed Video")).toBeUndefined();
+		expect(button("Trim Video")?.disabled).toBe(false);
+		expect(container.textContent).toContain("Trimming failed:");
+		expect(recorder.state).toBe("inactive");
+		expect(trackEvent).toHaveBeenCalledWith(
+			"trimming_tool_trim_failed",
+			expect.objectContaining({ wasHidden: true }),
+		);
+	},
+);
+
+function safari() {
+	vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+		"Version/27.0 Mobile Safari/605.1.15",
+	);
+}
+
+it("discards a Safari cut with sound once and keeps the selection", async () => {
+	safari();
+	const { video, start } = await prepareCut();
+	const close = vi.spyOn(FakeAudioContext.prototype, "close");
+	const seek = vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set");
+	video.playbackRate = 0.5;
+	await start();
+	await act(async () => visibility(true));
+	await act(async () => visibility(false));
+	expect(container.textContent).toContain(
+		"Trimming failed: The video stopped because you left this tab. Keep it open and try again.",
+	);
+	expect(container.textContent).toContain("0:05 to 0:15");
+	expect(button("Download Trimmed Video")).toBeUndefined();
+	expect(button("Trim Video")?.disabled).toBe(false);
+	expect(recorder.state).toBe("inactive");
+	expect(trackEvent).toHaveBeenCalledWith(
+		"trimming_tool_trim_failed",
+		expect.objectContaining({ wasHidden: true }),
+	);
+	const fresh = container.querySelector("video");
+	expect(fresh).not.toBe(video);
+	expect(fresh?.src).toBe(video.src);
+	seek.mockClear();
+	expect(close).toHaveBeenCalledOnce();
+	await act(async () => {
+		fresh?.dispatchEvent(new Event("loadedmetadata"));
+	});
+	expect(container.textContent).toContain("0:05 to 0:15");
+	expect(
+		vi
+			.mocked(trackEvent)
+			.mock.calls.filter(([event]) => event === "trimming_tool_file_selected"),
+	).toHaveLength(0);
+	expect(seek).toHaveBeenCalledWith(5);
+	expect(fresh?.playbackRate).toBe(0.5);
+	await start();
+	expect(recordedStreams).toHaveLength(2);
+	expect(recordedStreams[1]?.tracks).toContainEqual({ kind: "audio" });
+});
+
+it.each([
+	["mp4", true, "video/mp4"],
+	["mp4", false, "video/mp4"],
+	["webm", true, "video/webm;codecs=vp9,opus"],
+	["webm", false, "video/webm;codecs=vp9"],
+] as const)(
+	"uses the matching type for %s with audio %s",
+	async (ext, withAudio, expected) => {
+		root.render(createElement(TrimmingTool));
+		await selectVideo(`numbers.${ext}`);
+		vi.mocked(toolAudio.needsAudioTrack).mockResolvedValue(withAudio);
+		await trim();
+		expect(recorder.mimeType).toBe(expected);
+		expect(recorder.requestData).not.toHaveBeenCalled();
+		expect(
+			recordedStreams[0]?.tracks.some((track) => track.kind === "audio"),
+		).toBe(withAudio);
+	},
+);
+
+it("waits for metadata and keeps the sound when retrying at once in Safari", async () => {
+	safari();
+	const { start } = await prepareCut();
+	await start();
+	await act(async () => visibility(true));
+	await act(async () => visibility(false));
+	const fresh = container.querySelector("video") as HTMLVideoElement;
+	const ready = vi.spyOn(fresh, "readyState", "get").mockReturnValue(0);
+	Object.defineProperty(fresh, "webkitAudioDecodedByteCount", { value: 0 });
+	const capture = vi.spyOn(HTMLCanvasElement.prototype, "captureStream");
+	await start();
+	expect(capture).not.toHaveBeenCalled();
+	ready.mockReturnValue(2);
+	await act(async () => {
+		fresh.dispatchEvent(new Event("loadedmetadata"));
+	});
+	expect(recordedStreams).toHaveLength(2);
+	expect(recordedStreams[1]?.tracks).toContainEqual({ kind: "audio" });
+	expect(container.textContent).toContain("0:05 to 0:15");
+});
+
+it("stops waiting if the new preview never loads", async () => {
+	const { video, start } = await prepareCut();
+	vi.spyOn(video, "readyState", "get").mockReturnValue(0);
+	await start();
+	await act(async () => vi.advanceTimersByTimeAsync(20001));
+	expect(recordedStreams).toHaveLength(0);
+	expect(button("Trim Video")?.disabled).toBe(false);
+	expect(container.textContent).toContain(
+		"Trimming failed: Could not load the video. Try again.",
+	);
+});
+
+it("keeps Opus for Firefox when an unreadable file gets a silent audio track", async () => {
+	vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Firefox/159.0");
+	vi.mocked(toolAudio.needsAudioTrack).mockRestore();
+	root.render(createElement(TrimmingTool));
+	await selectVideo("unknown.webm");
+	await trim();
+	expect(recordedStreams[0]?.tracks).toContainEqual({ kind: "audio" });
+	expect(recorder.mimeType).toBe("video/webm;codecs=vp9,opus");
+});
+
+it("ignores an extra visible event while recording", async () => {
+	const { video, start } = await prepareCut();
+	await start();
+	visibility(false);
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("clears the timer and listeners when the recorder stops itself", async () => {
+	const { video, start } = await prepareCut();
+	await start();
+	await act(async () => {
+		recorder.stop();
+		expect(vi.getTimerCount()).toBe(0);
+		visibility(true);
+		visibility(false);
+	});
+	await act(async () => vi.advanceTimersByTimeAsync(30000));
+	expect(video.play).toHaveBeenCalledOnce();
+	expectRecordingFailure();
+});
+
+function expectRecordingFailure() {
+	expect(button("Download Trimmed Video")).toBeUndefined();
+	expect(container.textContent).toContain(
+		"Trimming failed: This browser couldn't record the video. Try another browser.",
+	);
+	expect(vi.mocked(trackEvent).mock.calls.map(([name]) => name)).toEqual([
+		"trimming_tool_trim_started",
+		"trimming_tool_trim_failed",
+	]);
+}
+
+it("reports a recorder error once and keeps only its name", async () => {
+	const { start } = await prepareCut();
+	await start();
+	await act(async () => {
+		recorder.onerror?.(
+			Object.assign(new Event("error"), {
+				error: new DOMException("private text", "EncodingError"),
+			}),
+		);
+		recorder.stop();
+	});
+	expectRecordingFailure();
+	expect(trackEvent).toHaveBeenCalledWith(
+		"trimming_tool_trim_failed",
+		expect.objectContaining({ recorderErrorName: "EncodingError" }),
+	);
+	expect(JSON.stringify(vi.mocked(trackEvent).mock.calls)).not.toContain(
+		"private text",
+	);
+});
+
+it("requires a nonempty recording to finish", async () => {
+	const { video, start, draw } = await prepareCut();
+	await start();
+	vi.spyOn(recorder, "stop").mockImplementationOnce(() => {
+		recorder.state = "inactive";
+		recorder.ondataavailable?.({ data: new Blob() });
+		recorder.onstop?.();
+	});
+	video.currentTime = 15;
+	await act(async () => draw());
+	expectRecordingFailure();
+});
+
+it("waits for audio setup before capturing the canvas", async () => {
+	const { start } = await prepareCut();
+	const capture = vi.spyOn(HTMLCanvasElement.prototype, "captureStream");
+	vi.spyOn(toolAudio, "startToolAudio").mockRejectedValueOnce(
+		new Error(toolAudio.audioCaptureError),
+	);
+	await start();
+	expect(container.textContent).toContain(toolAudio.audioCaptureError);
+	expect(capture).not.toHaveBeenCalled();
+});
+
+it("gives the preview a new loading limit when the tab returns", async () => {
+	const { video, start } = await prepareCut();
+	vi.spyOn(video, "readyState", "get").mockReturnValue(0);
+	await start();
+	await act(async () => vi.advanceTimersByTimeAsync(18000));
+	visibility(true);
+	await act(async () => vi.advanceTimersByTimeAsync(25000));
+	visibility(false);
+	await act(async () => vi.advanceTimersByTimeAsync(19999));
+	expect(button("Trim Video")).toBeUndefined();
+	await act(async () => vi.advanceTimersByTimeAsync(1));
+	expect(container.textContent).toContain(
+		"Could not load the video. Try again.",
+	);
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+it("resumes a silent Safari trim", async () => {
+	safari();
+	const { start } = await prepareCut();
+	vi.mocked(toolAudio.needsAudioTrack).mockResolvedValue(false);
+	await start();
+	visibility(true);
+	expect(recorder.state).toBe("paused");
+	await act(async () => visibility(false));
+	expect(recorder.state).toBe("recording");
+});
+
+it("pauses the source and keeps drawing until Safari sends the last piece", async () => {
+	safari();
+	const { video, start, draw } = await prepareCut();
+	await start();
+	vi.mocked(video.pause).mockClear();
+	recorder.requestData.mockImplementation(() => {
+		expect(video.pause).toHaveBeenCalledOnce();
+	});
+	video.currentTime = 15;
+	await act(async () => {
+		draw();
+		draw();
+	});
+	expect(recorder.requestData).toHaveBeenCalledOnce();
+	expect(recorder.state).toBe("recording");
+	expect(button("Download Trimmed Video")).toBeUndefined();
+	await act(async () => {
+		recorder.ondataavailable?.({ data: new Blob(["tail"]) });
+	});
+	expect(recorder.state).toBe("inactive");
+	expect(button("Download Trimmed Video")).toBeDefined();
+});
+
+it("redraws only the canvas if the source clock passes the cut during the Safari flush", async () => {
+	safari();
+	const { video, start, draw } = await prepareCut();
+	const ctx = document.createElement("canvas").getContext("2d");
+	if (!ctx) throw new Error("Expected a canvas");
+	await start();
+	video.currentTime = 14.99;
+	draw();
+	expect(ctx.drawImage).toHaveBeenLastCalledWith(
+		video,
+		0,
+		0,
+		ctx?.canvas.width,
+		ctx?.canvas.height,
+	);
+	vi.mocked(ctx.drawImage).mockClear();
+	await act(async () => {
+		video.currentTime = 15.056;
+		draw();
+		video.currentTime = 15.1;
+		draw();
+	});
+	expect(ctx.drawImage).toHaveBeenCalledTimes(2);
+	for (const [source] of vi.mocked(ctx.drawImage).mock.calls)
+		expect(source).toBe(ctx.canvas);
+	await act(async () => {
+		recorder.ondataavailable?.({ data: new Blob(["tail"]) });
+	});
+	expect(button("Download Trimmed Video")).toBeDefined();
+});
+
+it("stops after a second if Safari never sends the requested piece", async () => {
+	safari();
+	const { video, start, draw } = await prepareCut();
+	vi.mocked(toolAudio.needsAudioTrack).mockResolvedValue(false);
+	await start();
+	video.currentTime = 15;
+	await act(async () => {
+		draw();
+		vi.advanceTimersByTime(999);
+	});
+	expect(recorder.state).toBe("recording");
+	await act(async () => {
+		vi.advanceTimersByTime(1);
+	});
+	expect(recorder.state).toBe("inactive");
+	expect(button("Download Trimmed Video")).toBeDefined();
+});
+
+it("keeps the file if Safari with audio is hidden while flushing", async () => {
+	safari();
+	const { video, start, draw } = await prepareCut();
+	await start();
+	video.currentTime = 15;
+	await act(async () => {
+		draw();
+		visibility(true);
+		recorder.ondataavailable?.({ data: new Blob() });
+	});
+	expect(button("Download Trimmed Video")).toBeDefined();
+	expect(trackEvent).not.toHaveBeenCalledWith(
+		"trimming_tool_trim_failed",
+		expect.anything(),
+	);
+});
+
+it("stops silently when Safari closes during the flush", async () => {
+	safari();
+	const { video, start, draw } = await prepareCut();
+	await start();
+	video.currentTime = 15;
+	await act(async () => {
+		draw();
+		window.dispatchEvent(new Event("pagehide"));
+		vi.advanceTimersByTime(1200);
+	});
+	expect(recorder.state).toBe("inactive");
+	expect(button("Download Trimmed Video")).toBeUndefined();
+	expect(trackEvent).not.toHaveBeenCalledWith(
+		"trimming_tool_trim_failed",
+		expect.anything(),
+	);
+});
+
+it("stops immediately if Safari cannot request a final piece", async () => {
+	safari();
+	const { video, start, draw } = await prepareCut();
+	await start();
+	recorder.requestData.mockImplementation(() => {
+		throw new DOMException("inactive");
+	});
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(button("Download Trimmed Video")).toBeDefined();
+});
+
+it.each(["file change", "unmount"])(
+	"stops a paused recorder and ignores a later return after %s",
+	async (action) => {
+		const { video, start } = await prepareCut();
+		await start();
+		visibility(true);
+		expect(recorder.state).toBe("paused");
+		await act(async () => {
+			if (action === "unmount") {
+				root.unmount();
+				root = createRoot(container);
+			} else button("Choose Different Video")?.click();
+		});
+		await act(async () => visibility(false));
+		expect(recorder.state).toBe("inactive");
+		expect(video.play).toHaveBeenCalledOnce();
+		expect(button("Download Trimmed Video")).toBeUndefined();
+		expect(trackEvent).not.toHaveBeenCalledWith(
+			"trimming_tool_trim_completed",
+			expect.anything(),
+		);
+	},
+);

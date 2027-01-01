@@ -37,6 +37,9 @@ const roleOptions = [
 	{ value: "admin", label: "Admin" },
 ];
 
+// The most `sendOrganizationInvites` accepts in one call.
+const MAX_INVITES_PER_SEND = 50;
+
 export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 	const router = useRouter();
 	const { activeOrganization } = useDashboardContext();
@@ -170,6 +173,12 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 
 		setInviteEmails(nextInviteEmails);
 		setEmailInput("");
+		if (nextInviteEmails.length > MAX_INVITES_PER_SEND) {
+			toast.error(
+				`Cannot send more than ${MAX_INVITES_PER_SEND} invites at once`,
+			);
+			return;
+		}
 		sendInvites.mutate(nextInviteEmails);
 	};
 

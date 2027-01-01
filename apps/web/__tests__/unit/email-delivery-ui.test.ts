@@ -254,6 +254,36 @@ describe("invitation email delivery messages", () => {
 		);
 	};
 
+	it.each([50, 51])(
+		"sends at most 50 invites at once (%i people)",
+		async (count) => {
+			const emails = Array.from(
+				{ length: count },
+				(_, index) => `person${index}@example.com`,
+			);
+			mocks.invites.mockResolvedValue({
+				success: true,
+				failedEmails: [],
+				skippedEmails: [],
+				pendingEmails: [],
+				addedEmails: [],
+				sentEmails: emails,
+			});
+			await inviteByEmail(emails.join(", "));
+			if (count > 50) {
+				expect(mocks.invites).not.toHaveBeenCalled();
+				expect(mocks.toast.error).toHaveBeenCalledWith(
+					"Cannot send more than 50 invites at once",
+				);
+				expect(mocks.close).not.toHaveBeenCalledWith(false);
+				expect(document.body.textContent).toContain(emails[count - 1]);
+			} else {
+				expect(mocks.invites).toHaveBeenCalledOnce();
+				expect(mocks.toast.error).not.toHaveBeenCalled();
+			}
+		},
+	);
+
 	it("reports people added without email even when the dialog is closed meanwhile", async () => {
 		const adding =
 			Promise.withResolvers<
