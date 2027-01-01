@@ -173,7 +173,7 @@ pub(crate) fn convert_or_scale(
 mod avx2 {
     use std::arch::x86_64::*;
 
-    use super::super::rgb_to_yuv::row_bands;
+    use super::super::rgb_to_yuv::{row_bands, run_banded};
     use super::{Job, Packed422};
 
     #[target_feature(enable = "avx2")]
@@ -191,15 +191,9 @@ mod avx2 {
     unsafe fn run<const NV12: bool>(job: &Job) {
         unsafe {
             match row_bands(job.width, job.height, 3840 * 2160) {
-                Some(bands) => {
-                    std::thread::scope(|scope| {
-                        for (y0, y1) in bands {
-                            scope.spawn(move || {
-                                convert_frame_rows::<NV12>(job, y0, y1);
-                            });
-                        }
-                    });
-                }
+                Some(bands) => run_banded(&bands, |y0, y1| {
+                    convert_frame_rows::<NV12>(job, y0, y1);
+                }),
                 None => convert_frame_rows::<NV12>(job, 0, job.height),
             }
         }
@@ -676,6 +670,7 @@ mod tests {
             (320, 180),
             (1918, 1082),
             (1920, 1080),
+            (3840, 2160),
         ];
         for format in [Pixel::UYVY422, Pixel::YUYV422] {
             for (width, height) in sizes {
