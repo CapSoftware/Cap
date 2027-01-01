@@ -139,11 +139,18 @@ export async function verifyVideoPassword(
 			spacePasswords,
 		});
 
-		for (const passwordHash of passwordHashes) {
-			const valid = await verifyPlainPassword(passwordHash, password);
-			if (valid) {
-				await setVerifiedPasswordCookie(passwordHash);
-				return { success: true, value: "Password verified" };
+		// Space passwords are saved trimmed, so a pasted one with stray spaces
+		// is checked trimmed once the exact input matched nothing.
+		const trimmed = password.trim();
+		const candidates =
+			trimmed !== password && trimmed !== "" ? [password, trimmed] : [password];
+		for (const candidate of candidates) {
+			for (const passwordHash of passwordHashes) {
+				const valid = await verifyPlainPassword(passwordHash, candidate);
+				if (valid) {
+					await setVerifiedPasswordCookie(passwordHash);
+					return { success: true, value: "Password verified" };
+				}
 			}
 		}
 
