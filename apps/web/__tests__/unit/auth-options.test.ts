@@ -476,6 +476,34 @@ describe("authOptions", () => {
 		);
 	});
 
+	it("only charges accepted code requests, once and separately from verification", async () => {
+		const onEmailVerificationRequest = vi.fn(
+			async () => "/login?error=EmailRateLimited",
+		);
+		const { signIn } = callbacksFor(
+			authOptions(undefined, { onEmailVerificationRequest }),
+		);
+		const user = { id: "person", email: "Person@example.com" };
+		const account: Account = {
+			provider: "email",
+			providerAccountId: user.email,
+			type: "email",
+		};
+		env.CAP_BLOCKED_SIGNUP_DOMAINS = "example.com";
+		await expect(
+			signIn({ user, account, email: { verificationRequest: true } }),
+		).resolves.toBe("/login?error=SignupBlocked");
+		expect(onEmailVerificationRequest).not.toHaveBeenCalled();
+		env.CAP_BLOCKED_SIGNUP_DOMAINS = undefined;
+		await expect(
+			signIn({ user, account, email: { verificationRequest: true } }),
+		).resolves.toBe("/login?error=EmailRateLimited");
+		await expect(signIn({ user, account })).resolves.toBe(true);
+		expect(onEmailVerificationRequest).toHaveBeenCalledExactlyOnceWith(
+			"person@example.com",
+		);
+	});
+
 	it("sends blocked domains and addresses to the login page with SignupBlocked", async () => {
 		env.CAP_BLOCKED_SIGNUP_DOMAINS = "blocked.example, someone@other.example";
 		const callbacks = callbacksFor(authOptions(CONTEXT));

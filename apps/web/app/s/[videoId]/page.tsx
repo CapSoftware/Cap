@@ -630,7 +630,7 @@ async function AuthorizedContent({
 	// slowest one instead of the sum of all of them.
 	const spacesDataPromise: Promise<Spaces[] | null> =
 		user && user.id === video.owner.id
-			? getDashboardSpacesData(user).catch((error) => {
+			? getDashboardSpacesData(user, video.orgId).catch((error) => {
 					console.error(
 						"Failed to fetch spaces data for sharing dialog:",
 						error,
@@ -1134,7 +1134,7 @@ async function AuthorizedContent({
 			isPro: ownerIsPro,
 			image: resolvedImages.owner,
 		},
-		sharedOrganizations: sharedOrganizations,
+		sharedOrganizations: viewerIsOwner ? sharedOrganizations : [],
 		password: null,
 		folderId: user?.id === video.owner.id ? video.folderId : null,
 		orgSettings: withoutWorkspaceCallToAction(video.orgSettings),
@@ -1143,8 +1143,10 @@ async function AuthorizedContent({
 		shareableLinkIconUrl: resolvedImages.shareableLink,
 		settings: rules.settings,
 		hasInheritedPassword: rules.hasInheritedPassword,
-		inheritedPasswordSources: rules.inheritedPasswordSources,
-		inheritedSpaceSettings: rules.inheritedSettings,
+		inheritedPasswordSources: viewerIsOwner
+			? rules.inheritedPasswordSources
+			: [],
+		inheritedSpaceSettings: viewerIsOwner ? rules.inheritedSettings : {},
 		callToAction: resolvedCallToAction?.callToAction ?? null,
 		callToActionSource: viewerIsOwner
 			? (resolvedCallToAction?.source ?? null)
@@ -1221,7 +1223,7 @@ async function AuthorizedContent({
 						sharedOrganizations={
 							videoWithOrganizationInfo.sharedOrganizations || []
 						}
-						sharedSpaces={sharedSpaces}
+						sharedSpaces={viewerIsOwner ? sharedSpaces : []}
 						viewerCount={viewerCount}
 						spacesData={spacesData}
 						branding={getSharePageBranding(videoWithOrganizationInfo)}

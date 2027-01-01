@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { authOptions } from "@cap/database/auth/auth-options";
+import { type AuthHooks, authOptions } from "@cap/database/auth/auth-options";
 import {
 	isBlockedAccountEmail,
 	isEmailAllowedForSignup,
@@ -140,6 +140,7 @@ async function callNextAuth(request: {
 	nextauth: string[];
 	query?: Record<string, string>;
 	body?: Record<string, string>;
+	hooks?: AuthHooks;
 }) {
 	let redirect = "";
 	const headers = new Map<string, unknown>();
@@ -166,13 +167,14 @@ async function callNextAuth(request: {
 			headers: { host: "cap.example" },
 		} as never,
 		response as never,
-		authOptions(),
+		authOptions(undefined, request.hooks),
 	);
 	return redirect;
 }
 
-const requestCode = (email: string) =>
+const requestCode = (email: string, hooks?: AuthHooks) =>
 	callNextAuth({
+		hooks,
 		method: "POST",
 		nextauth: ["signin", "email"],
 		body: {
@@ -206,6 +208,22 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("email sign-in identifiers", () => {
+	it("lets the provider pause delivery before it creates or sends a code", async () => {
+		const onEmailVerificationRequest = vi.fn(
+			async () => "/login?error=EmailRateLimited",
+		);
+		const redirect = await requestCode(" Person@Example.COM ", {
+			onEmailVerificationRequest,
+		});
+		expect(onEmailVerificationRequest).toHaveBeenCalledOnce();
+		expect(onEmailVerificationRequest).toHaveBeenCalledWith(
+			"person@example.com",
+		);
+		expect(redirect).toContain("error=EmailRateLimited");
+		expect(mocks.tokens).toEqual([]);
+		expect(mocks.sentTo).toEqual([]);
+	});
+
 	it.each([
 		["an ASCII address", "Me@Blocked.example"],
 		["a fullwidth at sign", `me${FULLWIDTH_AT}blocked.example`],

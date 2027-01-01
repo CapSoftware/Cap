@@ -1,7 +1,7 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import { resolveMediaDuration } from "@/lib/media-duration";
 import { formatClock } from "@/lib/player-time";
@@ -16,6 +16,14 @@ import {
 	recordingError,
 	selectToolRecorderConfig,
 } from "@/lib/tool-recorder-mime";
+import {
+	type FileRead,
+	isAndroid,
+	isUnreadable,
+	readFileStart,
+	readFileStartSoon,
+	unreadableFileMessage,
+} from "@/lib/unreadable-file";
 
 const SPEED_OPTIONS = [
 	{ value: 0.25, label: "0.25x (Very Slow)" },
@@ -142,6 +150,7 @@ export const SpeedController = () => {
 	const [progress, setProgress] = useState(0);
 	const [outputUrl, setOutputUrl] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [offerFiles, setOfferFiles] = useState(false);
 	const [isDragging, setIsDragging] = useState(false);
 	const [selectedSpeed, setSelectedSpeed] = useState<number>(1.5);
 	const [videoInfo, setVideoInfo] = useState<{
@@ -153,6 +162,12 @@ export const SpeedController = () => {
 	const [selectedMimeType, setSelectedMimeType] = useState<string>("");
 
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const filesInputRef = useRef<HTMLInputElement>(null);
+	const choiceRef = useRef<{
+		picker?: "photos" | "files";
+		fileReadWhenChosen?: FileRead;
+		previewOpened?: boolean;
+	}>({});
 	const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
 	const videoRef = useRef<HTMLVideoElement | null>(null);
 	const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -162,14 +177,20 @@ export const SpeedController = () => {
 	const outputUrlRef = useRef<string | null>(null);
 	outputUrlRef.current = outputUrl;
 
-	const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+	const handleFileChange = (
+		e: React.ChangeEvent<HTMLInputElement>,
+		picker: "photos" | "files",
+	) => {
 		const selectedFile = e.target.files?.[0];
 		if (selectedFile) {
-			validateAndSetFile(selectedFile);
+			validateAndSetFile(selectedFile, isAndroid() ? picker : undefined);
 		}
 	};
 
-	const validateAndSetFile = (selectedFile: File) => {
+	const validateAndSetFile = (
+		selectedFile: File,
+		picker?: "photos" | "files",
+	) => {
 		if (isProcessing) return;
 
 		setError(null);
@@ -198,15 +219,28 @@ export const SpeedController = () => {
 			return;
 		}
 
+		choiceRef.current = { picker };
+		setOfferFiles(false);
 		setFile(selectedFile);
 		trackEvent("speed_controller_file_selected", {
 			fileSize: selectedFile.size,
 			fileType: selectedFile.type,
+			picker,
 		});
 	};
 
+	const discardUnreadableFile = useCallback(() => {
+		choiceRef.current = {};
+		setFile(null);
+		setError(unreadableFileMessage());
+		setOfferFiles(isAndroid());
+		// Lets the same file be chosen again.
+		if (fileInputRef.current) fileInputRef.current.value = "";
+	}, []);
+
 	useEffect(() => {
 		if (!file) return;
+		const choice = choiceRef.current;
 		const videoElement = document.createElement("video");
 		const url = URL.createObjectURL(file);
 		const controller = new AbortController();
@@ -222,6 +256,7 @@ export const SpeedController = () => {
 		};
 		videoElement.preload = "metadata";
 		videoElement.onloadedmetadata = async () => {
+			choice.previewOpened = true;
 			const dimensions = `${videoElement.videoWidth}x${videoElement.videoHeight}`;
 			setVideoInfo({ dimensions, duration: null });
 			const duration = await resolveMediaDuration(videoElement, {
@@ -236,10 +271,30 @@ export const SpeedController = () => {
 			}
 			dispose();
 		};
-		videoElement.onerror = dispose;
+		videoElement.onerror = () => {
+			choice.previewOpened = false;
+			dispose();
+		};
 		videoElement.src = url;
-		return dispose;
-	}, [file]);
+		const lastAttempt = durationReadRef.current;
+		let replaced = false;
+		void readFileStart(file).then((fileRead) => {
+			choice.fileReadWhenChosen = fileRead;
+			if (replaced || !isUnreadable(fileRead)) return;
+			// Once processing has started, its own failure shows the message.
+			if (durationReadRef.current !== lastAttempt) return;
+			trackEvent("speed_controller_file_unreadable", {
+				fileSize: file.size,
+				fileType: file.type,
+				...choice,
+			});
+			discardUnreadableFile();
+		});
+		return () => {
+			replaced = true;
+			dispose();
+		};
+	}, [file, discardUnreadableFile]);
 
 	useEffect(() => () => durationReadRef.current?.abort(), []);
 	useEffect(() => {
@@ -350,6 +405,12 @@ export const SpeedController = () => {
 			}
 			console.error("Detailed processing error:", err);
 
+			const choice = choiceRef.current;
+			const fileRead =
+				err instanceof VideoLoadError
+					? await readFileStartSoon(file)
+					: undefined;
+
 			let errorMessage = "Processing failed: ";
 			if (err instanceof VideoLoadError) {
 				errorMessage += err.displayMessage;
@@ -361,7 +422,8 @@ export const SpeedController = () => {
 				errorMessage += "Unknown error occurred during processing";
 			}
 
-			setError(errorMessage);
+			if (isUnreadable(fileRead)) discardUnreadableFile();
+			else setError(errorMessage);
 
 			trackEvent("speed_controller_action_failed", {
 				action,
@@ -375,6 +437,8 @@ export const SpeedController = () => {
 				...retry,
 				retryErrorName,
 				speedFactor: selectedSpeed,
+				...choice,
+				fileRead,
 			});
 		} finally {
 			setIsProcessing(false);
@@ -621,6 +685,7 @@ export const SpeedController = () => {
 							wasHidden: tab.wasHidden,
 							recorderType: selectedMimeType,
 							speedFactor: selectedSpeed,
+							picker: choiceRef.current.picker,
 						});
 
 						videoRef.current = null;
@@ -1022,7 +1087,7 @@ export const SpeedController = () => {
 					type="file"
 					accept="video/*"
 					className="hidden"
-					onChange={handleFileChange}
+					onChange={(e) => handleFileChange(e, "photos")}
 					disabled={isProcessing}
 					ref={fileInputRef}
 				/>
@@ -1090,6 +1155,28 @@ export const SpeedController = () => {
 			{error && (
 				<div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg text-red-600">
 					{error}
+					{offerFiles && (
+						<>
+							<input
+								type="file"
+								className="hidden"
+								onChange={(e) => handleFileChange(e, "files")}
+								ref={filesInputRef}
+							/>
+							<Button
+								variant="white"
+								onClick={() => {
+									const input = filesInputRef.current;
+									if (!input) return;
+									input.value = "";
+									input.click();
+								}}
+								className="mt-3 w-full"
+							>
+								Choose from files
+							</Button>
+						</>
+					)}
 				</div>
 			)}
 

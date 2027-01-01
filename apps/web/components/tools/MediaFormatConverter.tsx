@@ -222,6 +222,12 @@ export const MediaFormatConverter = ({
 		return url;
 	};
 
+	const clearOutput = () => {
+		revokeOutputUrl();
+		setOutputUrl(null);
+		recordedChunksRef.current = [];
+	};
+
 	useEffect(() => {
 		return () => {
 			conversionIdRef.current += 1;
@@ -303,9 +309,7 @@ export const MediaFormatConverter = ({
 
 		setError(null);
 		setFile(null);
-		revokeOutputUrl();
-		setOutputUrl(null);
-		recordedChunksRef.current = [];
+		clearOutput();
 
 		const expectedMimeType = getMimeType(currentSourceFormat);
 
@@ -1073,7 +1077,11 @@ export const MediaFormatConverter = ({
 			{currentTargetFormat === "gif" && (
 				<div className="mb-6 border border-gray-200 rounded-lg p-4">
 					<h3 className="text-lg font-medium mb-3">GIF Settings</h3>
-					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+					<fieldset
+						disabled={isConverting}
+						onChange={clearOutput}
+						className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+					>
 						<div>
 							<label className="block text-sm font-medium text-gray-700 mb-1">
 								Quality (Lower is better)
@@ -1150,7 +1158,7 @@ export const MediaFormatConverter = ({
 								Dithering can improve color appearance but may introduce noise
 							</p>
 						</div>
-					</div>
+					</fieldset>
 				</div>
 			)}
 

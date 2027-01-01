@@ -5,7 +5,7 @@ use cap_project::{
     StudioRecordingStatus,
 };
 use cap_rendering::ProjectRecordingsMeta;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{OutputFormat, write_json};
 
@@ -76,13 +76,31 @@ pub(crate) fn lock_failed_studio(
     Ok(None)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExactAspectRatio {
+    aspect_ratio_exact: cap_project::AspectRatio,
+}
+
+fn parse_config(json: &str) -> Result<cap_project::ProjectConfiguration, serde_json::Error> {
+    let mut config: cap_project::ProjectConfiguration = serde_json::from_str(json)?;
+    // A saved file keeps a ratio older versions do not know in
+    // `aspectRatioExact`. It is stale if `aspectRatio` no longer matches it.
+    if let Ok(ExactAspectRatio { aspect_ratio_exact }) = serde_json::from_str(json)
+        && config.aspect_ratio == Some(aspect_ratio_exact.legacy())
+    {
+        config.aspect_ratio = Some(aspect_ratio_exact);
+    }
+    Ok(config)
+}
+
 pub fn config_set(
     project_path: PathBuf,
     settings_json: &str,
     format: OutputFormat,
 ) -> Result<(), String> {
-    let config: cap_project::ProjectConfiguration = serde_json::from_str(settings_json)
-        .map_err(|e| format!("Invalid project config JSON: {e}"))?;
+    let config =
+        parse_config(settings_json).map_err(|e| format!("Invalid project config JSON: {e}"))?;
     let meta = RecordingMeta::load_for_project(&project_path)
         .map_err(|e| format!("Failed to load recording meta: {e}"))?;
     let _ownership = lock_failed_studio(&meta)?;

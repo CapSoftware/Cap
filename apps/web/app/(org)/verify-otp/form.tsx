@@ -84,9 +84,13 @@ export function VerifyOTPForm({
 			if (otpCode.length !== 6) throw "Please enter a complete 6-digit code";
 			const nextPath = getNextPath();
 
-			await fetch(
+			const verification = await fetch(
 				`/api/auth/callback/email?email=${encodeURIComponent(normalizedEmail)}&token=${encodeURIComponent(otpCode)}&callbackUrl=${encodeURIComponent(nextPath)}`,
+				{ headers: { accept: "application/json" } },
 			);
+			if (verification.status === 429) {
+				throw "Too many sign-in attempts. Try the same code in a few minutes. If it expires, request a new one.";
+			}
 
 			const sessionRes = await fetch("/api/auth/session");
 			const session = await sessionRes.json();
@@ -146,6 +150,9 @@ export function VerifyOTPForm({
 				redirect: false,
 			});
 
+			if (result?.error === "EmailRateLimited") {
+				throw "Too many requests. Wait up to 10 minutes before requesting another code.";
+			}
 			if (result?.error) {
 				// NextAuth returns generic "EmailSignin" error for all email errors
 				throw "Please wait 30 seconds before requesting a new code";
