@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	getPublicCollectionPageData: vi.fn(),
+	pager: undefined as
+		| { currentPage: number; hrefForPage: (page: number) => string }
+		| undefined,
 }));
 
 vi.mock("@/lib/public-collections", () => ({
@@ -24,7 +27,13 @@ vi.mock("@/components/PublicCapCard", () => ({
 	PublicCapCard: () => "[video]",
 }));
 vi.mock("@/app/(org)/dashboard/caps/components/CapPagination", () => ({
-	CapPagination: () => "[pagination]",
+	CapPagination: (props: {
+		currentPage: number;
+		hrefForPage: (page: number) => string;
+	}) => {
+		mocks.pager = props;
+		return "[pagination]";
+	},
 }));
 vi.mock("@/app/c/[id]/CollectionCopyLinkButton", () => ({
 	CollectionCopyLinkButton: () => null,
@@ -82,6 +91,7 @@ const render = async (page: number, totalCount: number, videos: number) => {
 
 beforeEach(() => {
 	mocks.getPublicCollectionPageData.mockReset();
+	mocks.pager = undefined;
 });
 
 describe("public collection page past its last page", () => {
@@ -97,6 +107,14 @@ describe("public collection page past its last page", () => {
 			empty: false,
 			pagination: true,
 		});
+	});
+
+	it("points every link past the end back to the last page", async () => {
+		await render(9, 12, 0);
+		expect(mocks.pager?.hrefForPage(8)).toBe("/c/collection-1");
+		await render(5, 20, 0);
+		expect(mocks.pager?.hrefForPage(4)).toBe("/c/collection-1?page=2");
+		expect(mocks.pager?.hrefForPage(1)).toBe("/c/collection-1");
 	});
 
 	it("paginates a full first page and leaves a single page alone", async () => {

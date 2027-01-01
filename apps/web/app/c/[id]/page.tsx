@@ -331,7 +331,10 @@ function CollectionContent({
 						currentPage={data.currentPage}
 						totalPages={data.totalPages}
 						hrefForPage={(targetPage) =>
-							getPublicCollectionHref(data.collection.id, targetPage)
+							getPublicCollectionHref(
+								data.collection.id,
+								Math.min(targetPage, Math.max(data.totalPages, 1)),
+							)
 						}
 					/>
 				</div>
