@@ -1,10 +1,28 @@
-import { startToolAudio } from "@/lib/tool-audio";
+import { audioCaptureError, startToolAudio } from "@/lib/tool-audio";
 import { recordingError } from "@/lib/tool-recorder-mime";
 import { waitForVideoEvent } from "@/lib/wait-for-video-event";
 
-export class TrimRecordingError extends Error {
+export class TrimError extends Error {
+	constructor(
+		readonly reason:
+			| "load"
+			| "format"
+			| "seek"
+			| "moved"
+			| "hidden"
+			| "timeout"
+			| "canvas"
+			| "audio"
+			| "recorder",
+		message: string,
+	) {
+		super(message);
+	}
+}
+
+export class TrimRecordingError extends TrimError {
 	constructor(event?: Event) {
-		super(recordingError);
+		super("recorder", recordingError);
 		const error = event && "error" in event ? event.error : null;
 		if (error instanceof DOMException) this.recorderErrorName = error.name;
 	}
@@ -84,7 +102,8 @@ export function recordTrim({
 			fail(signal.reason ?? new DOMException("Cancelled", "AbortError"));
 		const timedOut = () =>
 			fail(
-				new Error(
+				new TrimError(
+					"timeout",
 					"Could not continue trimming. Keep this tab open and try again.",
 				),
 			);
@@ -143,7 +162,11 @@ export function recordTrim({
 			timer = setTimeout(timedOut, recorder ? 4000 : 20000);
 			try {
 				if (audio && audio.state !== "running") {
-					await startToolAudio(audio, signal);
+					try {
+						await startToolAudio(audio, signal);
+					} catch {
+						throw new TrimError("audio", audioCaptureError);
+					}
 					if (turn !== generation) return;
 				}
 				let firstLanding: number | undefined;
@@ -162,7 +185,8 @@ export function recordTrim({
 					) {
 						break;
 					}
-					const seekError = new Error(
+					const seekError = new TrimError(
+						"seek",
 						"Could not reach the start of the trim. Try again.",
 					);
 					if (seeks === 2) throw seekError;
@@ -227,7 +251,8 @@ export function recordTrim({
 		function moved() {
 			if (recorder && !flushing) {
 				fail(
-					new Error(
+					new TrimError(
+						"moved",
 						"The video was moved while it was being trimmed. Try again.",
 					),
 				);
@@ -250,7 +275,8 @@ export function recordTrim({
 			if (onHiddenWithAudio) {
 				onHiddenWithAudio(previewRate);
 				fail(
-					new Error(
+					new TrimError(
+						"hidden",
 						"The video stopped because you left this tab. Keep it open and try again.",
 					),
 				);
