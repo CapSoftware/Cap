@@ -1,0 +1,331 @@
+package so.cap.mobile.features.studio
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import so.cap.kit.EditTimeline
+import so.cap.kit.StudioLayout
+import so.cap.kit.StudioProject
+import so.cap.kit.StudioZoom
+import so.cap.kit.TrimEdge
+import so.cap.kit.UndoHistory
+import so.cap.mobile.features.edit.PreviewListener
+import so.cap.mobile.features.edit.PreviewPlayback
+import so.cap.mobile.features.edit.TimelineEditing
+
+class StudioEditorModel(
+    initial: StudioProject,
+    private val scope: CoroutineScope,
+    private val onChange: (StudioProject) -> Unit,
+) : TimelineEditing, PreviewListener {
+    enum class Tool {
+        BACKGROUND,
+        CAMERA,
+        ZOOM,
+    }
+
+    var history by mutableStateOf(UndoHistory(initial))
+        private set
+
+    private var draft: StudioProject? by mutableStateOf(null)
+
+    val project: StudioProject
+        get() = draft ?: history.current
+
+    override val timeline: EditTimeline
+        get() = history.current.timeline
+
+    var tool by mutableStateOf<Tool?>(null)
+        private set
+
+    var selectedZoom: Int? by mutableStateOf(null)
+        private set
+
+    override var outputTime by mutableDoubleStateOf(0.0)
+        private set
+
+    override var isPlaying by mutableStateOf(false)
+        private set
+
+    override var isTrimming by mutableStateOf(false)
+        private set
+
+    var isScrubbing by mutableStateOf(false)
+        private set
+
+    override var previewUnavailable by mutableStateOf(false)
+        private set
+
+    override var selectedClip: Int? by mutableStateOf(null)
+        private set
+
+    private var trimPreview: EditTimeline? by mutableStateOf(null)
+    private var settling: Job? = null
+
+    var playback: PreviewPlayback? = null
+        set(value) {
+            field = value
+            value?.show(timeline, outputTime)
+        }
+
+    override val displayedTimeline: EditTimeline
+        get() = trimPreview ?: timeline
+
+    override val activeClip: Int?
+        get() = selectedClip?.takeIf { it in timeline.clips.indices }
+
+    override val playheadSource: Double
+        get() = displayedTimeline.sourceTime(outputTime)
+
+    val zoom: StudioZoom
+        get() = StudioLayout.zoom(project.zoomSegments, outputTime)
+
+    val canUndo: Boolean
+        get() = history.canUndo
+
+    val canRedo: Boolean
+        get() = history.canRedo
+
+    val canSplit: Boolean
+        get() = timeline.splitting(outputTime) != null
+
+    val canDelete: Boolean
+        get() = selectedClip?.let { timeline.deleting(it) } != null
+
+    fun choose(tool: Tool) {
+        if (isPlaying) pause()
+        this.tool = tool
+        if (tool != Tool.ZOOM) selectedZoom = null
+    }
+
+    fun closePanel() {
+        tool = null
+        selectedZoom = null
+    }
+
+    fun change(next: StudioProject) {
+        draft = null
+        commit(next)
+    }
+
+    fun adjust(next: StudioProject) {
+        draft = next
+    }
+
+    fun finishAdjusting() {
+        val next = draft ?: return
+        draft = null
+        commit(next)
+    }
+
+    fun addZoom() {
+        val next = project.addingZoom(outputTime) ?: return
+        change(next)
+        selectedZoom = next.zoomSegments.indexOfFirst { it.contains(outputTime) }.takeIf { it >= 0 }
+    }
+
+    fun selectZoom(index: Int?) {
+        selectedZoom = index?.takeIf { it in project.zoomSegments.indices }
+        val zoom = selectedZoom?.let { project.zoomSegments[it] } ?: return
+        if (!zoom.contains(outputTime))
+            seek(zoom.start + minOf(zoom.duration / 2, StudioLayout.ZOOM_RAMP))
+    }
+
+    fun deleteZoom() {
+        val index = selectedZoom ?: return
+        selectedZoom = null
+        change(project.deletingZoom(index))
+    }
+
+    fun focusZoom(x: Double, y: Double) {
+        val index = selectedZoom ?: return
+        val zoom = project.zoomSegments.getOrNull(index) ?: return
+        change(project.replacingZoom(index, zoom.copy(x = x, y = y)))
+    }
+
+    fun adjustZoom(x: Double, y: Double) {
+        val index = selectedZoom ?: return
+        val zoom = project.zoomSegments.getOrNull(index) ?: return
+        adjust(project.replacingZoom(index, zoom.copy(x = x, y = y)))
+    }
+
+    override fun previewFailed() {
+        isPlaying = false
+        previewUnavailable = true
+    }
+
+    override fun previewShown() {
+        previewUnavailable = false
+    }
+
+    override fun played(output: Double) {
+        if (isScrubbing || isTrimming) return
+        outputTime = output.coerceIn(0.0, timeline.outputDuration)
+    }
+
+    override fun ended() {
+        pause()
+        outputTime = timeline.outputDuration
+    }
+
+    override fun togglePlay() {
+        if (isPlaying) {
+            pause()
+            return
+        }
+        if (outputTime >= timeline.outputDuration - END_SLACK) seek(0.0)
+        playback?.play()
+        isPlaying = true
+    }
+
+    fun pause() {
+        playback?.pause()
+        isPlaying = false
+    }
+
+    fun seek(output: Double) {
+        outputTime = output.coerceIn(0.0, timeline.outputDuration)
+        playback?.seek(outputTime, exact = true)
+    }
+
+    override fun seekSource(time: Double) = seek(timeline.outputTime(time))
+
+    override fun select(index: Int?) {
+        selectedClip = index?.takeIf { it in timeline.clips.indices }
+    }
+
+    fun clearSelection() {
+        selectedClip = null
+    }
+
+    override fun beginScrub() {
+        isScrubbing = true
+        if (isPlaying) pause()
+    }
+
+    override fun scrubSource(time: Double) {
+        outputTime = timeline.outputTime(time).coerceIn(0.0, timeline.outputDuration)
+        playback?.seek(outputTime, exact = false)
+        settle { playback?.seek(outputTime, exact = true) }
+    }
+
+    override fun endScrub() {
+        isScrubbing = false
+        settling?.cancel()
+        playback?.seek(outputTime, exact = true)
+    }
+
+    override fun beginTrim() {
+        if (isPlaying) pause()
+        settling?.cancel()
+        isTrimming = true
+        trimPreview = timeline
+    }
+
+    override fun trim(index: Int, edge: TrimEdge, source: Double) {
+        val next =
+            if (edge == TrimEdge.START) timeline.trimmingStart(index, source)
+            else timeline.trimmingEnd(index, source)
+        trimPreview = next
+        val clip = next.clips[index]
+        val shown = if (edge == TrimEdge.START) clip.start else maxOf(clip.start, clip.end - FRAME)
+        playback?.seekSource(shown, exact = false)
+        settle { playback?.seekSource(shown, exact = true) }
+    }
+
+    override fun endTrim(index: Int, edge: TrimEdge) {
+        settling?.cancel()
+        isTrimming = false
+        val next = trimPreview
+        trimPreview = null
+        if (next == null || next == timeline || index !in next.clips.indices) {
+            playback?.seek(outputTime, exact = true)
+            return
+        }
+        val start = next.outputStarts[index]
+        val resumeAt =
+            if (edge == TrimEdge.START) start else start + next.clips[index].duration - END_SLACK
+        edit(next, resumeAt.coerceAtLeast(0.0))
+    }
+
+    fun split() {
+        val next = timeline.splitting(outputTime) ?: return
+        selectedClip = next.locate(outputTime)?.index
+        edit(next, outputTime)
+    }
+
+    fun deleteSelected() {
+        val index = selectedClip ?: return
+        val next = timeline.deleting(index) ?: return
+        val resumeAt = timeline.outputStarts[index]
+        selectedClip = null
+        edit(next, resumeAt)
+    }
+
+    fun undo() {
+        restore(history.undone() ?: return)
+    }
+
+    fun redo() {
+        restore(history.redone() ?: return)
+    }
+
+    fun close() {
+        settling?.cancel()
+        finishAdjusting()
+        if (isPlaying) pause()
+    }
+
+    private fun edit(next: EditTimeline, seekTo: Double) {
+        val previous = timeline
+        draft = null
+        history = history.applying(history.current.editing(next))
+        onChange(history.current)
+        show(next, previous, seekTo)
+    }
+
+    private fun commit(next: StudioProject) {
+        val previous = timeline
+        history = history.applying(next)
+        onChange(history.current)
+        show(timeline, previous, outputTime)
+    }
+
+    private fun restore(next: UndoHistory<StudioProject>) {
+        val current = timeline
+        val source = current.sourceTime(outputTime)
+        draft = null
+        history = next
+        selectedClip = null
+        selectedZoom = selectedZoom?.takeIf { it in next.current.zoomSegments.indices }
+        onChange(next.current)
+        show(next.current.timeline, current, next.current.timeline.outputTime(source))
+    }
+
+    private fun show(next: EditTimeline, previous: EditTimeline, seekTo: Double) {
+        outputTime = seekTo.coerceIn(0.0, next.outputDuration)
+        if (next.playsSame(previous)) return
+        playback?.show(next, outputTime)
+        if (isPlaying) playback?.play()
+    }
+
+    private fun settle(seek: () -> Unit) {
+        settling?.cancel()
+        settling = scope.launch {
+            delay(SETTLE_DELAY)
+            seek()
+        }
+    }
+
+    private companion object {
+        const val END_SLACK = 0.05
+        const val FRAME = 1.0 / 30
+        val SETTLE_DELAY = 120.milliseconds
+    }
+}

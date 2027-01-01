@@ -1,0 +1,196 @@
+zone Europe/London MONDAY 1796081129
+61|1 min. ago
+62|1 min. ago
+90|2 min. ago
+91|2 min. ago
+120|2 min. ago
+1800|30 min. ago
+1801|30 min. ago
+3570|1 hr. ago
+3571|1 hr. ago
+3600|1 hr. ago
+3601|1 hr. ago
+5400|2 hr. ago
+5401|2 hr. ago
+82801|23 hr. ago
+84601|yesterday
+86400|yesterday
+86401|yesterday
+129601|yesterday
+169201|yesterday
+172801|2 days ago
+518401|6 days ago
+604801|last wk.
+691201|2 wk. ago
+1123201|2 wk. ago
+1209601|2 wk. ago
+1728001|3 wk. ago
+2332801|last mo.
+2419201|last mo.
+2505601|last mo.
+2592001|last mo.
+2678401|last mo.
+3888001|last mo.
+5184001|last mo.
+17280001|6 mo. ago
+31449601|11 mo. ago
+31536001|last yr.
+31622401|last yr.
+34560001|last yr.
+69120001|2 yr. ago
+-89|in 1 min.
+-3599|in 1 hr.
+-84599|in 23 hr.
+-86399|tomorrow
+-172799|in 2 days
+-604799|next wk.
+-691199|next wk.
+-2678399|next mo.
+-34559999|in 2 yr.
+zone America/Los_Angeles SUNDAY 1796081129
+61|1 min. ago
+62|1 min. ago
+90|2 min. ago
+91|2 min. ago
+120|2 min. ago
+1800|30 min. ago
+1801|30 min. ago
+3570|1 hr. ago
+3571|1 hr. ago
+3600|1 hr. ago
+3601|1 hr. ago
+5400|2 hr. ago
+5401|2 hr. ago
+82801|23 hr. ago
+84601|yesterday
+86400|yesterday
+86401|yesterday
+129601|yesterday
+169201|2 days ago
+172801|2 days ago
+518401|6 days ago
+604801|last wk.
+691201|last wk.
+1123201|2 wk. ago
+1209601|2 wk. ago
+1728001|3 wk. ago
+2332801|last mo.
+2419201|last mo.
+2505601|last mo.
+2592001|last mo.
+2678401|last mo.
+3888001|last mo.
+5184001|last mo.
+17280001|6 mo. ago
+31449601|11 mo. ago
+31536001|last yr.
+31622401|last yr.
+34560001|last yr.
+69120001|2 yr. ago
+-89|in 1 min.
+-3599|in 1 hr.
+-84599|in 23 hr.
+-86399|tomorrow
+-172799|in 2 days
+-604799|next wk.
+-691199|next wk.
+-2678399|next mo.
+-34559999|in 2 yr.
+zone Asia/Kolkata SUNDAY 1796081129
+61|1 min. ago
+62|1 min. ago
+90|2 min. ago
+91|2 min. ago
+120|2 min. ago
+1800|30 min. ago
+1801|30 min. ago
+3570|1 hr. ago
+3571|1 hr. ago
+3600|1 hr. ago
+3601|1 hr. ago
+5400|2 hr. ago
+5401|2 hr. ago
+82801|23 hr. ago
+84601|yesterday
+86400|yesterday
+86401|yesterday
+129601|2 days ago
+169201|2 days ago
+172801|2 days ago
+518401|6 days ago
+604801|last wk.
+691201|last wk.
+1123201|2 wk. ago
+1209601|2 wk. ago
+1728001|3 wk. ago
+2332801|last mo.
+2419201|last mo.
+2505601|last mo.
+2592001|last mo.
+2678401|2 mo. ago
+3888001|2 mo. ago
+5184001|2 mo. ago
+17280001|7 mo. ago
+31449601|last yr.
+31536001|last yr.
+31622401|last yr.
+34560001|last yr.
+69120001|2 yr. ago
+-89|in 1 min.
+-3599|in 1 hr.
+-84599|in 23 hr.
+-86399|tomorrow
+-172799|in 2 days
+-604799|next wk.
+-691199|next wk.
+-2678399|next mo.
+-34559999|in 2 yr.
+zone Pacific/Auckland MONDAY 1796081129
+61|1 min. ago
+62|1 min. ago
+90|2 min. ago
+91|2 min. ago
+120|2 min. ago
+1800|30 min. ago
+1801|30 min. ago
+3570|1 hr. ago
+3571|1 hr. ago
+3600|1 hr. ago
+3601|1 hr. ago
+5400|2 hr. ago
+5401|2 hr. ago
+82801|23 hr. ago
+84601|yesterday
+86400|yesterday
+86401|yesterday
+129601|yesterday
+169201|2 days ago
+172801|2 days ago
+518401|6 days ago
+604801|last wk.
+691201|last wk.
+1123201|2 wk. ago
+1209601|2 wk. ago
+1728001|3 wk. ago
+2332801|last mo.
+2419201|last mo.
+2505601|last mo.
+2592001|last mo.
+2678401|2 mo. ago
+3888001|2 mo. ago
+5184001|2 mo. ago
+17280001|7 mo. ago
+31449601|last yr.
+31536001|last yr.
+31622401|last yr.
+34560001|last yr.
+69120001|2 yr. ago
+-89|in 1 min.
+-3599|in 1 hr.
+-84599|in 23 hr.
+-86399|tomorrow
+-172799|in 2 days
+-604799|next wk.
+-691199|next wk.
+-2678399|next mo.
+-34559999|in 2 yr.
