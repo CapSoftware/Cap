@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cap_export::audio::AudioExportFormat;
 use cap_export::estimates::{ExportEstimates, estimate_export, estimate_turbo_export};
@@ -414,6 +414,8 @@ pub struct ExportUi {
     close_requested: bool,
     pub rendered: u32,
     pub total_frames: u32,
+    remaining_seconds: Option<f64>,
+    retrying_video: bool,
     pub output_path: Option<PathBuf>,
     pub error: Option<String>,
     pub cancel: Arc<AtomicBool>,
@@ -583,6 +585,8 @@ impl ExportUi {
             close_requested: false,
             rendered: 0,
             total_frames: 0,
+            remaining_seconds: None,
+            retrying_video: false,
             output_path: None,
             error: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -926,6 +930,24 @@ fn export_name_stem(pretty_name: &str, reserved: usize) -> String {
         name = "Cap Recording".into();
     }
     name
+}
+
+fn frame_progress_label(
+    rendered: u32,
+    total: u32,
+    retrying: bool,
+    remaining_seconds: Option<f64>,
+) -> String {
+    let frames = if retrying {
+        tr::editor::export::retrying().to_string()
+    } else {
+        tr::editor::export::frames(total as usize, rendered)
+    };
+    let Some(seconds) = remaining_seconds else {
+        return frames;
+    };
+    let remaining = tr::editor::export::remaining(format_estimate_range([seconds; 2], true));
+    format!("{frames} · {remaining}")
 }
 
 fn format_estimate_range(range: [f64; 2], time: bool) -> String {
@@ -1452,6 +1474,8 @@ impl EditorWindow {
         ui.error = None;
         ui.rendered = 0;
         ui.total_frames = 0;
+        ui.remaining_seconds = None;
+        ui.retrying_video = false;
         ui.output_path = None;
         cx.notify();
 
@@ -1538,7 +1562,7 @@ impl EditorWindow {
             }
 
             let notify_file_save = save_path.is_some();
-            let (progress_tx, progress_rx) = flume::unbounded::<(u32, u32)>();
+            let (progress_tx, progress_rx) = flume::unbounded();
             let export_cancel = cancel.clone();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
                 let stopped = export_cancel.clone();
@@ -1562,28 +1586,7 @@ impl EditorWindow {
                 ), || stopped.store(true, Ordering::Release)).await
             });
 
-            loop {
-                let mut latest: Option<(u32, u32)> = None;
-                while let Ok((rendered, total)) = progress_rx.try_recv() {
-                    latest = Some((rendered, total));
-                }
-                if let Some((rendered, total)) = latest {
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(ui) = this.export.as_mut() {
-                            ui.rendered = rendered;
-                            ui.total_frames = total;
-                            ui.phase = ExportPhase::Rendering;
-                        }
-                        cx.notify();
-                    });
-                }
-                if progress_rx.is_disconnected() {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-            }
+            track_video_progress(&this, cx, progress_rx).await;
 
             match export.await {
                 Ok(Ok(path)) => {
@@ -2240,6 +2243,8 @@ impl EditorWindow {
         ui.upload_progress = 0.0;
         ui.rendered = 0;
         ui.total_frames = 0;
+        ui.remaining_seconds = None;
+        ui.retrying_video = false;
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2273,7 +2278,7 @@ impl EditorWindow {
                 cx.notify();
             });
 
-            let (progress_tx, progress_rx) = flume::unbounded::<(u32, u32)>();
+            let (progress_tx, progress_rx) = flume::unbounded();
             let export_cancel = cancel.clone();
             let export_path = project_path.clone();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
@@ -2303,28 +2308,7 @@ impl EditorWindow {
                     .await
             });
 
-            loop {
-                let mut latest: Option<(u32, u32)> = None;
-                while let Ok((rendered, total)) = progress_rx.try_recv() {
-                    latest = Some((rendered, total));
-                }
-                if let Some((rendered, total)) = latest {
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(ui) = this.export.as_mut() {
-                            ui.rendered = rendered;
-                            ui.total_frames = total;
-                            ui.phase = ExportPhase::Rendering;
-                        }
-                        cx.notify();
-                    });
-                }
-                if progress_rx.is_disconnected() {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-            }
+            track_video_progress(&this, cx, progress_rx).await;
 
             match export.await {
                 Ok(Ok(path)) => {
@@ -4400,9 +4384,12 @@ impl EditorWindow {
                             .text_size(px(12.))
                             .font_features(crate::editor_timeline::tabular_numerals())
                             .text_color(Hsla::from(editor.text_2))
-                            .child(tr::editor::export::frames(
-                                ui.total_frames as usize,
+                            .text_center()
+                            .child(frame_progress_label(
                                 ui.rendered,
+                                ui.total_frames,
+                                ui.retrying_video,
+                                ui.remaining_seconds,
                             )),
                     )
                 },
@@ -4641,6 +4628,94 @@ fn preview_fit(avail_w: f32, avail_h: f32, image: Option<(f32, f32)>) -> (f32, f
     };
     let scale = (avail_w / iw).min(avail_h / ih);
     ((iw * scale).floor(), (ih * scale).floor())
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VideoProgress {
+    pub rendered: u32,
+    pub total: u32,
+    attempt_frame: u32,
+    attempt: u32,
+}
+
+#[derive(Default)]
+struct RenderTiming {
+    first: Option<(u32, Instant)>,
+    last: Option<(VideoProgress, Instant)>,
+}
+
+impl RenderTiming {
+    fn reset_if_stalled(&mut self, now: Instant) -> bool {
+        if self
+            .last
+            .is_some_and(|(_, last)| now.saturating_duration_since(last) >= Duration::from_secs(5))
+        {
+            *self = Self::default();
+            return true;
+        }
+        false
+    }
+
+    fn remaining_seconds(&mut self, progress: VideoProgress, now: Instant) -> Option<f64> {
+        let rendered = progress.attempt_frame;
+        let total = progress.total;
+        let previous = self.last.replace((progress, now));
+        if rendered == 0 || rendered >= total {
+            self.first = None;
+            return None;
+        }
+        if previous.is_some_and(|(last, _)| {
+            progress.attempt != last.attempt || rendered <= last.attempt_frame
+        }) {
+            self.first = Some((rendered, now));
+            return None;
+        }
+        let (frame, started) = *self.first.get_or_insert((rendered, now));
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed < Duration::from_secs(1) {
+            return None;
+        }
+        Some(elapsed.as_secs_f64() * f64::from(total - rendered) / f64::from(rendered - frame))
+    }
+}
+
+async fn track_video_progress(
+    this: &gpui::WeakEntity<EditorWindow>,
+    cx: &mut gpui::AsyncWindowContext,
+    progress: flume::Receiver<VideoProgress>,
+) {
+    let mut timing = RenderTiming::default();
+    loop {
+        let disconnected = progress.is_disconnected();
+        let latest = progress.try_iter().last();
+        let now = Instant::now();
+        let stalled = timing.reset_if_stalled(now);
+        if latest.is_some() || stalled || disconnected {
+            let _ = this.update(cx, |this, cx| {
+                let Some(ui) = this.export.as_mut() else {
+                    return;
+                };
+                if let Some(frame) = latest {
+                    ui.rendered = frame.rendered;
+                    ui.total_frames = frame.total;
+                    ui.retrying_video = frame.attempt_frame < frame.rendered;
+                    ui.phase = ExportPhase::Rendering;
+                }
+                ui.remaining_seconds = if disconnected {
+                    None
+                } else {
+                    latest.and_then(|frame| timing.remaining_seconds(frame, now))
+                };
+                cx.notify();
+            });
+        }
+        if disconnected {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
 }
 
 async fn confirm_export_resources(
@@ -5016,7 +5091,7 @@ pub(crate) async fn run_export(
     turbo: bool,
     force: bool,
     save_path: Option<PathBuf>,
-    progress_tx: flume::Sender<(u32, u32)>,
+    progress_tx: flume::Sender<VideoProgress>,
     cancel: Arc<AtomicBool>,
 ) -> Result<PathBuf, String> {
     if cancel.load(Ordering::Relaxed) {
@@ -5051,7 +5126,10 @@ pub(crate) async fn run_export(
         let total = base.total_frames(fps);
         (PreparedBase::Other(base), total)
     };
-    let _ = progress_tx.send((0, total));
+    let _ = progress_tx.send(VideoProgress {
+        total,
+        ..Default::default()
+    });
 
     let progress = export_progress(total, progress_tx, cancel);
 
@@ -5097,16 +5175,29 @@ pub(crate) async fn run_export(
 
 fn export_progress(
     total: u32,
-    progress_tx: flume::Sender<(u32, u32)>,
+    progress_tx: flume::Sender<VideoProgress>,
     cancel: Arc<AtomicBool>,
 ) -> impl FnMut(u32) -> bool + Send + 'static {
     let mut rendered = 0;
+    let mut attempt = 0;
     move |frame_index: u32| {
         if cancel.load(Ordering::Relaxed) {
             return false;
         }
-        rendered = rendered.max((frame_index + 1).min(total));
-        progress_tx.send((rendered, total)).is_ok()
+        // Each encoder attempt starts at index zero; the UI may skip that frame between polls.
+        if frame_index == 0 && rendered != 0 {
+            attempt += 1;
+        }
+        let attempt_frame = frame_index.saturating_add(1).min(total);
+        rendered = rendered.max(attempt_frame);
+        progress_tx
+            .send(VideoProgress {
+                rendered,
+                total,
+                attempt_frame,
+                attempt,
+            })
+            .is_ok()
     }
 }
 
@@ -5234,6 +5325,134 @@ mod tests {
         assert_eq!(super::force_ffmpeg_description(), expected);
     }
 
+    fn video_frame(frame: u32, total: u32) -> super::VideoProgress {
+        super::VideoProgress {
+            rendered: frame,
+            total,
+            attempt_frame: frame,
+            attempt: 0,
+        }
+    }
+
+    #[test]
+    fn render_estimate_uses_frame_deltas_after_startup() {
+        use std::time::{Duration, Instant};
+
+        let mut timing = super::RenderTiming::default();
+        let start = Instant::now();
+        assert_eq!(timing.remaining_seconds(video_frame(0, 300), start), None);
+        let first = start + Duration::from_secs(8);
+        assert_eq!(timing.remaining_seconds(video_frame(30, 300), first), None);
+        assert_eq!(
+            timing.remaining_seconds(video_frame(45, 300), first + Duration::from_millis(500)),
+            None
+        );
+        assert_eq!(
+            timing.remaining_seconds(video_frame(90, 300), first + Duration::from_secs(2)),
+            Some(7.0)
+        );
+        assert_eq!(
+            timing.remaining_seconds(video_frame(300, 300), first + Duration::from_secs(9)),
+            None
+        );
+    }
+
+    #[test]
+    fn render_estimate_tracks_the_new_attempt_even_after_the_last_frame() {
+        use std::time::{Duration, Instant};
+
+        for high_water in [150, 300] {
+            let (tx, rx) = flume::unbounded();
+            let mut progress = super::export_progress(300, tx, Arc::new(AtomicBool::new(false)));
+            let mut timing = super::RenderTiming::default();
+            let start = Instant::now();
+            let mut sample = |frame, seconds| {
+                assert!(progress(frame - 1));
+                let update = rx.try_recv().unwrap();
+                assert_eq!(update.rendered, high_water);
+                timing.remaining_seconds(update, start + Duration::from_secs(seconds))
+            };
+            assert_eq!(sample(high_water, 0), None);
+            assert_eq!(sample(10, 2), None);
+            assert_eq!(sample(50, 4), Some(12.5));
+        }
+    }
+
+    #[test]
+    fn render_estimate_resets_when_a_poll_skips_over_a_retry() {
+        use std::time::{Duration, Instant};
+
+        for caught_up_to in [100, 105, 110] {
+            let (tx, rx) = flume::unbounded();
+            let mut progress = super::export_progress(300, tx, Arc::new(AtomicBool::new(false)));
+            let mut timing = super::RenderTiming::default();
+            let start = Instant::now();
+            let mut poll = |indices: &[u32], seconds| {
+                for &frame_index in indices {
+                    assert!(progress(frame_index));
+                }
+                let latest = rx.try_iter().last().unwrap();
+                let eta = timing.remaining_seconds(latest, start + Duration::from_secs(seconds));
+                (latest.rendered, eta)
+            };
+            assert_eq!(poll(&[0, 79], 0), (80, None));
+            assert_eq!(
+                poll(&[104, 0, caught_up_to - 1], 2),
+                (105.max(caught_up_to), None)
+            );
+            let next = caught_up_to + 10;
+            assert_eq!(
+                poll(&[next - 1], 3),
+                (next, Some(f64::from(300 - next) / 10.))
+            );
+            assert_eq!(poll(&[0, 0, next], 4), (next + 1, None));
+        }
+    }
+
+    #[test]
+    fn render_estimate_expires_once_and_resumes_with_fresh_samples() {
+        use std::time::{Duration, Instant};
+
+        let mut timing = super::RenderTiming::default();
+        let start = Instant::now();
+        assert_eq!(timing.remaining_seconds(video_frame(10, 100), start), None);
+        assert_eq!(
+            timing.remaining_seconds(video_frame(20, 100), start + Duration::from_secs(1)),
+            Some(8.0)
+        );
+        assert!(!timing.reset_if_stalled(start + Duration::from_secs(5)));
+        assert!(timing.reset_if_stalled(start + Duration::from_secs(6)));
+        assert!(!timing.reset_if_stalled(start + Duration::from_secs(7)));
+        assert_eq!(
+            timing.remaining_seconds(video_frame(25, 100), start + Duration::from_secs(8)),
+            None
+        );
+        assert_eq!(
+            timing.remaining_seconds(video_frame(50, 100), start + Duration::from_secs(9)),
+            Some(2.0)
+        );
+    }
+
+    #[test]
+    fn render_estimate_keeps_the_frame_count_and_uses_export_time_units() {
+        use super::frame_progress_label;
+
+        assert_eq!(frame_progress_label(0, 1, false, None), "0 / 1 frame");
+        assert_eq!(
+            frame_progress_label(10, 40, false, Some(90.0)),
+            "10 / 40 frames · ~1.5 min remaining"
+        );
+        assert_eq!(
+            frame_progress_label(39, 40, false, Some(0.5)),
+            "39 / 40 frames · < 1s remaining"
+        );
+        assert_eq!(
+            frame_progress_label(40, 40, true, Some(4.0)),
+            "Retrying · ~4 s remaining"
+        );
+        assert_eq!(frame_progress_label(40, 40, false, None), "40 / 40 frames");
+    }
+
     #[test]
     fn export_progress_does_not_restart_when_turbo_falls_back() {
         let (tx, rx) = flume::unbounded();
@@ -5244,7 +5463,9 @@ mod tests {
             assert!(progress(frame));
         }
         assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
+            rx.try_iter()
+                .map(|p| (p.rendered, p.total))
+                .collect::<Vec<_>>(),
             [
                 (1, 300),
                 (150, 300),

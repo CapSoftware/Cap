@@ -66,6 +66,7 @@ const FORMATTED: &[&str] = &[
     "editor.export.estimate.seconds_range",
     "editor.export.fps",
     "editor.export.frames",
+    "editor.export.remaining",
     "editor.export.stats.output_value",
     "editor.export.tracks.file_count",
     "editor.export.tracks.video_detail",
@@ -554,6 +555,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::sign_in_required(),
             "You need to sign in to share recordings",
         ),
+        (tr::editor::export::retrying(), "Retrying"),
         (tr::editor::export::stats::calculating(), "Calculating…"),
         (tr::editor::export::stats::duration(), "Duration"),
         (
@@ -2152,6 +2154,7 @@ fn editor_shell_messages_format_like_the_code_they_replaced() {
             expected
         );
     }
+    assert_eq!(tr::editor::export::remaining("~2 min"), "~2 min remaining");
 
     let model = "Recommended";
     assert_eq!(
