@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 	db: vi.fn(),
 	userId: "user_one",
 	scopes: ["caps:read", "library:write"],
+	ownerSubscriptionStatus: "active" as string | null,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -89,7 +90,7 @@ function makeDatabase() {
 									ownerId: mocks.userId,
 									role: "owner",
 									hasProSeat: true,
-									ownerSubscriptionStatus: "active",
+									ownerSubscriptionStatus: mocks.ownerSubscriptionStatus,
 									ownerThirdPartySubscriptionId: null,
 									createdAt: new Date(0),
 									updatedAt: new Date(0),
@@ -270,6 +271,7 @@ describe("agent folder logo storage keys", () => {
 	beforeEach(() => {
 		database = makeDatabase();
 		mocks.db.mockReturnValue(database.client);
+		mocks.ownerSubscriptionStatus = "active";
 		s3Requests.length = 0;
 	});
 
@@ -326,6 +328,23 @@ describe("agent folder logo storage keys", () => {
 			},
 		});
 		expect(s3Requests).toEqual([]);
+	});
+
+	it("requires Cap Pro to change public page settings", async () => {
+		mocks.ownerSubscriptionStatus = null;
+		seedFolder({ publicPage: { subtitle: "Kept" } });
+		const response = await PATCH(
+			new Request("http://localhost/api/v1/folders/fold_one", {
+				method: "PATCH",
+				headers: headers("folder-settings-free"),
+				body: JSON.stringify({
+					settings: { publicPage: { logoMode: "none" } },
+				}),
+			}),
+		);
+		expect(response.status).toBe(403);
+		const [folder] = database.rowsFor(Db.folders);
+		expect(folder?.settings).toEqual({ publicPage: { subtitle: "Kept" } });
 	});
 
 	it("does not delete a stored logo key outside the folder's logo prefix", async () => {
