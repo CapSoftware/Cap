@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { userSelectProps } from "@cap/database/auth/session";
+import Cookies from "js-cookie";
 import { signOut } from "next-auth/react";
 import { act, type ComponentProps, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -44,6 +45,7 @@ beforeEach(() => {
 	root = createRoot(host);
 });
 afterEach(() => {
+	Cookies.remove("cap_onboarding_next", { path: "/" });
 	act(() => root.unmount());
 	host.remove();
 	vi.clearAllMocks();
@@ -87,6 +89,48 @@ describe("accepting an organization invite", () => {
 		await click("Accept");
 
 		expect(toast.error).toHaveBeenCalledWith(message);
+	});
+
+	it.each(["Accept", "Decline"])(
+		"forgets the invite as the page to open after onboarding after %s",
+		async (label) => {
+			Cookies.set("cap_onboarding_next", "/invite/invite-1", { path: "/" });
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => Response.json({ success: true })),
+			);
+			await render({} as typeof userSelectProps);
+			await click(label);
+
+			expect(Cookies.get("cap_onboarding_next")).toBeUndefined();
+		},
+	);
+
+	it.each([
+		["with a query string", "/invite/invite-1?source=email"],
+		["for a duplicate invite the accept removed", "/invite/invite-0"],
+	])("forgets a remembered invite page %s", async (_, remembered) => {
+		Cookies.set("cap_onboarding_next", remembered, { path: "/" });
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ success: true })),
+		);
+		await render({} as typeof userSelectProps);
+		await click("Accept");
+
+		expect(Cookies.get("cap_onboarding_next")).toBeUndefined();
+	});
+
+	it("keeps a different page to open after onboarding", async () => {
+		Cookies.set("cap_onboarding_next", "/s/video-1", { path: "/" });
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ success: true })),
+		);
+		await render({} as typeof userSelectProps);
+		await click("Accept");
+
+		expect(Cookies.get("cap_onboarding_next")).toBe("/s/video-1");
 	});
 
 	it("offers no sign out to a signed-out visitor", async () => {
