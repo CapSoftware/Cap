@@ -28,6 +28,7 @@ export function VerifyOTPForm({
 		lastSent ? parseInt(lastSent, 10) : null,
 	);
 	const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+	const [refocusCode, setRefocusCode] = useState(false);
 	const router = useRouter();
 
 	useEffect(() => {
@@ -91,7 +92,7 @@ export function VerifyOTPForm({
 			const session = await sessionRes.json();
 			if (!session?.user) {
 				setCode(["", "", "", "", "", ""]);
-				inputRefs.current[0]?.focus();
+				setRefocusCode(true);
 				throw "Invalid code. Please try again.";
 			}
 		},
@@ -108,6 +109,22 @@ export function VerifyOTPForm({
 			}
 		},
 	});
+
+	// The inputs are disabled until the failed attempt settles, and a
+	// disabled input cannot take focus. Focus the cleared boxes only if the
+	// user has not moved to another control meanwhile.
+	useEffect(() => {
+		if (!refocusCode || handleVerify.isPending) return;
+		setRefocusCode(false);
+		const active = document.activeElement;
+		if (
+			active &&
+			active !== document.body &&
+			!inputRefs.current.some((input) => input === active)
+		)
+			return;
+		inputRefs.current[0]?.focus();
+	}, [refocusCode, handleVerify.isPending]);
 
 	const handleResend = useMutation({
 		mutationFn: async () => {
