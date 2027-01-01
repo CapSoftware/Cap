@@ -212,6 +212,18 @@ it("shows the newest change to a field that has not been rejected", async () => 
 	expect(field("Subtitle").value).toBe("Everything we shipped");
 });
 
+it("keeps a refreshed title after an edit is undone in the field", async () => {
+	await openDialog();
+	await showSettings({ title: "Original" });
+	await edit("Title", "Draft");
+	await edit("Title", "Original");
+	await showSettings({ title: "Refreshed" });
+
+	expect(field("Title").value).toBe("Refreshed");
+	await act(async () => field("Subtitle").focus());
+	expect(savedSettings()).toEqual([]);
+});
+
 it("keeps what you are typing when an earlier save of that field is rejected", async () => {
 	const titleSave = Promise.withResolvers<{ success: boolean }>();
 	mocks.save.mockReturnValueOnce(titleSave.promise);

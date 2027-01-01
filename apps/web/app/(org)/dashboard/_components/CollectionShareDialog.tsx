@@ -408,12 +408,13 @@ function TextField({
 	onCommit: (value: string) => void;
 }) {
 	const id = useId();
-	const [typed, setTyped] = useState<string>();
+	const [draft, setDraft] = useState<{ original: string; text: string }>();
 
 	const commit = () => {
-		const next = typed?.trim() ?? value;
-		setTyped(undefined);
-		if (next === value) return;
+		if (!draft) return;
+		const next = draft.text.trim();
+		setDraft(undefined);
+		if (next === value || next === draft.original.trim()) return;
 		onCommit(next);
 	};
 
@@ -425,10 +426,14 @@ function TextField({
 			<Input
 				id={id}
 				type="text"
-				value={typed ?? value}
+				value={draft?.text ?? value}
 				placeholder={placeholder}
 				maxLength={maxLength}
-				onChange={(e) => setTyped(e.target.value)}
+				onChange={(e) => {
+					const text = e.target.value;
+					const original = draft?.original ?? value;
+					setDraft(text === original ? undefined : { original, text });
+				}}
 				onBlur={commit}
 				onKeyDown={(e) => {
 					if (e.key === "Enter") e.currentTarget.blur();
