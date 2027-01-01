@@ -1148,10 +1148,19 @@ pub(crate) fn is_local_drive_path(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// A project opened from outside Cap is played only through the file the
-/// upload queue would accept for it.
+/// Plays only the project's own video. `symlink_metadata` reports links and
+/// Windows junctions as neither file nor directory, while a cloud placeholder
+/// that holds the file locally (OneDrive Files On-Demand) still opens.
 fn instant_video(project_path: &Path) -> Option<PathBuf> {
-    crate::upload::queue::local_output(project_path).ok()
+    let content = project_path.join("content");
+    let video = content.join("output.mp4");
+    let local = content
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+        && video
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0);
+    local.then_some(video)
 }
 
 fn capture_mode_label(mode: &CaptureMode) -> String {

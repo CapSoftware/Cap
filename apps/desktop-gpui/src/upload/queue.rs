@@ -274,7 +274,7 @@ fn local_directory(metadata: &std::fs::Metadata) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn local_output(project: &Path) -> Result<PathBuf, String> {
+fn local_output(project: &Path) -> Result<PathBuf, String> {
     let content = project.join("content");
     local_directory(
         &content
