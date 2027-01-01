@@ -176,16 +176,43 @@ unsafe fn unpad_rgba_to_bgra_ssse3(
 }
 
 pub fn swap_red_blue(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
+    let pixels_end = pixels.len() & !3;
+    if pixels_end == 0 {
+        return;
+    }
+    let ptr = pixels.as_mut_ptr();
+    unsafe {
+        reorder_32bit_rows_raw::<2, 1, 0, 3>(ptr, pixels_end, ptr, pixels_end, pixels_end, 1);
     }
 }
 
 pub fn swap_red_blue_into(source: &[u8], target: &mut Vec<u8>) {
-    target.resize(source.len(), 0);
-    let pixels_end = source.len() / 4 * 4;
-    reorder_32bit_row::<2, 1, 0, 3>(&source[..pixels_end], &mut target[..pixels_end]);
-    target[pixels_end..].copy_from_slice(&source[pixels_end..]);
+    let len = source.len();
+    target.clear();
+    target.reserve(len);
+    let pixels_end = len & !3;
+    let dst = target.as_mut_ptr();
+    unsafe {
+        if pixels_end > 0 {
+            reorder_32bit_rows_raw::<2, 1, 0, 3>(
+                source.as_ptr(),
+                pixels_end,
+                dst,
+                pixels_end,
+                pixels_end,
+                1,
+            );
+        }
+        let tail = len - pixels_end;
+        if tail > 0 {
+            std::ptr::copy_nonoverlapping(
+                source.as_ptr().add(pixels_end),
+                dst.add(pixels_end),
+                tail,
+            );
+        }
+        target.set_len(len);
+    }
 }
 
 pub fn crop_bgra_to_rgb(
@@ -320,33 +347,302 @@ pub fn convert_32bit_rows(
         return Some(Vec::new());
     }
 
-    let mut rgba_data = vec![0; row_bytes.checked_mul(height)?];
-    for y in 0..height {
-        let row_start = y * bytes_per_row;
-        let row = &raw_data[row_start..row_start + row_bytes];
-        let output = &mut rgba_data[y * row_bytes..(y + 1) * row_bytes];
+    let output_len = row_bytes.checked_mul(height)?;
+    let mut rgba_data = Vec::with_capacity(output_len);
+    let src = raw_data.as_ptr();
+    let dst = rgba_data.as_mut_ptr();
+    unsafe {
         match order {
-            ChannelOrder::Bgra => reorder_32bit_row::<2, 1, 0, 3>(row, output),
-            ChannelOrder::Rgba => output.copy_from_slice(row),
-            ChannelOrder::Argb => reorder_32bit_row::<1, 2, 3, 0>(row, output),
-            ChannelOrder::Abgr => reorder_32bit_row::<3, 2, 1, 0>(row, output),
+            ChannelOrder::Bgra => {
+                reorder_32bit_rows_raw::<2, 1, 0, 3>(
+                    src,
+                    bytes_per_row,
+                    dst,
+                    row_bytes,
+                    row_bytes,
+                    height,
+                );
+            }
+            ChannelOrder::Rgba => {
+                for y in 0..height {
+                    std::ptr::copy_nonoverlapping(
+                        src.add(y * bytes_per_row),
+                        dst.add(y * row_bytes),
+                        row_bytes,
+                    );
+                }
+            }
+            ChannelOrder::Argb => {
+                reorder_32bit_rows_raw::<1, 2, 3, 0>(
+                    src,
+                    bytes_per_row,
+                    dst,
+                    row_bytes,
+                    row_bytes,
+                    height,
+                );
+            }
+            ChannelOrder::Abgr => {
+                reorder_32bit_rows_raw::<3, 2, 1, 0>(
+                    src,
+                    bytes_per_row,
+                    dst,
+                    row_bytes,
+                    row_bytes,
+                    height,
+                );
+            }
         }
+        rgba_data.set_len(output_len);
     }
 
     Some(rgba_data)
 }
 
-fn reorder_32bit_row<const R: usize, const G: usize, const B: usize, const A: usize>(
-    source: &[u8],
-    target: &mut [u8],
+unsafe fn reorder_32bit_rows_raw<const R: u8, const G: u8, const B: u8, const A: u8>(
+    src: *const u8,
+    src_stride: usize,
+    dst: *mut u8,
+    dst_stride: usize,
+    row_bytes: usize,
+    rows: usize,
 ) {
-    for (source, target) in source
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(target.as_chunks_mut::<4>().0)
+    #[cfg(target_arch = "x86_64")]
     {
-        *target = [source[R], source[G], source[B], source[A]];
+        if is_x86_feature_detected!("avx2") {
+            unsafe {
+                reorder_32bit_rows_avx2::<R, G, B, A>(
+                    src, src_stride, dst, dst_stride, row_bytes, rows,
+                );
+            }
+            return;
+        }
+        if is_x86_feature_detected!("ssse3") {
+            unsafe {
+                reorder_32bit_rows_ssse3::<R, G, B, A>(
+                    src, src_stride, dst, dst_stride, row_bytes, rows,
+                );
+            }
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe {
+            reorder_32bit_rows_neon::<R, G, B, A>(
+                src, src_stride, dst, dst_stride, row_bytes, rows,
+            );
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    unsafe {
+        reorder_32bit_rows_scalar::<R, G, B, A>(src, src_stride, dst, dst_stride, row_bytes, rows);
+    }
+}
+
+#[inline(always)]
+unsafe fn reorder_32bit_row_tail<const R: u8, const G: u8, const B: u8, const A: u8>(
+    src: *const u8,
+    dst: *mut u8,
+    start: usize,
+    row_bytes: usize,
+) {
+    let mut offset = start;
+    while offset < row_bytes {
+        unsafe {
+            let s = src.add(offset);
+            let d = dst.add(offset);
+            let out = [
+                *s.add(R as usize),
+                *s.add(G as usize),
+                *s.add(B as usize),
+                *s.add(A as usize),
+            ];
+            *d = out[0];
+            *d.add(1) = out[1];
+            *d.add(2) = out[2];
+            *d.add(3) = out[3];
+        }
+        offset += 4;
+    }
+}
+
+unsafe fn reorder_32bit_rows_scalar<const R: u8, const G: u8, const B: u8, const A: u8>(
+    src: *const u8,
+    src_stride: usize,
+    dst: *mut u8,
+    dst_stride: usize,
+    row_bytes: usize,
+    rows: usize,
+) {
+    for row in 0..rows {
+        unsafe {
+            reorder_32bit_row_tail::<R, G, B, A>(
+                src.add(row * src_stride),
+                dst.add(row * dst_stride),
+                0,
+                row_bytes,
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn reorder_32bit_rows_avx2<const R: u8, const G: u8, const B: u8, const A: u8>(
+    src: *const u8,
+    src_stride: usize,
+    dst: *mut u8,
+    dst_stride: usize,
+    row_bytes: usize,
+    rows: usize,
+) {
+    use std::arch::x86_64::*;
+
+    let (r, g, b, a) = (R as i8, G as i8, B as i8, A as i8);
+    let shuffle = _mm256_setr_epi8(
+        r,
+        g,
+        b,
+        a,
+        r + 4,
+        g + 4,
+        b + 4,
+        a + 4,
+        r + 8,
+        g + 8,
+        b + 8,
+        a + 8,
+        r + 12,
+        g + 12,
+        b + 12,
+        a + 12,
+        r,
+        g,
+        b,
+        a,
+        r + 4,
+        g + 4,
+        b + 4,
+        a + 4,
+        r + 8,
+        g + 8,
+        b + 8,
+        a + 8,
+        r + 12,
+        g + 12,
+        b + 12,
+        a + 12,
+    );
+    let simd_bytes = row_bytes & !31;
+    for row in 0..rows {
+        unsafe {
+            let src_row = src.add(row * src_stride);
+            let dst_row = dst.add(row * dst_stride);
+            let mut offset = 0usize;
+            while offset < simd_bytes {
+                let loaded = _mm256_loadu_si256(src_row.add(offset).cast());
+                let shuffled = _mm256_shuffle_epi8(loaded, shuffle);
+                _mm256_storeu_si256(dst_row.add(offset).cast(), shuffled);
+                offset += 32;
+            }
+            reorder_32bit_row_tail::<R, G, B, A>(src_row, dst_row, simd_bytes, row_bytes);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn reorder_32bit_rows_ssse3<const R: u8, const G: u8, const B: u8, const A: u8>(
+    src: *const u8,
+    src_stride: usize,
+    dst: *mut u8,
+    dst_stride: usize,
+    row_bytes: usize,
+    rows: usize,
+) {
+    use std::arch::x86_64::*;
+
+    let (r, g, b, a) = (R as i8, G as i8, B as i8, A as i8);
+    let shuffle = _mm_setr_epi8(
+        r,
+        g,
+        b,
+        a,
+        r + 4,
+        g + 4,
+        b + 4,
+        a + 4,
+        r + 8,
+        g + 8,
+        b + 8,
+        a + 8,
+        r + 12,
+        g + 12,
+        b + 12,
+        a + 12,
+    );
+    let simd_bytes = row_bytes & !15;
+    for row in 0..rows {
+        unsafe {
+            let src_row = src.add(row * src_stride);
+            let dst_row = dst.add(row * dst_stride);
+            let mut offset = 0usize;
+            while offset < simd_bytes {
+                let loaded = _mm_loadu_si128(src_row.add(offset).cast());
+                let shuffled = _mm_shuffle_epi8(loaded, shuffle);
+                _mm_storeu_si128(dst_row.add(offset).cast(), shuffled);
+                offset += 16;
+            }
+            reorder_32bit_row_tail::<R, G, B, A>(src_row, dst_row, simd_bytes, row_bytes);
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn reorder_32bit_rows_neon<const R: u8, const G: u8, const B: u8, const A: u8>(
+    src: *const u8,
+    src_stride: usize,
+    dst: *mut u8,
+    dst_stride: usize,
+    row_bytes: usize,
+    rows: usize,
+) {
+    use std::arch::aarch64::*;
+
+    let mask_bytes: [u8; 16] = [
+        R,
+        G,
+        B,
+        A,
+        R + 4,
+        G + 4,
+        B + 4,
+        A + 4,
+        R + 8,
+        G + 8,
+        B + 8,
+        A + 8,
+        R + 12,
+        G + 12,
+        B + 12,
+        A + 12,
+    ];
+    let mask = unsafe { vld1q_u8(mask_bytes.as_ptr()) };
+    let simd_bytes = row_bytes & !15;
+    for row in 0..rows {
+        unsafe {
+            let src_row = src.add(row * src_stride);
+            let dst_row = dst.add(row * dst_stride);
+            let mut offset = 0usize;
+            while offset < simd_bytes {
+                let loaded = vld1q_u8(src_row.add(offset));
+                vst1q_u8(dst_row.add(offset), vqtbl1q_u8(loaded, mask));
+                offset += 16;
+            }
+            reorder_32bit_row_tail::<R, G, B, A>(src_row, dst_row, simd_bytes, row_bytes);
+        }
     }
 }
 
@@ -811,5 +1107,132 @@ mod tests {
         assert!(unpad_rows(&data, 4, 6, 3).is_none());
         assert!(unpad_rows(&data, 8, 4, 1).is_none());
         assert!(unpad_rows(&data, usize::MAX, usize::MAX, 2).is_none());
+    }
+
+    #[test]
+    fn simd_32bit_reorders_match_scalar_across_widths_orders_and_tails() {
+        for width in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
+            for extra in 0..4usize {
+                let len = width * 4 + extra;
+                let source: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(37) + 11) as u8).collect();
+                let mut expected = source.clone();
+                for px in expected.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+
+                let mut in_place = source.clone();
+                swap_red_blue(&mut in_place);
+                assert_eq!(
+                    in_place, expected,
+                    "swap_red_blue width {width} extra {extra}"
+                );
+
+                let mut into = vec![0xAA; 19];
+                swap_red_blue_into(&source, &mut into);
+                assert_eq!(
+                    into, expected,
+                    "swap_red_blue_into width {width} extra {extra}"
+                );
+            }
+
+            let row_bytes = width * 4;
+            let stride = row_bytes + 12;
+            let rows = 3usize;
+            let padded: Vec<u8> = (0..stride * rows)
+                .map(|i| (i.wrapping_mul(29) + 3) as u8)
+                .collect();
+            for (order, perm) in [
+                (ChannelOrder::Bgra, [2usize, 1, 0, 3]),
+                (ChannelOrder::Rgba, [0, 1, 2, 3]),
+                (ChannelOrder::Argb, [1, 2, 3, 0]),
+                (ChannelOrder::Abgr, [3, 2, 1, 0]),
+            ] {
+                let mut expected = Vec::with_capacity(row_bytes * rows);
+                for y in 0..rows {
+                    let row = &padded[y * stride..y * stride + row_bytes];
+                    for px in row.chunks_exact(4) {
+                        expected.extend_from_slice(&[
+                            px[perm[0]],
+                            px[perm[1]],
+                            px[perm[2]],
+                            px[perm[3]],
+                        ]);
+                    }
+                }
+                let actual = convert_32bit_rows(&padded, stride, width, rows, order).unwrap();
+                assert_eq!(
+                    actual, expected,
+                    "convert_32bit_rows {order:?} width {width}"
+                );
+
+                #[cfg(target_arch = "x86_64")]
+                if row_bytes > 0 && order != ChannelOrder::Rgba {
+                    let mut scalar = vec![0u8; row_bytes * rows];
+                    unsafe {
+                        match order {
+                            ChannelOrder::Bgra => reorder_32bit_rows_scalar::<2, 1, 0, 3>(
+                                padded.as_ptr(),
+                                stride,
+                                scalar.as_mut_ptr(),
+                                row_bytes,
+                                row_bytes,
+                                rows,
+                            ),
+                            ChannelOrder::Argb => reorder_32bit_rows_scalar::<1, 2, 3, 0>(
+                                padded.as_ptr(),
+                                stride,
+                                scalar.as_mut_ptr(),
+                                row_bytes,
+                                row_bytes,
+                                rows,
+                            ),
+                            ChannelOrder::Abgr => reorder_32bit_rows_scalar::<3, 2, 1, 0>(
+                                padded.as_ptr(),
+                                stride,
+                                scalar.as_mut_ptr(),
+                                row_bytes,
+                                row_bytes,
+                                rows,
+                            ),
+                            ChannelOrder::Rgba => unreachable!(),
+                        }
+                    }
+                    assert_eq!(scalar, expected);
+                    if is_x86_feature_detected!("ssse3") {
+                        let mut ssse3 = vec![0u8; row_bytes * rows];
+                        unsafe {
+                            match order {
+                                ChannelOrder::Bgra => reorder_32bit_rows_ssse3::<2, 1, 0, 3>(
+                                    padded.as_ptr(),
+                                    stride,
+                                    ssse3.as_mut_ptr(),
+                                    row_bytes,
+                                    row_bytes,
+                                    rows,
+                                ),
+                                ChannelOrder::Argb => reorder_32bit_rows_ssse3::<1, 2, 3, 0>(
+                                    padded.as_ptr(),
+                                    stride,
+                                    ssse3.as_mut_ptr(),
+                                    row_bytes,
+                                    row_bytes,
+                                    rows,
+                                ),
+                                ChannelOrder::Abgr => reorder_32bit_rows_ssse3::<3, 2, 1, 0>(
+                                    padded.as_ptr(),
+                                    stride,
+                                    ssse3.as_mut_ptr(),
+                                    row_bytes,
+                                    row_bytes,
+                                    rows,
+                                ),
+                                ChannelOrder::Rgba => unreachable!(),
+                            }
+                        }
+                        assert_eq!(ssse3, expected, "ssse3 {order:?} width {width}");
+                    }
+                }
+            }
+        }
     }
 }
