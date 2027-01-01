@@ -134,7 +134,9 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
     if cap_recording::screenshot::uses_wayland_portal()
         && matches!(
             target,
-            ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }
+            ScreenCaptureTarget::Display { .. }
+                | ScreenCaptureTarget::Area { .. }
+                | ScreenCaptureTarget::DesktopArea { .. }
         )
         && !WAYLAND_SCREENSHOTS_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
     {
@@ -879,7 +881,9 @@ fn capture_name(
     at: chrono::NaiveDateTime,
 ) -> String {
     let kind = match target {
-        ScreenCaptureTarget::Area { .. } => crate::i18n::tr::screenshot_name::area(),
+        ScreenCaptureTarget::Area { .. } | ScreenCaptureTarget::DesktopArea { .. } => {
+            crate::i18n::tr::screenshot_name::area()
+        }
         ScreenCaptureTarget::Display { .. } => crate::i18n::tr::screenshot_name::display(),
         ScreenCaptureTarget::Window { .. } => crate::i18n::tr::screenshot_name::window(),
         other => other.kind_str(),

@@ -20,6 +20,7 @@ const HELP_BOTTOM: f32 = 24.;
 
 #[derive(Default)]
 pub(super) struct Hud {
+    pub(super) ratio: Option<(u32, u32)>,
     edit: Option<SizeEdit>,
     ratio_menu: Option<crate::ui::MenuState>,
     before_fullscreen: Option<AreaRect>,
@@ -152,7 +153,7 @@ impl OverlayWindow {
             return;
         }
         self.area_locked = false;
-        self.area_ratio = all_in_one::stored_ratio();
+        self.hud.ratio = all_in_one::stored_ratio();
         // A reopen after a display change brings back the selection it had,
         // even with Remember last selection off.
         self.crop = all_in_one::seed_selection(cx)
@@ -644,7 +645,7 @@ impl OverlayWindow {
         };
         if let (Some(value), Some(crop)) = (edit.value(), self.crop) {
             let resized =
-                all_in_one::resize(crop, edit.field, value, self.area_ratio, self.display_size);
+                all_in_one::resize(crop, edit.field, value, self.hud.ratio, self.display_size);
             if resized != crop {
                 self.hud_jump(resized, cx);
             }
@@ -695,7 +696,7 @@ impl OverlayWindow {
     fn hud_ratio_items(&self) -> Vec<crate::ui::MenuItem> {
         all_in_one::RATIOS
             .iter()
-            .map(|ratio| crate::ui::MenuItem::new(ratio_label(*ratio), self.area_ratio == *ratio))
+            .map(|ratio| crate::ui::MenuItem::new(ratio_label(*ratio), self.hud.ratio == *ratio))
             .collect()
     }
 
@@ -737,7 +738,7 @@ impl OverlayWindow {
             cx.notify();
             return;
         };
-        self.area_ratio = ratio;
+        self.hud.ratio = ratio;
         self.area_snapped = None;
         all_in_one::store_ratio(ratio);
         match (ratio, self.crop) {
@@ -889,7 +890,12 @@ impl OverlayWindow {
             Some(AreaDrag::Move { start, .. } | AreaDrag::Resize { start, .. }) => {
                 self.crop != Some(*start)
             }
-            None => false,
+            Some(
+                AreaDrag::DesktopDraw { .. }
+                | AreaDrag::DesktopMove { .. }
+                | AreaDrag::DesktopResize { .. },
+            )
+            | None => false,
         };
         self.hud.area = None;
         if drawing || self.hud.handed_off {
@@ -1413,7 +1419,7 @@ impl OverlayWindow {
     }
 
     fn selection_controls(&self, bar: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        let locked = self.area_ratio.is_some();
+        let locked = self.hud.ratio.is_some();
         let menu_lit = self.hud.ratio_menu.is_some()
             || self
                 .hud

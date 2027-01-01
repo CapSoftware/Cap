@@ -786,12 +786,20 @@ pub fn availability(session: &RecordingSession, cx: &App) -> Result<(), Unavaila
         return Err(Unavailable::NotRecording);
     }
     match session.capture_target() {
-        #[cfg(target_os = "linux")]
-        Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => {
-            linux::desktop_ready(cx)
+        Some(
+            ScreenCaptureTarget::Display { .. }
+            | ScreenCaptureTarget::Area { .. }
+            | ScreenCaptureTarget::DesktopArea { .. },
+        ) => {
+            #[cfg(target_os = "linux")]
+            {
+                linux::desktop_ready(cx)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Ok(())
+            }
         }
-        #[cfg(not(target_os = "linux"))]
-        Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => Ok(()),
         Some(ScreenCaptureTarget::Window { .. }) => Err(Unavailable::WindowRecording),
         Some(ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly) | None => {
             Err(Unavailable::NotRecording)

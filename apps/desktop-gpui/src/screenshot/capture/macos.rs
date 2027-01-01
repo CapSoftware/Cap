@@ -34,7 +34,9 @@ pub(super) async fn capture(target: &ScreenCaptureTarget) -> anyhow::Result<Enco
                 .context("window no longer available")?;
             sc::ContentFilter::with_desktop_independent_window(&window)
         }
-        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+        ScreenCaptureTarget::DesktopArea { .. }
+        | ScreenCaptureTarget::CameraOnly
+        | ScreenCaptureTarget::AudioOnly => {
             bail!("not a screenshot target")
         }
     };

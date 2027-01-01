@@ -1369,7 +1369,11 @@ fn linux_shows_in_recordings(
     use cap_recording::sources::screen_capture::ScreenCaptureTarget;
     match recording {
         None => !wayland,
-        Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => true,
+        Some(
+            ScreenCaptureTarget::Display { .. }
+            | ScreenCaptureTarget::Area { .. }
+            | ScreenCaptureTarget::DesktopArea { .. },
+        ) => true,
         Some(
             ScreenCaptureTarget::Window { .. }
             | ScreenCaptureTarget::CameraOnly

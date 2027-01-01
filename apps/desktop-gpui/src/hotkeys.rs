@@ -1787,6 +1787,12 @@ fn target_is_live(target: &ScreenCaptureTarget) -> bool {
         ScreenCaptureTarget::Area { screen, .. } => {
             scap_targets::Display::from_id(screen).is_some()
         }
+        #[cfg(windows)]
+        ScreenCaptureTarget::DesktopArea { .. } => {
+            target.resolve_windows_desktop_area_plan().is_some()
+        }
+        #[cfg(not(windows))]
+        ScreenCaptureTarget::DesktopArea { .. } => false,
         ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => true,
     }
 }
