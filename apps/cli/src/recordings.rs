@@ -106,8 +106,7 @@ fn load_recordings_parallel(
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for (index, chunk) in candidates.chunks(chunk_size).enumerate() {
-            let spawned = std::thread::Builder::new()
-                .spawn_scoped(scope, || load_chunk(chunk));
+            let spawned = std::thread::Builder::new().spawn_scoped(scope, || load_chunk(chunk));
             match spawned {
                 Ok(handle) => handles.push((index, handle)),
                 Err(_) => failed.push(index),
