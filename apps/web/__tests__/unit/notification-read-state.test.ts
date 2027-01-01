@@ -43,26 +43,6 @@ describe("notification read state", () => {
 		},
 	);
 
-	it("scopes an array update to the listed ids for the current recipient", async () => {
-		await markAsRead(["notification-1", "notification-2"]);
-
-		expect(mocks.query).toHaveBeenCalledExactlyOnceWith(
-			expect.stringContaining(
-				"where (`notifications`.`recipientId` = ? and `notifications`.`id` in (?, ?))",
-			),
-			[expect.any(String), "user-1", "notification-1", "notification-2"],
-			"execute",
-		);
-		expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard");
-	});
-
-	it("does not write when the id list is empty", async () => {
-		await markAsRead([]);
-
-		expect(mocks.query).not.toHaveBeenCalled();
-		expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard");
-	});
-
 	it("marks all notifications for the current recipient in the active organization", async () => {
 		await markAsRead();
 

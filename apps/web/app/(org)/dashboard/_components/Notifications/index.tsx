@@ -1,12 +1,11 @@
 "use client";
 
 import { faBellSlash } from "@fortawesome/free-solid-svg-icons/faBellSlash";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { type MotionProps, motion } from "framer-motion";
 import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { markAsRead } from "@/actions/notifications/mark-as-read";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { useApiClient } from "@/utils/web-api";
@@ -45,33 +44,6 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 			},
 			refetchOnWindowFocus: false,
 		});
-
-		const queryClient = useQueryClient();
-		const markedFetchedRef = useRef<string | null>(null);
-		const { mutate: markFetchedAsRead } = useMutation({
-			mutationFn: (ids: string[]) => markAsRead(ids),
-			onSuccess: () => {
-				queryClient.invalidateQueries({
-					queryKey: ["notifications"],
-				});
-			},
-			onError: (error) => {
-				markedFetchedRef.current = null;
-				console.error("Error marking notifications as read:", error);
-			},
-		});
-
-		useEffect(() => {
-			const unreadIds =
-				notifications.data?.notifications
-					.filter((notification) => !notification.readAt)
-					.map((notification) => notification.id) ?? [];
-			if (unreadIds.length === 0) return;
-			const key = unreadIds.join(",");
-			if (markedFetchedRef.current === key) return;
-			markedFetchedRef.current = key;
-			markFetchedAsRead(unreadIds);
-		}, [notifications.data, markFetchedAsRead]);
 
 		const filteredNotifications = useMemo(
 			() =>

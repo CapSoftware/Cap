@@ -4,35 +4,15 @@ import { notifications, users } from "@cap/database/schema";
 import { Notification as APINotification } from "@cap/web-api-contract";
 import { ImageUploads } from "@cap/web-backend";
 import { type ImageUpload, User } from "@cap/web-domain";
-import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { type NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import type { NotificationType } from "@/lib/Notification";
 import { runPromise } from "@/lib/server";
 
 export const dynamic = "force-dynamic";
 
-const DEFAULT_LIMIT = 100;
-const MAX_LIMIT = 500;
-const MAX_OFFSET = 10000;
-
-function parseLimit(raw: string | null) {
-	if (raw === null) return DEFAULT_LIMIT;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed)) return DEFAULT_LIMIT;
-	return Math.min(MAX_LIMIT, Math.max(1, parsed));
-}
-
-function parseOffset(raw: string | null) {
-	if (raw === null) return 0;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed)) return 0;
-	return Math.min(MAX_OFFSET, Math.max(0, parsed));
-}
-
-export async function GET(request: NextRequest) {
-	const limit = parseLimit(request.nextUrl.searchParams.get("limit"));
-	const offset = parseOffset(request.nextUrl.searchParams.get("offset"));
+export async function GET() {
 	const currentUser = await getCurrentUser();
 	if (!currentUser) {
 		return new Response(JSON.stringify({ error: "Unauthorized" }), {
@@ -41,9 +21,7 @@ export async function GET(request: NextRequest) {
 	}
 
 	try {
-		const timeOf = (value: Date | string) =>
-			value instanceof Date ? value.getTime() : new Date(value).getTime();
-		const listGroup = (typeCondition: SQL) =>
+		const [notificationRows, countResults] = await Promise.all([
 			db()
 				.select({
 					id: notifications.id,
@@ -57,46 +35,26 @@ export async function GET(request: NextRequest) {
 					and(
 						eq(notifications.recipientId, currentUser.id),
 						eq(notifications.orgId, currentUser.activeOrganizationId),
-						typeCondition,
 					),
 				)
-				.orderBy(desc(notifications.createdAt), desc(notifications.id))
-				.limit(limit)
-				.offset(offset);
-
-		// One newest-first page per panel tab group, so a busy tab cannot push
-		// another tab's items out of the response while its count stays > 0.
-		const [commentRows, replyRows, reactionRows, viewRows, countResults] =
-			await Promise.all([
-				listGroup(eq(notifications.type, "comment")),
-				listGroup(eq(notifications.type, "reply")),
-				listGroup(eq(notifications.type, "reaction")),
-				listGroup(inArray(notifications.type, ["view", "anon_view"])),
-				db()
-					.select({
-						type: notifications.type,
-						count: sql`COUNT(*)`.as("count"),
-					})
-					.from(notifications)
-					.where(
-						and(
-							eq(notifications.recipientId, currentUser.id),
-							eq(notifications.orgId, currentUser.activeOrganizationId),
-						),
-					)
-					.groupBy(notifications.type),
-			]);
-
-		const notificationRows = [
-			...commentRows,
-			...replyRows,
-			...reactionRows,
-			...viewRows,
-		].sort((a, b) => {
-			const byCreatedAt = timeOf(b.createdAt) - timeOf(a.createdAt);
-			if (byCreatedAt !== 0) return byCreatedAt;
-			return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-		});
+				.orderBy(
+					desc(isNull(notifications.readAt)),
+					desc(notifications.createdAt),
+				),
+			db()
+				.select({
+					type: notifications.type,
+					count: sql`COUNT(*)`.as("count"),
+				})
+				.from(notifications)
+				.where(
+					and(
+						eq(notifications.recipientId, currentUser.id),
+						eq(notifications.orgId, currentUser.activeOrganizationId),
+					),
+				)
+				.groupBy(notifications.type),
+		]);
 
 		const authorIds: User.UserId[] = [];
 		const seenAuthorIds = new Set<string>();

@@ -10,6 +10,7 @@ import {
 	PopoverTrigger,
 } from "@cap/ui";
 import { faBell } from "@fortawesome/free-solid-svg-icons/faBell";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useClickAway } from "@uidotdev/usehooks";
 import clsx from "clsx";
 import { AnimatePresence } from "framer-motion";
@@ -31,6 +32,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { markAsRead } from "@/actions/notifications/mark-as-read";
 import Notifications from "@/app/(org)/dashboard/_components/Notifications";
 import { resetUser } from "@/app/utils/analytics";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
@@ -61,6 +63,7 @@ const Top = () => {
 	const { activeSpace, anyNewNotifications } = useDashboardContext();
 	const [toggleNotifications, setToggleNotifications] = useState(false);
 	const bellRef = useRef<HTMLButtonElement>(null);
+	const queryClient = useQueryClient();
 
 	const pathname = usePathname();
 
@@ -113,6 +116,18 @@ const Top = () => {
 			}
 		},
 	);
+
+	const markAllAsread = useMutation({
+		mutationFn: () => markAsRead(),
+		onSuccess: () => {
+			queryClient.invalidateQueries({
+				queryKey: ["notifications"],
+			});
+		},
+		onError: (error) => {
+			console.error("Error marking notifications as read:", error);
+		},
+	});
 
 	return (
 		<div
@@ -214,6 +229,9 @@ const Top = () => {
 						data-state={toggleNotifications ? "open" : "closed"}
 						ref={bellRef}
 						onClick={() => {
+							if (anyNewNotifications) {
+								markAllAsread.mutate();
+							}
 							setToggleNotifications(!toggleNotifications);
 						}}
 						aria-label={`Notifications${

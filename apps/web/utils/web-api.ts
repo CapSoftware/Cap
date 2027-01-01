@@ -26,14 +26,8 @@ async function readBody(response: Response): Promise<unknown> {
 export async function requestApiRoute<TRoute extends ApiRoute>(
 	baseUrl: string,
 	route: TRoute,
-	query?: Record<string, string | number | undefined>,
 ): Promise<ApiResponse<TRoute>> {
-	const params = new URLSearchParams();
-	for (const [key, value] of Object.entries(query ?? {})) {
-		if (value !== undefined) params.set(key, String(value));
-	}
-	const suffix = params.toString() ? `?${params.toString()}` : "";
-	const response = await fetch(`${baseUrl}${route.path}${suffix}`, {
+	const response = await fetch(`${baseUrl}${route.path}`, {
 		method: route.method,
 		headers: {},
 	});
@@ -56,8 +50,7 @@ export async function requestApiRoute<TRoute extends ApiRoute>(
 export function createApiClient(baseUrl: string) {
 	return {
 		notifications: {
-			get: (query?: { limit?: number; offset?: number }) =>
-				requestApiRoute(baseUrl, contract.notifications.get, query),
+			get: () => requestApiRoute(baseUrl, contract.notifications.get),
 		},
 	};
 }
