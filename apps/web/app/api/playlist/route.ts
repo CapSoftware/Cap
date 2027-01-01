@@ -59,41 +59,6 @@ export const dynamic = "force-dynamic";
 
 const MAX_LEGACY_PLAYLIST_URIS = 10_000;
 
-type LegacyHeadMetadata = {
-	duration: string;
-	bandwidth: string;
-	resolution: string;
-	videoCodec: string;
-	audioCodec: string;
-};
-
-const LEGACY_HEAD_CACHE_TTL_MS = 600_000;
-const LEGACY_HEAD_CACHE_MAX_ENTRIES = 50_000;
-
-const legacyHeadMetadataCache = new Map<
-	string,
-	LegacyHeadMetadata & { expiresAt: number }
->();
-
-const rememberLegacyHeadMetadata = (
-	key: string,
-	metadata: LegacyHeadMetadata,
-) => {
-	if (legacyHeadMetadataCache.size > LEGACY_HEAD_CACHE_MAX_ENTRIES) {
-		const now = Date.now();
-		for (const [cachedKey, cached] of legacyHeadMetadataCache) {
-			if (cached.expiresAt <= now) legacyHeadMetadataCache.delete(cachedKey);
-		}
-		if (legacyHeadMetadataCache.size > LEGACY_HEAD_CACHE_MAX_ENTRIES) {
-			legacyHeadMetadataCache.clear();
-		}
-	}
-	legacyHeadMetadataCache.set(key, {
-		...metadata,
-		expiresAt: Date.now() + LEGACY_HEAD_CACHE_TTL_MS,
-	});
-};
-
 const GetPlaylistParams = Schema.Struct({
 	videoId: Video.VideoId,
 	videoType: Schema.Literal(
@@ -906,27 +871,19 @@ const getPlaylistResponse = (
 			const chunksUrls = yield* Effect.all(
 				contents.map((object) =>
 					Effect.gen(function* () {
-						const key = object.Key ?? "";
-						const url = yield* bucket.getSignedObjectUrl(key, streamValidity);
-						let metadata: LegacyHeadMetadata;
-						const cached = legacyHeadMetadataCache.get(key);
-						if (cached && cached.expiresAt > Date.now()) {
-							metadata = cached;
-						} else {
-							const head = yield* bucket.headObject(key);
-							metadata = {
-								duration: head?.Metadata?.duration ?? "",
-								bandwidth: head?.Metadata?.bandwidth ?? "",
-								resolution: head?.Metadata?.resolution ?? "",
-								videoCodec: head?.Metadata?.videocodec ?? "",
-								audioCodec: head?.Metadata?.audiocodec ?? "",
-							};
-							rememberLegacyHeadMetadata(key, metadata);
-						}
+						const url = yield* bucket.getSignedObjectUrl(
+							object.Key ?? "",
+							streamValidity,
+						);
+						const metadata = yield* bucket.headObject(object.Key ?? "");
 
 						return {
 							url: url,
-							...metadata,
+							duration: metadata?.Metadata?.duration ?? "",
+							bandwidth: metadata?.Metadata?.bandwidth ?? "",
+							resolution: metadata?.Metadata?.resolution ?? "",
+							videoCodec: metadata?.Metadata?.videocodec ?? "",
+							audioCodec: metadata?.Metadata?.audiocodec ?? "",
 						};
 					}),
 				),

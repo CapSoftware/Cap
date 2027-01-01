@@ -116,27 +116,33 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 		provideOptionalAuth: <A, E, R>(
 			effect: import("effect").Effect.Effect<A, E, R>,
 		) => effect,
-		Storage: Object.assign(Context.GenericTag("PlaylistLegacyCacheStorage"), {
-			getAccessForVideo: () =>
-				Effect.succeed([
-					bucket,
-					mocks.customBucket ? Option.some({}) : Option.none(),
-				] as const),
-		}),
-		Videos: Object.assign(Context.GenericTag("PlaylistLegacyCacheVideos"), {
-			testService: {
-				getByIdForViewing: () =>
-					Effect.succeed(
-						Option.some([
-							{
-								id: "recording",
-								ownerId: "owner",
-								source: mocks.source,
-							},
-						]),
-					),
+		Storage: Object.assign(
+			Context.GenericTag("PlaylistLegacyPaginationStorage"),
+			{
+				getAccessForVideo: () =>
+					Effect.succeed([
+						bucket,
+						mocks.customBucket ? Option.some({}) : Option.none(),
+					] as const),
 			},
-		}),
+		),
+		Videos: Object.assign(
+			Context.GenericTag("PlaylistLegacyPaginationVideos"),
+			{
+				testService: {
+					getByIdForViewing: () =>
+						Effect.succeed(
+							Option.some([
+								{
+									id: "recording",
+									ownerId: "owner",
+									source: mocks.source,
+								},
+							]),
+						),
+				},
+			},
+		),
 	};
 });
 
@@ -197,7 +203,7 @@ const freshLegacyKeys = (count: number, segmentPrefix = "video") => {
 	return keys;
 };
 
-describe("legacy playlist pagination and HEAD cache", () => {
+describe("legacy playlist pagination", () => {
 	beforeEach(() => {
 		mocks.manifest = {
 			version: 2,
@@ -219,7 +225,7 @@ describe("legacy playlist pagination and HEAD cache", () => {
 	});
 	afterAll(() => mocks.dispose());
 
-	it("pages a 2400-object legacy prefix and reuses HEAD metadata on the second request", async () => {
+	it("pages a 2400-object legacy prefix and HEADs every entry on each request", async () => {
 		const keys = freshLegacyKeys(2400);
 		const first = await request("video");
 		expect(first.status).toBe(200);
@@ -233,7 +239,7 @@ describe("legacy playlist pagination and HEAD cache", () => {
 		expect(second.status).toBe(200);
 		expect(await second.text()).toEqual(firstText);
 		expect(headAfterFirst).toBe(2400);
-		expect(mocks.head.mock.calls.length).toBe(2400);
+		expect(mocks.head.mock.calls.length).toBe(4800);
 		expect(listAfterFirst).toBe(3);
 		expect(mocks.list.mock.calls.length).toBe(6);
 	});
@@ -246,7 +252,7 @@ describe("legacy playlist pagination and HEAD cache", () => {
 		expect(mocks.sign).not.toHaveBeenCalled();
 	});
 
-	it("propagates a HEAD failure and does not serve a cached failure afterwards", async () => {
+	it("propagates a HEAD failure and recovers on the next request", async () => {
 		freshLegacyKeys(3);
 		mocks.headFails = true;
 		expect((await request("video")).status).toBe(500);
@@ -254,22 +260,6 @@ describe("legacy playlist pagination and HEAD cache", () => {
 		const response = await request("video");
 		expect(response.status).toBe(200);
 		expect(await response.text()).toContain("#EXTINF:3.000");
-	});
-
-	it("re-heads legacy segments after the HEAD cache TTL", async () => {
-		freshLegacyKeys(5);
-		expect((await request("video")).status).toBe(200);
-		expect(mocks.head.mock.calls.length).toBe(5);
-		expect((await request("video")).status).toBe(200);
-		expect(mocks.head.mock.calls.length).toBe(5);
-		const base = Date.now();
-		const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base + 601_000);
-		try {
-			expect((await request("video")).status).toBe(200);
-			expect(mocks.head.mock.calls.length).toBe(10);
-		} finally {
-			nowSpy.mockRestore();
-		}
 	});
 });
 
@@ -308,7 +298,7 @@ describe("playlist no-store headers", () => {
 		);
 	});
 
-	it("does not cache an abandoned-ended incomplete segments playlist", async () => {
+	it("serves an abandoned-ended incomplete segments playlist with no-store", async () => {
 		mocks.manifest.is_complete = false;
 		mocks.manifestModifiedAt = new Date(Date.now() - 31 * 60 * 1000);
 		const response = await request("segments-video", "");
