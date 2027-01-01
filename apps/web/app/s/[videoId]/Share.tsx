@@ -590,6 +590,7 @@ export const Share = ({
 		startTransition(() => {
 			setCommentsData((prev) => [...prev, realComment]);
 		});
+		if (realComment.parentCommentId) return;
 		setTimeout(() => {
 			activityRef.current?.scrollToBottom();
 		}, 100);
