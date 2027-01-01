@@ -6,6 +6,7 @@ import { Faq } from "./Faq";
 import { FinalCta } from "./FinalCta";
 import { Harnesses } from "./Harnesses";
 import { Hero } from "./Hero";
+import { RecordYourself } from "./RecordYourself";
 import { Safety } from "./Safety";
 import { SetupPrompt } from "./SetupPrompt";
 
@@ -26,6 +27,7 @@ export const AgentsPage = () => (
 				<Examples />
 				<Harnesses />
 				<Safety />
+				<RecordYourself />
 				<Faq />
 				<FinalCta />
 			</div>
