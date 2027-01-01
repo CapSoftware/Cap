@@ -1,0 +1,13 @@
+<resources>
+    <string name="viewer_comment">Comment</string>
+    <string name="viewer_copy_comment_link">Copy link to comment</string>
+    <string name="viewer_comment_unavailable">This comment is unavailable.</string>
+    <string name="viewer_comment_actions">More options for %1$s’s comment</string>
+    <string name="viewer_untimed_comment">Start a conversation about this Cap.</string>
+    <string name="viewer_search">Search</string>
+    <string name="viewer_copy">Copy</string>
+    <string name="viewer_copy_transcript">Copy transcript</string>
+    <string name="viewer_preparing_transcript">Preparing transcript</string>
+    <string name="viewer_transcript_failed">Couldn’t load transcript</string>
+    <string name="viewer_no_audio">No audio</string>
+</resources>
