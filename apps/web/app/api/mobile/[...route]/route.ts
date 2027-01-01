@@ -1230,6 +1230,7 @@ const getRootFolders = Effect.fn("Mobile.getRootFolders")(function* (
 					eq(Db.videos.folderId, Db.folders.id),
 					eq(Db.videos.ownerId, user.id),
 					eq(Db.videos.orgId, organizationId),
+					isNull(Db.videos.archivedAt),
 				),
 			);
 
@@ -1688,6 +1689,7 @@ const getCapLocations = Effect.fn("Mobile.getCapLocations")(function* ({
 		const collectionWhereClause = and(
 			eq(Db.videos.ownerId, user.id),
 			eq(Db.videos.orgId, user.activeOrganizationId),
+			isNull(Db.videos.archivedAt),
 			isNull(Db.organizations.tombstoneAt),
 		);
 		const whereClause = and(collectionWhereClause, folderFilter);
