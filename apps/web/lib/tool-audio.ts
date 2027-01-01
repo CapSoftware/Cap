@@ -1,4 +1,9 @@
-export async function needsAudioTrack(file: File): Promise<boolean> {
+import type { Input } from "mediabunny";
+
+async function checkToolTracks(
+	file: File,
+	check: (input: Input) => Promise<boolean>,
+) {
 	try {
 		const { ALL_FORMATS, BlobSource, Input } = await import("mediabunny");
 		const input = new Input({
@@ -6,7 +11,7 @@ export async function needsAudioTrack(file: File): Promise<boolean> {
 			formats: ALL_FORMATS,
 		});
 		try {
-			return (await input.getAudioTracks()).length > 0;
+			return await check(input);
 		} finally {
 			input.dispose();
 		}
@@ -14,6 +19,27 @@ export async function needsAudioTrack(file: File): Promise<boolean> {
 		// If the browser supports a format the parser cannot read, keep the audio path.
 		return true;
 	}
+}
+
+export async function needsAudioTrack(file: File) {
+	return checkToolTracks(
+		file,
+		async (input) => (await input.getAudioTracks()).length > 0,
+	);
+}
+
+export async function canRecordAudioOnly(file: File) {
+	return checkToolTracks(file, async (input) => {
+		const { EncodedPacketSink } = await import("mediabunny");
+		const options = { metadataOnly: true };
+		// A cover can be a video track with just one picture.
+		for (const track of await input.getVideoTracks()) {
+			const sink = new EncodedPacketSink(track);
+			const first = await sink.getFirstPacket(options);
+			if (first && (await sink.getNextPacket(first, options))) return false;
+		}
+		return true;
+	});
 }
 
 export const audioCaptureError =

@@ -389,12 +389,16 @@ impl SaveError {
     }
 }
 
-/// The section to show once the smart folders changed: a smart folder that
-/// is no longer in the file (deleted elsewhere, or a save that did not land)
-/// falls back to Home instead of an empty page with no name.
-pub(crate) fn section_after(section: &Section, file: &store::LibraryFile) -> Section {
+/// The section to show once the folders changed: a smart folder that is no
+/// longer in the file (deleted elsewhere, or a save that did not land), or a
+/// notes folder the loaded notes library no longer has, falls back to Home
+/// instead of an empty page with no name.
+pub(crate) fn section_after(section: &Section, file: &store::LibraryFile, scan: &Scan) -> Section {
     match section {
         Section::Smart(id) if !file.smart_folders.iter().any(|f| &f.id == id) => Section::Home,
+        Section::Folder(id) if scan.folders_loaded && !scan.folders.iter().any(|f| &f.id == id) => {
+            Section::Home
+        }
         other => other.clone(),
     }
 }
@@ -1565,7 +1569,11 @@ impl LibraryWindow {
             &self.smart_members,
             &self.membership,
         );
-        self.section = section_after(&self.section, &self.file);
+        let section = section_after(&self.section, &self.file, &self.scan);
+        if section != self.section {
+            self.section = section;
+            self.scroll_to_top();
+        }
         if let Some(editor) = self.editor.as_mut() {
             editor.count = 0;
         }
@@ -1621,15 +1629,19 @@ impl LibraryWindow {
     fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;
-            for handle in &self.home_scroll {
-                handle.set_offset(gpui::point(px(0.), px(0.)));
-            }
-            self.list_scroll
-                .scroll_to_item(0, gpui::ScrollStrategy::Top);
-            self.grid_scroll
-                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+            self.scroll_to_top();
             self.refilter(cx);
         }
+    }
+
+    fn scroll_to_top(&self) {
+        for handle in &self.home_scroll {
+            handle.set_offset(gpui::point(px(0.), px(0.)));
+        }
+        self.list_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.grid_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
     }
 
     /// Sidebar counts, computed once per change in `reevaluate`.
@@ -4839,15 +4851,44 @@ mod save_tests {
     fn a_smart_folder_that_is_gone_sends_the_view_home() {
         let mut file = store::LibraryFile::default();
         file.smart_folders.push(folder("kept"));
+        let scan = Scan::default();
         assert_eq!(
-            section_after(&Section::Smart("kept".into()), &file),
+            section_after(&Section::Smart("kept".into()), &file, &scan),
             Section::Smart("kept".into())
         );
         assert_eq!(
-            section_after(&Section::Smart("gone".into()), &file),
+            section_after(&Section::Smart("gone".into()), &file, &scan),
             Section::Home
         );
-        assert_eq!(section_after(&Section::Trash, &file), Section::Trash);
+        assert_eq!(section_after(&Section::Trash, &file, &scan), Section::Trash);
+    }
+
+    #[test]
+    fn a_notes_folder_deleted_elsewhere_sends_the_view_home() {
+        let file = store::LibraryFile::default();
+        let mut scan = Scan {
+            folders: vec![cap_meetings::library::Folder {
+                id: "kept".into(),
+                name: "Clients".into(),
+                ..Default::default()
+            }],
+            folders_loaded: true,
+            ..Scan::default()
+        };
+        assert_eq!(
+            section_after(&Section::Folder("kept".into()), &file, &scan),
+            Section::Folder("kept".into())
+        );
+        assert_eq!(
+            section_after(&Section::Folder("gone".into()), &file, &scan),
+            Section::Home
+        );
+        scan.folders_loaded = false;
+        assert_eq!(
+            section_after(&Section::Folder("gone".into()), &file, &scan),
+            Section::Folder("gone".into()),
+            "a notes library that did not load keeps the folder open"
+        );
     }
 
     #[test]

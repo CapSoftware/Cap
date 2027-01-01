@@ -149,14 +149,7 @@ impl NumberFieldState {
 /// than a value. `""`, `"-"` and `"."` all fall in that bucket, which is what
 /// keeps a half-typed negative from writing zero into the project.
 pub fn parse_number(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    trimmed
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
+    crate::i18n::parse_decimal(text)
 }
 
 /// `value.toString()`: an integral value prints without a decimal point, which
@@ -335,6 +328,7 @@ mod tests {
         assert_eq!(parse_number("-"), None);
         assert_eq!(parse_number("abc"), None);
         assert_eq!(parse_number("inf"), None);
+        assert_eq!(parse_number("NaN"), None);
     }
 
     #[test]

@@ -27,10 +27,18 @@ vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 					createdAt: new Date(0),
 					user: { id: "owner", name: "Owner", email: "owner@example.com" },
 				},
+				{
+					id: "member-2",
+					userId: "sso",
+					role: "member",
+					createdAt: new Date(0),
+					user: { id: "sso", name: "Joined", email: "sso@example.com" },
+				},
 			],
 			invites: [
 				invite("old", "back@example.com", "accepted"),
 				invite("new", "back@example.com", "pending"),
+				invite("sso", "sso@example.com", "accepted"),
 			],
 		},
 	}),
@@ -51,7 +59,7 @@ vi.mock("@cap/ui", async () => ({
 	...(await import("../../../../packages/ui/src/components/Switch")),
 }));
 
-it("lists somebody who was invited again only once", async () => {
+const renderCard = async (check: (container: HTMLElement) => void) => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	const container = document.createElement("div");
 	const root = createRoot(container);
@@ -65,9 +73,25 @@ it("lists somebody who was invited again only once", async () => {
 		),
 	);
 
-	expect(container.textContent).toContain("1 invited");
-	expect(container.textContent?.split("back@example.com")).toHaveLength(2);
+	check(container);
 
 	await act(async () => root.unmount());
 	vi.unstubAllGlobals();
+};
+
+it("lists somebody who was invited again only once", async () => {
+	await renderCard((container) => {
+		expect(container.textContent).toContain("1 invited");
+		expect(container.textContent?.split("back@example.com")).toHaveLength(2);
+	});
+});
+
+it("does not mark a member whose invite was already accepted as pending", async () => {
+	await renderCard((container) => {
+		const email = Array.from(container.querySelectorAll("span")).find(
+			(span) => span.textContent === "sso@example.com",
+		);
+		expect(email?.parentElement?.textContent).toContain("Joined");
+		expect(email?.parentElement?.textContent).not.toContain("Pending");
+	});
 });

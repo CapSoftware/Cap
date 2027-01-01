@@ -79,6 +79,7 @@ const SpaceDialog = ({
 				<div className="px-6 py-5 max-h-[70vh] overflow-y-auto">
 					<NewSpaceForm
 						formRef={formRef}
+						isSubmitting={isSubmitting}
 						setCreateLoading={setIsSubmitting}
 						onSpaceCreated={onSpaceUpdated || onClose}
 						onNameChange={setSpaceName}
@@ -114,6 +115,7 @@ const SpaceDialog = ({
 export interface NewSpaceFormProps {
 	onSpaceCreated: () => void;
 	formRef?: React.RefObject<HTMLFormElement | null>;
+	isSubmitting?: boolean;
 	setCreateLoading?: React.Dispatch<React.SetStateAction<boolean>>;
 	onNameChange?: (name: string) => void;
 	edit?: boolean;
@@ -131,8 +133,8 @@ export interface NewSpaceFormProps {
 const formSchema = z.object({
 	name: z
 		.string()
-		.min(1, "Space name is required")
-		.max(25, "Space name must be at most 25 characters"),
+		.max(25, "Space name must be at most 25 characters")
+		.refine((name) => name.trim().length > 0, "Space name is required"),
 	members: z.array(z.string()).optional(),
 });
 
@@ -268,6 +270,7 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 				className="space-y-4"
 				ref={props.formRef}
 				onSubmit={form.handleSubmit(async (values) => {
+					if (props.isSubmitting) return;
 					try {
 						if (selectedFile) {
 							setIsUploading(true);
@@ -434,9 +437,21 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 														label: m.user.name || m.user.email,
 														image: m.user.image ?? undefined,
 													}))}
-												onSelect={(selected) =>
-													field.onChange(selected.map((opt) => opt.value))
-												}
+												onSelect={(selected) => {
+													// Members outside the active organization are not
+													// listed here, so a change must not drop them.
+													const listed = new Set<string>(
+														(activeOrganization?.members ?? []).map(
+															(m) => m.user.id,
+														),
+													);
+													field.onChange([
+														...(field.value ?? []).filter(
+															(id) => !listed.has(id),
+														),
+														...selected.map((opt) => opt.value),
+													]);
+												}}
 											/>
 										</FormControl>
 									)}

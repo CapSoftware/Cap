@@ -13,6 +13,10 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schedule, Schema } from "effect";
 import { revalidatePath } from "next/cache";
+import {
+	linkAccessSettingsPatch,
+	resolveLinkAccessWrite,
+} from "@/lib/link-access";
 import { createNotification } from "@/lib/Notification";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 
@@ -165,7 +169,7 @@ const temporarilyUnavailable = (requestId: string) =>
 		requestId,
 	});
 
-const idempotencyConflict = (requestId: string) =>
+export const idempotencyConflict = (requestId: string) =>
 	new Agent.AgentConflictError({
 		...commonError(
 			requestId,
@@ -309,7 +313,10 @@ export const runAgentExternalMutation = <A, E, R>(input: {
 	request: unknown;
 	requestId: string;
 	decodeReplay: (value: unknown) => A;
-	execute: (providerIdempotencyKey: string) => Effect.Effect<A, E, R>;
+	execute: (
+		providerIdempotencyKey: string,
+		requestHash: string,
+	) => Effect.Effect<A, E, R>;
 }): Effect.Effect<
 	A,
 	| E
@@ -360,7 +367,7 @@ export const runAgentExternalMutation = <A, E, R>(input: {
 			`${input.principal.id}\0${input.operation}\0${input.idempotencyKey}`,
 		);
 		const response = yield* input
-			.execute(providerIdempotencyKey)
+			.execute(providerIdempotencyKey, requestHash)
 			.pipe(
 				Effect.tapErrorCause(() =>
 					database.use((db) =>
@@ -679,6 +686,9 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 				return { state: "not_found" as const };
 			}
 			const now = new Date();
+			// Same rule as the web and mobile share paths: a private Cap drops
+			// its link access override.
+			const linkAccess = resolveLinkAccessWrite(input.public, undefined);
 			const metadata =
 				video.metadata &&
 				typeof video.metadata === "object" &&
@@ -695,6 +705,9 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 						title === undefined
 							? metadata
 							: { ...metadata, titleManuallyEdited: true },
+					...(linkAccess === undefined
+						? {}
+						: { settings: linkAccessSettingsPatch(linkAccess) }),
 				})
 				.where(eq(Db.videos.id, input.videoId));
 			const response = {
