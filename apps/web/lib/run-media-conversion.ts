@@ -34,6 +34,10 @@ export async function runMediaConversion(
 				idleSeconds += 1;
 				if (idleSeconds >= idleLimit) cancel();
 			}, 1000);
+			// Progress can end early: MP4s recorded in Chrome state a length that is too short.
+			output.target.on("write", () => {
+				idleSeconds = 0;
+			});
 		}
 		let previous = 0;
 		conversion.onProgress = (value) => {

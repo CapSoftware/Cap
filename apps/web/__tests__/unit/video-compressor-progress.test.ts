@@ -67,7 +67,7 @@ vi.mock("mediabunny", () => ({
 	},
 	Mp4OutputFormat: class {},
 	Output: class {
-		target = { buffer: new ArrayBuffer(8) };
+		target = { buffer: new ArrayBuffer(8), on() {} };
 	},
 	canEncodeAudio: async () => true,
 	canEncodeVideo: async () => true,

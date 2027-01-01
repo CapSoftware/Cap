@@ -5,7 +5,7 @@ import type {
 } from "mediabunny";
 import { createAvcOptions } from "./avc-encoder";
 import { initVideoConversion } from "./last-picture";
-import { checkMp4, createMediaOutput } from "./mp4-output";
+import { checkMp4, createMediaOutput, INCOMPLETE } from "./mp4-output";
 import { getMp4Trim } from "./mp4-presentation";
 import { applyPlaybackColor } from "./playback-color";
 import { runMediaConversion } from "./run-media-conversion";
@@ -154,6 +154,91 @@ export const convertVideoToMp4 = (
 	file: Blob,
 	options: MediaConversionOptions,
 ) => convertMp4(file, "mp4", options);
+
+export const MP4_TO_MP3_NO_AUDIO_MESSAGE = "This video has no audio track.";
+
+export const convertMp4ToMp3 = async (
+	file: Blob,
+	{ signal, onProgress }: MediaConversionOptions,
+): Promise<Blob> => {
+	signal.throwIfAborted();
+	const mediabunny = await import("mediabunny");
+	if (!(await mediabunny.canEncodeAudio("mp3"))) {
+		const { registerMp3Encoder } = await import("@mediabunny/mp3-encoder");
+		registerMp3Encoder();
+	}
+	signal.throwIfAborted();
+
+	const input = new mediabunny.Input({
+		source: new mediabunny.BlobSource(file),
+		formats: mediabunny.ALL_FORMATS,
+	});
+	const output = new mediabunny.Output({
+		format: new mediabunny.Mp3OutputFormat(),
+		target: new mediabunny.BufferTarget(),
+	});
+
+	try {
+		if (!(await input.getTracks()).length) throw new Error(INCOMPLETE);
+		const audio = await input.getPrimaryAudioTrack();
+		if (!audio) throw new Error(MP4_TO_MP3_NO_AUDIO_MESSAGE);
+		// A crash can leave only the header, or half the header of a fragment.
+		if (!(await input.computeDuration().catch(() => 0)))
+			throw new Error(INCOMPLETE);
+		const sink = new mediabunny.EncodedPacketSink(audio);
+		const first = await sink.getFirstPacket({ metadataOnly: true });
+		if (!first) throw new Error(MP4_TO_MP3_NO_AUDIO_MESSAGE);
+		const last = await sink.getPacket(Infinity);
+		if (!last) {
+			// Recordings in fragments stay readable up to a crash. They state no
+			// length, or in Chrome one that is too short.
+			const stated = (await audio.getDurationFromMetadata()) ?? first.timestamp;
+			if (!(await sink.getPacket(stated))) throw new Error(INCOMPLETE);
+		}
+		const visibleEnds = new Map<number, number>();
+		// The picture can be cut shorter than the sound.
+		await getMp4Trim(
+			file,
+			{ getFormat: () => input.getFormat(), getTracks: async () => [audio] },
+			signal,
+			visibleEnds,
+		);
+		const end = visibleEnds.get(audio.id) ?? Infinity;
+		// Chrome decodes joined recordings to more sound than they state, so a cut
+		// that hides nothing would take away their real end.
+		const hidden = !!last && last.timestamp + last.duration > end + 0.002;
+		const conversion = await mediabunny.Conversion.init({
+			input,
+			output,
+			tracks: "primary",
+			// With a start, Mediabunny 1.49 fails on HE-AAC that begins late: the silence it
+			// adds has another sample rate than the sound.
+			trim: hidden ? { end } : undefined,
+			video: { discard: true },
+			audio: {
+				bitrate: 192_000,
+				// Otherwise Mediabunny 1.49 resamples surround sound to 48 kHz, which adds noise.
+				numberOfChannels: Math.min(2, await audio.getNumberOfChannels()),
+			},
+			showWarnings: false,
+		});
+		if (!conversion.isValid) {
+			throw new Error("Your browser can't decode this video's audio.");
+		}
+		await runMediaConversion(
+			conversion,
+			output,
+			{ signal, onProgress },
+			"Your browser can't convert this MP4 to MP3. Try the latest Chrome or Edge on a computer.",
+		);
+		if (!output.target.buffer?.byteLength) {
+			throw new Error("The MP3 file could not be created.");
+		}
+		return new Blob([output.target.buffer], { type: "audio/mpeg" });
+	} finally {
+		input.dispose();
+	}
+};
 
 async function webmVideoOptions(
 	track: InputVideoTrack,

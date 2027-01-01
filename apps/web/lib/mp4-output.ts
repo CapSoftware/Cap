@@ -1,7 +1,7 @@
 import type { Input, InputTrack, StreamTargetChunk } from "mediabunny";
 
 const CHUNK_SIZE = 4 * 1024 * 1024;
-const INCOMPLETE = "The MP4 is incomplete. Try a different video.";
+export const INCOMPLETE = "The MP4 is incomplete. Try a different video.";
 
 export function createMediaOutput(
 	StreamTarget: typeof import("mediabunny").StreamTarget,

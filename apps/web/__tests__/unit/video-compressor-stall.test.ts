@@ -12,6 +12,7 @@ const encoder = vi.hoisted(() => ({
 	dispose: vi.fn(),
 	getColorSpace: vi.fn(async () => ({ matrix: "bt709" })),
 	onProgress: undefined as ((progress: number) => void) | undefined,
+	onWrite: undefined as (() => void) | undefined,
 	outputState: "started",
 	isValid: true,
 	discardedTracks: [],
@@ -54,7 +55,12 @@ vi.mock("mediabunny", () => ({
 	},
 	Mp4OutputFormat: class {},
 	Output: class {
-		target = new Uint8Array(128);
+		target = {
+			buffer: new ArrayBuffer(128),
+			on: (_: string, listener: () => void) => {
+				encoder.onWrite = listener;
+			},
+		};
 		get state() {
 			return encoder.outputState;
 		}
@@ -178,6 +184,16 @@ it("lets a slow conversion finish while it moves ahead every 20 seconds", async 
 	expect(encoder.cancel).not.toHaveBeenCalled();
 	expect(encoder.dispose).toHaveBeenCalledOnce();
 	expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+it("lets a conversion finish that still writes after its progress ended", async () => {
+	act(() => encoder.onProgress?.(1));
+	for (let i = 0; i < 3; i++) {
+		await vi.advanceTimersByTimeAsync(20_000);
+		encoder.onWrite?.();
+	}
+	await act(async () => finish.resolve());
+	expect(button("Download MP4")).toBeDefined();
+	expect(encoder.cancel).not.toHaveBeenCalled();
 });
 it("counts a five-minute sleep as one tick and finishes after progress resumes", async () => {
 	act(() => encoder.onProgress?.(0.25));
