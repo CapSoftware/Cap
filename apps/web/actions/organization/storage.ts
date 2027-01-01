@@ -474,7 +474,9 @@ export async function removeOrganizationS3Config(
 	return { success: true };
 }
 
-export async function testOrganizationS3Config(input: S3ConfigInput) {
+export async function testOrganizationS3Config(
+	input: S3ConfigInput,
+): Promise<{ success: true } | { success: false; error: string }> {
 	const { user } = await requireOrganizationStorageManager(
 		input.organizationId,
 	);
@@ -515,7 +517,11 @@ export async function testOrganizationS3Config(input: S3ConfigInput) {
 		});
 		return { success: true };
 	} catch (error) {
-		throw new Error(getS3ConnectionErrorMessage(error, input.bucketName));
+		// Returned, not thrown: production replaces thrown action messages.
+		return {
+			success: false,
+			error: getS3ConnectionErrorMessage(error, input.bucketName),
+		};
 	} finally {
 		clearTimeout(timeoutId);
 	}

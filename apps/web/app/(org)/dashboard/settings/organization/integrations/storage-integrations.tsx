@@ -170,8 +170,8 @@ export function OrganizationStorageIntegrations({
 
 	const testS3 = () =>
 		runMutation(
-			() =>
-				testOrganizationS3Config({
+			async () => {
+				const result = await testOrganizationS3Config({
 					organizationId,
 					provider: s3Config.provider,
 					accessKeyId: s3Config.accessKeyId,
@@ -179,7 +179,9 @@ export function OrganizationStorageIntegrations({
 					endpoint: s3Config.endpoint,
 					bucketName: s3Config.bucketName,
 					region: s3Config.region,
-				}),
+				});
+				if (!result.success) throw new Error(result.error);
+			},
 			"S3 connection verified",
 			// Refreshing re-syncs the form from saved settings, wiping unsaved input.
 			{ refresh: false },
