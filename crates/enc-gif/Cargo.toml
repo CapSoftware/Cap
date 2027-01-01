@@ -11,5 +11,8 @@ imgref = "1.10"
 rgb = "0.8"
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
+[dev-dependencies]
+gif = "0.13"
+
 [lints]
 workspace = true
