@@ -3387,6 +3387,33 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
+    // A text edit on one piece of a caption a cut split rewrites that
+    // piece's words only, so the caption keeps its timing and the words its
+    // other pieces show.
+    if let Some(nth) = track_id
+        .rsplit_once("::edl")
+        .and_then(|(_, index)| index.parse::<usize>().ok())
+        && let Some(piece) = cap_project::caption_pieces(source, timeline, recording_durations)
+            .into_iter()
+            .nth(nth)
+        && derive_caption_track_segments(
+            std::slice::from_ref(source),
+            timeline,
+            recording_durations,
+        )
+        .iter()
+        .any(|segment| {
+            segment.id == track_id && segment.start == track_start && segment.end == track_end
+        })
+    {
+        if source.words.is_empty() {
+            source.text = track_text;
+        } else {
+            replace_caption_piece_words(source, &piece, &track_text);
+        }
+        return;
+    }
+
     if source.recording_clip.is_some() {
         // A tied caption stays on the piece of its clip this item is drawn
         // through and keeps its tie, so neither it nor its words ever show
@@ -3460,6 +3487,51 @@ pub fn write_caption_edit_to_source(
             f64::from(source.end),
         );
     }
+}
+
+/// Puts `text` in place of the words `piece` shows, timed within that piece.
+/// Text with no words leaves them, so the piece never drops out of the track
+/// mid-edit and moves the edit onto the next caption.
+fn replace_caption_piece_words(
+    source: &mut CaptionSegment,
+    piece: &cap_project::CaptionPiece,
+    text: &str,
+) {
+    if text.split_whitespace().next().is_none() {
+        return;
+    }
+    let old: Vec<CaptionWord> = piece
+        .words
+        .iter()
+        .filter_map(|index| source.words.get(*index).cloned())
+        .collect();
+    let (start, end) = old
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(start, end), word| {
+            (
+                start.min(f64::from(word.start)),
+                end.max(f64::from(
+                    word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
+                )),
+            )
+        });
+    let (start, end) = (
+        f64::from(f32_at_or_after(start.max(piece.source_start))),
+        f64::from(f32_at_or_before(end.min(piece.source_end))),
+    );
+    if old.is_empty() || start >= end {
+        return;
+    }
+    let mut replacement = Some(sync_caption_words_with_text(text, &old, start, end));
+    let words = std::mem::take(&mut source.words);
+    for (index, word) in words.into_iter().enumerate() {
+        if piece.words.binary_search(&index).is_err() {
+            source.words.push(word);
+        } else if let Some(replacement) = replacement.take() {
+            source.words.extend(replacement);
+        }
+    }
+    source.text = caption_text_from_words(&source.words);
 }
 
 /// A caption typed in by hand rather than transcribed: no word timings, and
@@ -4126,6 +4198,112 @@ mod tests {
                     .words
                     .windows(2)
                     .all(|pair| pair[0].end <= pair[1].start)
+            );
+        }
+    }
+
+    #[test]
+    fn text_edits_on_one_piece_of_a_split_caption_keep_the_other_pieces() {
+        let split_project = |caption: CaptionSegment| ProjectConfiguration {
+            timeline: Some(timeline(serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 1.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 2.0, "end": 3.0 }
+                ],
+                "zoomSegments": []
+            }))),
+            captions: Some(CaptionsData {
+                segments: vec![caption],
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let durations = [4.0];
+        let edit = |project: &mut ProjectConfiguration, index: usize, text: &str| {
+            project.timeline.as_mut().unwrap().caption_segments[index].text = text.into();
+            write_caption_edit_to_source(project, index, &durations);
+            cap_project::synchronize_captions(project, &durations);
+        };
+        let track = |project: &ProjectConfiguration| {
+            project
+                .timeline
+                .as_ref()
+                .unwrap()
+                .caption_segments
+                .iter()
+                .map(|segment| {
+                    (
+                        segment.id.clone(),
+                        segment.text.clone(),
+                        segment.start,
+                        segment.end,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for text in ["Hello there", "Hello over there", "Hi", "  "] {
+            let mut project = split_project(caption(
+                "caption",
+                0.4,
+                2.3,
+                &[
+                    ("hello", 0.4, 0.6),
+                    ("there", 0.7, 0.9),
+                    ("world", 2.1, 2.3),
+                ],
+            ));
+            cap_project::synchronize_captions(&mut project, &durations);
+            let before = track(&project);
+            assert_eq!(before.len(), 2);
+
+            edit(&mut project, 0, text);
+            let after = track(&project);
+            assert_eq!(after.len(), 2, "{text:?}");
+            let expected = if text.trim().is_empty() {
+                "hello there"
+            } else {
+                text
+            };
+            assert_eq!(after[0].1, expected);
+            assert_eq!(after[1], before[1], "{text:?}");
+            let source = &project.captions.as_ref().unwrap().segments[0];
+            assert_eq!((source.start, source.end), (0.4, 2.3));
+            assert!(source.words.iter().all(|word| word.start < word.end));
+            assert!(
+                source
+                    .words
+                    .windows(2)
+                    .all(|pair| pair[0].end <= pair[1].start)
+            );
+
+            edit(&mut project, 1, "World!");
+            let after = track(&project);
+            assert_eq!(after[0].1, expected);
+            assert_eq!(after[1].1, "World!");
+            assert_eq!((after[1].2, after[1].3), (before[1].2, before[1].3));
+        }
+
+        let mut project = split_project(CaptionSegment {
+            id: "caption-1".into(),
+            start: 0.4,
+            end: 2.3,
+            text: "note".into(),
+            words: Vec::new(),
+            recording_clip: None,
+        });
+        cap_project::synchronize_captions(&mut project, &durations);
+        let before = track(&project);
+        assert_eq!(before.len(), 2);
+        edit(&mut project, 0, "a longer note");
+        let after = track(&project);
+        assert_eq!(after.len(), 2);
+        for (after, before) in after.iter().zip(&before) {
+            assert_eq!(after.1, "a longer note");
+            assert_eq!(
+                (&after.0, after.2, after.3),
+                (&before.0, before.2, before.3)
             );
         }
     }
