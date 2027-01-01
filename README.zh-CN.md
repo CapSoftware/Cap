@@ -1,4 +1,6 @@
-<!-- 备稿：Cap README 简体中文翻译，未对外发布。assign 后以 README.zh-CN.md 提交，并在英文 README 顶部加双向语言切换。原文 SHA e9830fe2bdc21a8148ec42529c01faadd2f64b1e，抓取于 2026-12-27。 -->
+<p align="center">
+	<a href="README.md">English</a> | <strong>简体中文</strong>
+</p>
 
 <p align="center">
 	<img width="150" height="150" src="https://github.com/CapSoftware/Cap/blob/main/apps/desktop-gpui/icons/Square310x310Logo.png" alt="Cap logo">
@@ -37,8 +39,8 @@ Cap 是 Loom 的开源替代品。它提供快速屏幕录制、精细的本地�
 ## 为什么选 Cap
 
 - **录制、编辑、分享。** 录下你的屏幕、摄像头和麦克风，然后分享链接或导出成品视频。
-- **即时模式（Instant Mode），主打速度。** 边录边上传，停止录制的瞬间就拿到可分享链接。
-- **工作室模式（Studio Mode），主打精细。** 本地录制，用背景、缩放、裁剪、字幕和导出控制来打磨。
+- **Instant 模式，主打速度。** 边录边上传，停止录制的瞬间就拿到可分享链接。
+- **Studio 模式，主打精细。** 本地录制，用背景、缩放、修剪、字幕和导出控制来打磨。
 - **原生桌面应用。** Cap 支持 macOS、Windows 和 Linux，并提供 Web 控制台用于观看、分享和管理录制内容。
 - **存储归你所有。** 使用 Cap Cloud、连接你自己的 S3 兼容存储桶、把录制保留在本地，或自托管整个平台。
 - **默认注重隐私。** 公开或私密分享、加密码、用自己的域名，或让敏感录制完全不进托管基础设施。
@@ -50,8 +52,8 @@ Cap 是 Loom 的开源替代品。它提供快速屏幕录制、精细的本地�
 
 | 模式 | 最适合 | 工作方式 |
 | --- | --- | --- |
-| 即时模式（Instant Mode） | 快速反馈、缺陷报告、异步更新 | Cap 边录边上传，录制一停止就给你分享链接。 |
-| 工作室模式（Studio Mode） | 产品演示、教程、发布、客户工作 | Cap 本地录制，打开编辑器，让你导出或分享打磨好的视频。 |
+| Instant 模式 | 快速反馈、缺陷报告、异步更新 | Cap 边录边上传，录制一停止就给你分享链接。 |
+| Studio 模式 | 产品演示、教程、发布、客户工作 | Cap 本地录制，打开编辑器，让你导出或分享打磨好的视频。 |
 
 ## 数据所有权
 
@@ -69,7 +71,7 @@ Cap 为那些不想让自己的录制工作流被锁进黑盒的个人和团队�
 
 1. 从 [cap.so/download](https://cap.so/download) 下载适用于 macOS、Windows 或 Linux 的 Cap。
 2. 登录或创建账号。
-3. 选择即时模式或工作室模式。
+3. 选择 Instant 模式或 Studio 模式。
 4. 录制你的第一个 Cap。
 5. 分享链接、导出文件，或保留在本地。
 
@@ -87,7 +89,7 @@ docker compose up -d
 
 Cap 将在 `http://localhost:3000` 可用。
 
-未配置邮件时，登录链接会出现在服务日志中：
+未配置邮件时，一次性登录验证码会出现在服务日志中，在验证页面输入该验证码即可登录：
 
 ```bash
 docker compose logs cap-web
@@ -124,6 +126,7 @@ Cap 是一个 Turborepo monorepo。桌面应用是原生 Rust + [GPUI](https://w
 - Bun 1.4.4
 - 通过 [rustup](https://rustup.rs) 安装的 Rust。工作区锁定 1.88；桌面应用锁定自己的工具链，rustup 会在首次构建时安装。
 - Docker，用于 MySQL、MinIO 和本地服务
+- Linux 上还需 `unzip`（`bun run cap-setup` 会调用它解压 ONNX Runtime）；各操作系统完整前置条件见 [CONTRIBUTING.md](CONTRIBUTING.md)
 
 安装并初始化仓库：
 
