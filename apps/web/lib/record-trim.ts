@@ -71,6 +71,7 @@ export function recordTrim({
 			finished = true;
 			clear();
 			video.removeEventListener("ended", finish);
+			video.removeEventListener("seeking", moved);
 			signal.removeEventListener("abort", cancel);
 			document.removeEventListener("visibilitychange", visibility);
 		};
@@ -100,6 +101,7 @@ export function recordTrim({
 		};
 		const finish = () => {
 			if (finished || flushing || !recorder) return;
+			if (video.seeking) return moved();
 			try {
 				if (recorder.state === "paused") recorder.resume();
 				if (!isSafari || recorder.state !== "recording") {
@@ -140,12 +142,31 @@ export function recordTrim({
 			clearTimeout(timer);
 			timer = setTimeout(timedOut, recorder ? 4000 : 20000);
 			try {
-				if (
-					!recorder &&
-					(video.currentTime !== startTime ||
-						video.seeking ||
-						video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
-				) {
+				if (audio && audio.state !== "running") {
+					await startToolAudio(audio, signal);
+					if (turn !== generation) return;
+				}
+				let firstLanding: number | undefined;
+				for (let seeks = 0; !recorder; seeks++) {
+					const time = video.currentTime;
+					const atStart =
+						seeks === 0
+							? time === startTime
+							: Math.abs(time - startTime) <= 0.1 ||
+								(time > startTime && time === firstLanding);
+					if (
+						atStart &&
+						time < endTime &&
+						!video.seeking &&
+						video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+					) {
+						break;
+					}
+					const seekError = new Error(
+						"Could not reach the start of the trim. Try again.",
+					);
+					if (seeks === 2) throw seekError;
+					if (seeks === 1) firstLanding = time;
 					await waitForVideoEvent(
 						video,
 						"seeked",
@@ -154,14 +175,8 @@ export function recordTrim({
 						},
 						signal,
 					).catch(() => {
-						throw new Error(
-							"Could not reach the start of the trim. Try again.",
-						);
+						throw seekError;
 					});
-					if (turn !== generation) return;
-				}
-				if (audio && audio.state !== "running") {
-					await startToolAudio(audio, signal);
 					if (turn !== generation) return;
 				}
 				draw();
@@ -209,6 +224,15 @@ export function recordTrim({
 				}
 			}
 		};
+		function moved() {
+			if (recorder && !flushing) {
+				fail(
+					new Error(
+						"The video was moved while it was being trimmed. Try again.",
+					),
+				);
+			}
+		}
 		function visibility() {
 			if (finished) return;
 			if (document.hidden) tab.wasHidden = true;
@@ -243,6 +267,7 @@ export function recordTrim({
 		signal.addEventListener("abort", cancel, { once: true });
 		document.addEventListener("visibilitychange", visibility);
 		video.addEventListener("ended", finish);
+		video.addEventListener("seeking", moved);
 		if (!document.hidden) void play();
 	}).finally(() => {
 		video.playbackRate = previewRate;
