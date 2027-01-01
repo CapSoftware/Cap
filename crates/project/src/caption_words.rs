@@ -36,20 +36,22 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
     )
 }
 
-/// A full stop or a contraction ending joins the word before it. Words that only
-/// start with the same mark (".NET", "'90s", "'hello") stand on their own.
+const WORDS_WITH_LEADING_APOSTROPHE: [&str; 7] = ["em", "til", "cause", "bout", "tis", "twas", "n"];
+
+/// Punctuation and endings like "'s" join the word before them. Words written
+/// with a leading mark (".NET", "'em", "'90s") stand on their own.
 pub fn caption_token_attaches_to_previous(text: &str) -> bool {
     let mut rest = text.trim().chars();
     match rest.next() {
-        Some('.') => !rest.next().is_some_and(char::is_alphanumeric),
+        Some('.') => !rest.next().is_some_and(char::is_alphabetic),
         Some('\'' | '’') => {
-            let ending = rest
+            let word = rest
                 .as_str()
                 .trim_end_matches(|c: char| !c.is_alphanumeric());
-            ending.is_empty()
-                || ["s", "t", "re", "ve", "ll", "d", "m"]
+            !word.starts_with(|c: char| c.is_ascii_digit())
+                && !WORDS_WITH_LEADING_APOSTROPHE
                     .iter()
-                    .any(|contraction| contraction.eq_ignore_ascii_case(ending))
+                    .any(|standalone| standalone.eq_ignore_ascii_case(word))
         }
         Some(first) => caption_char_attaches_to_previous(first),
         None => false,
@@ -328,14 +330,13 @@ mod tests {
     }
 
     #[test]
-    fn words_starting_with_a_dot_or_quote_keep_their_space() {
+    fn words_starting_with_a_dot_or_apostrophe_keep_their_space() {
         for (spoken, expected) in [
             ("Open the .env file", "Open the .env file"),
             ("Built with .NET and React .", "Built with .NET and React."),
-            (
-                "He said, 'hello there' to me",
-                "He said, 'hello there' to me",
-            ),
+            ("pi is 3 .14", "pi is 3.14"),
+            ("five o 'clock", "five o'clock"),
+            ("d ’accord", "d’accord"),
             ("Give 'em the ’90s", "Give 'em the ’90s"),
             ("that 's it , we ’re done ...", "that's it, we’re done..."),
             ("the dogs ' bowl", "the dogs' bowl"),
