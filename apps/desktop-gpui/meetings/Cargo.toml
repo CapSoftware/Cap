@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 cap-diarize = { path = "../diarize", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-icu_normalizer = "2"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
