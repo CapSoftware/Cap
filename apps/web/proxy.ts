@@ -83,6 +83,48 @@ const setFrameHeaders = (response: NextResponse) => {
 
 const REFERRAL_CLICK_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
 
+const VERIFIED_DOMAIN_CACHE_MS = 300_000;
+const VERIFIED_DOMAIN_CACHE_MAX = 50_000;
+
+// Every cookie-less custom-domain request used to query MySQL, including
+// unknown hostnames from crawlers. Each instance now keeps positive and
+// negative verdicts for five minutes, so a verification change can take
+// that long to reach this instance (returning browsers already trust the
+// one-hour verified_domain cookie for longer).
+const verifiedDomainCache = new Map<
+	string,
+	{ expiresAt: number; verified: boolean }
+>();
+
+const cachedVerifiedDomain = (hostname: string) => {
+	const hit = verifiedDomainCache.get(hostname);
+	if (!hit) return undefined;
+	if (hit.expiresAt > Date.now()) return hit.verified;
+	verifiedDomainCache.delete(hostname);
+	return undefined;
+};
+
+const cacheVerifiedDomain = (hostname: string, verified: boolean) => {
+	const now = Date.now();
+	if (
+		!verifiedDomainCache.has(hostname) &&
+		verifiedDomainCache.size > VERIFIED_DOMAIN_CACHE_MAX
+	) {
+		for (const [cachedHostname, entry] of verifiedDomainCache) {
+			if (entry.expiresAt <= now) {
+				verifiedDomainCache.delete(cachedHostname);
+			}
+		}
+		if (verifiedDomainCache.size > VERIFIED_DOMAIN_CACHE_MAX) {
+			verifiedDomainCache.clear();
+		}
+	}
+	verifiedDomainCache.set(hostname, {
+		expiresAt: now + VERIFIED_DOMAIN_CACHE_MS,
+		verified,
+	});
+};
+
 // Partner links (go.cap.so) redirect here with ?dub_id=<click>. The Dub script
 // stores it too, but ad blockers and no-JS visits skip the script, and without
 // the cookie the sign-up and purchase are never credited to the partner.
@@ -276,12 +318,17 @@ async function route(request: NextRequest) {
 		const verifiedDomain = request.cookies.get("verified_domain");
 		if (verifiedDomain?.value === hostname) return NextResponse.next();
 
-		const [organization] = await db()
-			.select()
-			.from(organizations)
-			.where(eq(organizations.customDomain, hostname));
+		let isVerified = cachedVerifiedDomain(hostname);
+		if (isVerified === undefined) {
+			const [organization] = await db()
+				.select({ domainVerified: organizations.domainVerified })
+				.from(organizations)
+				.where(eq(organizations.customDomain, hostname));
+			isVerified = Boolean(organization?.domainVerified);
+			cacheVerifiedDomain(hostname, isVerified);
+		}
 
-		if (!organization || !organization.domainVerified) {
+		if (!isVerified) {
 			const url = new URL(request.url);
 			url.hostname = webUrl;
 			return NextResponse.redirect(url);
