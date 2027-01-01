@@ -5294,6 +5294,8 @@ impl EditorWindow {
         else {
             return std::borrow::Cow::Borrowed(&self.project);
         };
+        #[cfg(test)]
+        STYLE_PROJECT_CLONES.with(|clones| clones.set(clones.get() + 1));
         let mut project = self.project.clone();
         match group {
             StyleGroup::Background => {
@@ -5526,4 +5528,11 @@ mod style_image_tests {
         assert!(segment.overrides.camera.as_ref().unwrap().hide);
         assert!(!segment.overrides.cursor.as_ref().unwrap().ripple.enabled);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often `style_control_project` copied the whole project.
+    pub(crate) static STYLE_PROJECT_CLONES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }

@@ -75,6 +75,20 @@ describe("verifyCollectionPassword attempt limits", () => {
 		expect(mocks.revalidatePath).toHaveBeenCalledWith("/c/collection-1");
 	});
 
+	it("accepts a pasted password with stray spaces", async () => {
+		const verifyCollectionPassword = await loadAction();
+
+		expect(
+			await verifyCollectionPassword("collection-1", " collection-1-secret \n"),
+		).toEqual(VERIFIED);
+		expect(mocks.setVerifiedPasswordCookie).toHaveBeenCalledWith(
+			"hash:collection-1-secret",
+		);
+		expect(await verifyCollectionPassword("collection-1", "   ")).toEqual(
+			WRONG,
+		);
+	});
+
 	it("stops verifying after repeated attempts from one client", async () => {
 		const verifyCollectionPassword = await loadAction();
 

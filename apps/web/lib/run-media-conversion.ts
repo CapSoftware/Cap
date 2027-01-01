@@ -4,7 +4,11 @@ import type { MediaConversionOptions } from "./media-converters";
 export async function runMediaConversion(
 	conversion: Conversion,
 	output: Output,
-	{ signal, onProgress }: MediaConversionOptions,
+	{
+		signal,
+		onProgress,
+		watchIdle = true,
+	}: MediaConversionOptions & { watchIdle?: boolean },
 	timeoutMessage: string,
 ) {
 	let timer: ReturnType<typeof setInterval> | undefined;
@@ -21,14 +25,16 @@ export async function runMediaConversion(
 		signal.addEventListener("abort", cancel, { once: true });
 		let idleSeconds = 0;
 		let idleLimit = 30;
-		timer = setInterval(() => {
-			if (idleLimit === 30 && output.state === "finalizing") {
-				idleSeconds = 0;
-				idleLimit = 120;
-			}
-			idleSeconds += 1;
-			if (idleSeconds >= idleLimit) cancel();
-		}, 1000);
+		if (watchIdle) {
+			timer = setInterval(() => {
+				if (idleLimit === 30 && output.state === "finalizing") {
+					idleSeconds = 0;
+					idleLimit = 120;
+				}
+				idleSeconds += 1;
+				if (idleSeconds >= idleLimit) cancel();
+			}, 1000);
+		}
 		let previous = 0;
 		conversion.onProgress = (value) => {
 			if (signal.aborted || value <= previous) return;

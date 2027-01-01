@@ -222,12 +222,14 @@ pub(crate) fn import(project: &Path, source: &Path, kind: Option<&str>) -> Resul
     Ok(result)
 }
 
-fn validate_file(project: &Path, path: &str, kind: Kind) -> Result<Value, String> {
+fn validate_file(project: &Path, path: &str, kind: Kind, new: bool) -> Result<Value, String> {
     let resolved = project.join(path);
     if Kind::from_path(&resolved)?.0 != kind {
         return Err(format!("Expected {} at {path}", kind.name()));
     }
-    kind.check_size(&resolved)?;
+    if new {
+        kind.check_size(&resolved)?;
+    }
     let resolved = resolved.canonicalize().map_err(|e| e.to_string())?;
     if !Path::new(path).is_absolute() && !resolved.starts_with(project) {
         return Err(format!("Relative path escapes the project: {path}"));
@@ -266,7 +268,7 @@ pub(crate) fn validate_changes(
         {
             return Err("Camera picture must be a relative path inside the project".into());
         }
-        validate_file(&project, path, Kind::Image)?;
+        validate_file(&project, path, Kind::Image, true)?;
     }
     let original = before.timeline.as_ref().ok_or("Missing timeline")?;
     let timeline = after.timeline.as_mut().ok_or("Missing timeline")?;
@@ -280,17 +282,22 @@ pub(crate) fn validate_changes(
             return Err("Image overlays need positive dimensions and opacity from 0 to 1".into());
         }
         if images.insert(&image.path) {
-            validate_file(&project, &image.path, Kind::Image)?;
+            validate_file(&project, &image.path, Kind::Image, true)?;
         }
     }
-    let audio = original
-        .audio_segments
-        .iter()
-        .map(|s| s.path.as_str())
-        .collect::<HashSet<_>>();
     for clip in &mut timeline.audio_segments {
-        if !audio.contains(clip.path.as_str()) {
-            let info = validate_file(&project, &clip.path, Kind::Audio)?;
+        let mut same_path = original
+            .audio_segments
+            .iter()
+            .filter(|s| s.path == clip.path)
+            .peekable();
+        let new = same_path.peek().is_none();
+        let unchanged = same_path.any(|s| {
+            s.duration == clip.duration
+                && (clip.duration.is_some() || s.trim_start == clip.trim_start)
+        });
+        if !unchanged {
+            let info = validate_file(&project, &clip.path, Kind::Audio, new)?;
             clip.duration = info["durationSeconds"].as_f64();
         }
         if clip.trim_start < 0.0
@@ -320,7 +327,7 @@ pub(crate) fn validate_changes(
             && !old_backgrounds.contains(&path.as_deref())
         {
             let value = path.as_mut().ok_or("Specify a background image path")?;
-            validate_file(&project, value, Kind::Image)?;
+            validate_file(&project, value, Kind::Image, true)?;
             *value = project
                 .join(&*value)
                 .to_str()
@@ -349,8 +356,13 @@ mod tests {
     }
 
     fn write_wav(path: &Path) {
+        write_wav_seconds(path, 1);
+    }
+
+    fn write_wav_seconds(path: &Path, seconds: u32) {
+        let bytes = seconds * 16_000;
         let mut data = b"RIFF".to_vec();
-        data.extend_from_slice(&16_036u32.to_le_bytes());
+        data.extend_from_slice(&(bytes + 36).to_le_bytes());
         data.extend_from_slice(b"WAVEfmt ");
         data.extend_from_slice(&16u32.to_le_bytes());
         data.extend_from_slice(&1u16.to_le_bytes());
@@ -360,8 +372,8 @@ mod tests {
         data.extend_from_slice(&2u16.to_le_bytes());
         data.extend_from_slice(&16u16.to_le_bytes());
         data.extend_from_slice(b"data");
-        data.extend_from_slice(&16_000u32.to_le_bytes());
-        data.resize(16_044, 0);
+        data.extend_from_slice(&bytes.to_le_bytes());
+        data.resize(bytes as usize + 44, 0);
         fs::write(path, data).unwrap();
     }
 
@@ -429,6 +441,88 @@ mod tests {
         after.timeline.as_mut().unwrap().audio_segments.clear();
         after.timeline.as_mut().unwrap().image_segments[0].path = "content/missing.png".into();
         assert!(validate_changes(project, &before, &mut after).is_err());
+    }
+
+    #[test]
+    fn trim_edits_use_the_saved_duration_when_the_audio_file_is_offline() {
+        let dir = project();
+        let project = dir.path();
+        let path = project.join("music.wav");
+        write_wav_seconds(&path, 10);
+        let before: ProjectConfiguration = serde_json::from_value(json!({
+            "timeline":{"segments":[],"zoomSegments":[],"audioSegments":[
+                {"path":"music.wav","start":0,"end":0.5,"trimStart":2.0,"duration":10.0}
+            ]}
+        }))
+        .unwrap();
+        fs::remove_file(path).unwrap();
+
+        let mut edited = before.clone();
+        edited.timeline.as_mut().unwrap().audio_segments[0].trim_start = 1.0;
+        validate_changes(project, &before, &mut edited).unwrap();
+        assert_eq!(
+            edited.timeline.as_ref().unwrap().audio_segments[0].duration,
+            Some(10.0)
+        );
+
+        let mut invalid = edited.clone();
+        invalid.timeline.as_mut().unwrap().audio_segments[0].trim_start = 11.0;
+        assert!(
+            validate_changes(project, &edited, &mut invalid)
+                .unwrap_err()
+                .contains("trimStart")
+        );
+    }
+
+    #[test]
+    fn audio_moved_to_another_clip_file_uses_that_files_duration() {
+        let dir = project();
+        let project = dir.path();
+        write_wav_seconds(&project.join("short.wav"), 1);
+        write_wav_seconds(&project.join("long.wav"), 2);
+        let config = |clips: Value| -> ProjectConfiguration {
+            serde_json::from_value(json!({
+                "timeline":{"segments":[],"zoomSegments":[],"audioSegments":clips}
+            }))
+            .unwrap()
+        };
+        let before = config(json!([
+            {"path":"short.wav","start":0,"end":0.5,"duration":1.0},
+            {"path":"long.wav","start":1,"end":1.5,"duration":2.0}
+        ]));
+
+        let mut longer = config(json!([
+            {"path":"long.wav","start":0,"end":0.5,"trimStart":1.25,"duration":1.0},
+            {"path":"long.wav","start":1,"end":1.5}
+        ]));
+        validate_changes(project, &before, &mut longer).unwrap();
+        for clip in &longer.timeline.unwrap().audio_segments {
+            assert_eq!(clip.duration, Some(2.0));
+        }
+
+        let mut shorter = config(json!([
+            {"path":"short.wav","start":1,"end":1.5,"trimStart":1.25,"duration":2.0}
+        ]));
+        assert!(
+            validate_changes(project, &before, &mut shorter)
+                .unwrap_err()
+                .contains("trimStart")
+        );
+
+        let legacy = config(json!([
+            {"path":"short.wav","start":0,"end":0.5},
+            {"path":"long.wav","start":1,"end":1.5,"trimStart":1.25}
+        ]));
+        let mut moved = config(json!([
+            {"path":"short.wav","start":0,"end":0.5},
+            {"path":"short.wav","start":1,"end":1.5,"trimStart":1.25}
+        ]));
+        assert!(validate_changes(project, &legacy, &mut moved).is_err());
+
+        fs::remove_file(project.join("short.wav")).unwrap();
+        for config in [before, legacy] {
+            validate_changes(project, &config, &mut config.clone()).unwrap();
+        }
     }
 
     #[test]
