@@ -1125,6 +1125,11 @@ impl EditorWindow {
             cx.propagate();
             return;
         }
+        // The watch overlay covers the timeline: an edit made behind it would
+        // land unseen.
+        if self.watch_preview_open {
+            return;
+        }
         tracing::info!(command = ?command, "timeline command");
         self.range.menu = None;
         match command {
