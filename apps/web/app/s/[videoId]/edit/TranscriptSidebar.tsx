@@ -31,6 +31,7 @@ import { toast } from "@/components/lazy-toast";
 import {
 	type EditTranscriptGroup,
 	type EditTranscriptWord,
+	findTranscriptMatches,
 	getDeletedTranscriptWordIds,
 	groupEditTranscriptWords,
 	isFillerWord,
@@ -304,13 +305,21 @@ export function TranscriptSidebar({
 		[deletedWordIds, transcript],
 	);
 	const searchMatches = useMemo(() => {
-		const query = deferredSearchQuery.trim().toLocaleLowerCase();
-		if (!transcript || !query) return [];
-		return transcript.words.flatMap((word, index) =>
-			word.text.toLocaleLowerCase().includes(query) ? [index] : [],
-		);
+		if (!transcript) return [];
+		return findTranscriptMatches(transcript.words, deferredSearchQuery);
 	}, [deferredSearchQuery, transcript]);
-	const searchMatchSet = useMemo(() => new Set(searchMatches), [searchMatches]);
+	const searchMatchSet = useMemo(
+		() =>
+			new Set(
+				searchMatches.flatMap(({ startIndex, endIndex }) =>
+					Array.from(
+						{ length: endIndex - startIndex + 1 },
+						(_, offset) => startIndex + offset,
+					),
+				),
+			),
+		[searchMatches],
+	);
 	const groupVirtualizer = useVirtualizer({
 		count: groups.length,
 		getScrollElement: () => transcriptScrollRef.current,
@@ -449,8 +458,9 @@ export function TranscriptSidebar({
 					searchMatches.length;
 			}
 			setSearchMatchIndex(next);
-			const wordIndex = searchMatches[next];
-			if (wordIndex === undefined) return;
+			const match = searchMatches[next];
+			if (!match) return;
+			const wordIndex = match.startIndex;
 			const groupIndex = groups.findIndex(
 				(group) => wordIndex >= group.startIndex && wordIndex <= group.endIndex,
 			);
@@ -465,7 +475,7 @@ export function TranscriptSidebar({
 					.get(wordIndex)
 					?.scrollIntoView({ block: "center", behavior: "smooth" });
 			});
-			updateSelection(wordIndex, wordIndex);
+			updateSelection(wordIndex, match.endIndex);
 			seekToWord(wordIndex);
 		},
 		[
