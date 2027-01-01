@@ -100,10 +100,11 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	};
 
 	// The seat requests card reads spare seats from its own query, which
-	// `router.refresh()` does not refetch.
-	const refreshSeatRequests = () =>
+	// `router.refresh()` does not refetch. Takes the workspace the change was
+	// made in, which may no longer be the active one when it finishes.
+	const refreshSeatRequests = (organizationId: string) =>
 		queryClient.invalidateQueries({
-			queryKey: ["seat-requests", activeOrganization?.organization.id],
+			queryKey: ["seat-requests", organizationId],
 		});
 
 	const deleteInviteMutation = useMutation({
@@ -129,20 +130,19 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	});
 
 	const removeMemberMutation = useMutation({
-		mutationFn: (memberId: string) => {
-			if (!activeOrganization?.organization.id) {
+		mutationFn: async (memberId: string) => {
+			const organizationId = activeOrganization?.organization.id;
+			if (!organizationId) {
 				throw new Error("Organization not found");
 			}
-			return removeOrganizationMember(
-				memberId,
-				activeOrganization.organization.id,
-			);
+			await removeOrganizationMember(memberId, organizationId);
+			return organizationId;
 		},
-		onSuccess: () => {
+		onSuccess: (organizationId) => {
 			toast.success("Member removed successfully");
 			setConfirmOpen(false);
 			setPendingMember(null);
-			refreshSeatRequests();
+			refreshSeatRequests(organizationId);
 			router.refresh();
 		},
 		onError: (error) => {
@@ -177,25 +177,23 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	});
 
 	const toggleProSeatMutation = useMutation({
-		mutationFn: ({
+		mutationFn: async ({
 			memberId,
 			enable,
 		}: {
 			memberId: string;
 			enable: boolean;
 		}) => {
-			if (!activeOrganization?.organization.id) {
+			const organizationId = activeOrganization?.organization.id;
+			if (!organizationId) {
 				throw new Error("Organization not found");
 			}
-			return toggleProSeat(
-				memberId,
-				activeOrganization.organization.id,
-				enable,
-			);
+			await toggleProSeat(memberId, organizationId, enable);
+			return organizationId;
 		},
-		onSuccess: (_data, { enable }) => {
+		onSuccess: (organizationId, { enable }) => {
 			toast.success(enable ? "Pro seat assigned" : "Pro seat removed");
-			refreshSeatRequests();
+			refreshSeatRequests(organizationId);
 			router.refresh();
 		},
 		onError: (error) => {

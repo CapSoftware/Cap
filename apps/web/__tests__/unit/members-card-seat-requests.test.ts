@@ -55,6 +55,10 @@ vi.mock("@/actions/organization/toggle-pro-seat", () => ({
 }));
 vi.mock("@/actions/organization/update-member-role", () => ({}));
 vi.mock("@/actions/organization/update-seat-quantity", () => ({}));
+vi.mock(
+	"@/app/(org)/dashboard/settings/organization/components/SeatManagementCard",
+	() => ({ SeatManagementCard: () => null }),
+);
 vi.mock("@cap/env", () => ({ buildEnv: { NEXT_PUBLIC_IS_CAP: "true" } }));
 vi.mock("next/navigation", () => ({
 	useRouter: () => ({ refresh: mocks.refresh }),
@@ -72,7 +76,10 @@ vi.mock("@cap/ui", async () => ({
 it("refreshes the seat requests card after a Pro seat changes", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	const client = new QueryClient();
-	const invalidate = vi.spyOn(client, "invalidateQueries");
+	const invalidated = Promise.withResolvers<unknown>();
+	vi.spyOn(client, "invalidateQueries").mockImplementation(async (filters) => {
+		invalidated.resolve(filters);
+	});
 	const container = document.createElement("div");
 	document.body.append(container);
 	const root = createRoot(container);
@@ -93,11 +100,11 @@ it("refreshes the seat requests card after a Pro seat changes", async () => {
 	expect(toggle.disabled).toBe(false);
 	await act(async () => {
 		toggle.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await invalidated.promise;
 	});
 
 	expect(mocks.toggleProSeat).toHaveBeenCalledWith("member-2", "org-1", false);
-	expect(invalidate).toHaveBeenCalledWith({
+	expect(await invalidated.promise).toEqual({
 		queryKey: ["seat-requests", "org-1"],
 	});
 
