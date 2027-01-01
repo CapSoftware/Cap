@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
 	insert: vi.fn(),
 	isPro: true,
 	row: {} as Record<string, unknown>,
+	transactionRow: undefined as Record<string, unknown> | undefined,
 }));
 
 vi.mock("node:dns/promises", () => ({
@@ -64,7 +65,15 @@ const database: FakeDatabase = {
 		state.insert(...args);
 		return query(undefined);
 	},
-	transaction: async (callback) => callback(database),
+	transaction: async (callback) =>
+		callback(
+			state.transactionRow
+				? {
+						...database,
+						select: () => query([{ ...state.row, ...state.transactionRow }]),
+					}
+				: database,
+		),
 };
 
 vi.mock("@cap/database", () => ({ db: () => database }));
@@ -127,6 +136,7 @@ describe("organization storage S3 endpoint policy", () => {
 		state.insert.mockClear();
 		state.isPro = true;
 		state.row = {};
+		state.transactionRow = undefined;
 	});
 
 	it.each([
@@ -279,6 +289,18 @@ describe("organization storage S3 endpoint policy", () => {
 		await expect(
 			saveOrganizationS3Config(input("https://s3.example.com")),
 		).resolves.toEqual({ success: true });
+	});
+
+	it("reports the limit when a parallel save takes the last slot", async () => {
+		state.row = { value: CUSTOM_STORAGE_SAVE_LIMIT - 1 };
+		state.transactionRow = { value: CUSTOM_STORAGE_SAVE_LIMIT };
+		await expect(
+			saveOrganizationS3Config(input("https://s3.example.com")),
+		).resolves.toEqual({
+			success: false,
+			error: customStorageRateLimitMessage,
+		});
+		expect(state.insert).not.toHaveBeenCalled();
 	});
 
 	it("refuses new storage while media processing is suspended", async () => {

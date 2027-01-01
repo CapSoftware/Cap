@@ -28,6 +28,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { getClientIp } from "@/lib/client-ip";
 import {
+	CustomStorageRateLimitedError,
 	type CustomStorageSaveRejection,
 	getCustomStorageSaveRejection,
 	logCustomStorageAttempt,
@@ -308,7 +309,11 @@ const getOrganizationBucket = async (
 	return bucket ?? null;
 };
 
-const getS3InputCredentials = async (input: S3ConfigInput) => {
+const getS3InputCredentials = async (
+	input: S3ConfigInput,
+): Promise<
+	{ accessKeyId: string; secretAccessKey: string } | { error: string }
+> => {
 	const hasAccessKeyId = input.accessKeyId.trim().length > 0;
 	const hasSecretAccessKey = input.secretAccessKey.trim().length > 0;
 
@@ -454,18 +459,24 @@ export async function saveOrganizationS3Config(
 		organizationId: input.organizationId,
 	};
 
-	await db().transaction(async (tx) => {
-		await reserveCustomStorageSave(tx, user.id);
-		await tx
-			.update(s3Buckets)
-			.set({ active: false })
-			.where(eq(s3Buckets.organizationId, input.organizationId));
-		await tx.insert(s3Buckets).values({
-			id: S3Bucket.S3BucketId.make(nanoId()),
-			...encryptedConfig,
-			active: true,
+	try {
+		await db().transaction(async (tx) => {
+			await reserveCustomStorageSave(tx, user.id);
+			await tx
+				.update(s3Buckets)
+				.set({ active: false })
+				.where(eq(s3Buckets.organizationId, input.organizationId));
+			await tx.insert(s3Buckets).values({
+				id: S3Bucket.S3BucketId.make(nanoId()),
+				...encryptedConfig,
+				active: true,
+			});
 		});
-	});
+	} catch (error) {
+		if (error instanceof CustomStorageRateLimitedError)
+			return { success: false, error: error.message };
+		throw error;
+	}
 
 	revalidateStorageSettings();
 	return { success: true };
