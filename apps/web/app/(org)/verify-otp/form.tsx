@@ -162,7 +162,7 @@ export function VerifyOTPForm({
 			className="relative w-[calc(100%-5%)] p-[28px] max-w-[432px] bg-gray-3 border border-gray-5 rounded-2xl"
 		>
 			<Link
-				href="/login"
+				href={next ? `/login?next=${encodeURIComponent(next)}` : "/login"}
 				className="absolute top-5 left-5 z-20 flex gap-2 items-center py-1.5 px-3 text-gray-12 bg-transparent border border-gray-4 rounded-full hover:bg-gray-1 transition-colors duration-300"
 			>
 				<FontAwesomeIcon className="w-2" icon={faArrowLeft} />
