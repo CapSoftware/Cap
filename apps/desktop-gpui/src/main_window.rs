@@ -1082,10 +1082,10 @@ fn input_refresh_is_current(
     current_generation == generation && current_menu == Some(menu)
 }
 
-/// The target picker's list and thumbnail scans run only while no recording is
+/// The target picker takes thumbnail screenshots only while no recording is
 /// starting, running or saving: a picker left open behind a hidden main window
-/// must not take screenshots alongside the recording's own capture.
-fn target_poll_scan_allowed(phase: &Phase) -> bool {
+/// must not capture alongside the recording. Its target list still refreshes.
+fn target_thumbnails_allowed(phase: &Phase) -> bool {
     *phase == Phase::Idle
 }
 
@@ -1097,19 +1097,19 @@ fn input_refresh_scan_allowed(current: bool, visible_idle_and_owned: bool) -> Op
 mod input_refresh_tests {
     use super::{
         DeviceMenu, Phase, input_refresh_is_current, input_refresh_scan_allowed,
-        target_poll_scan_allowed,
+        target_thumbnails_allowed,
     };
 
     #[test]
-    fn target_picker_scans_pause_outside_an_idle_session() {
-        assert!(target_poll_scan_allowed(&Phase::Idle));
+    fn target_picker_thumbnails_pause_outside_an_idle_session() {
+        assert!(target_thumbnails_allowed(&Phase::Idle));
         for phase in [
             Phase::Starting,
             Phase::Recording { paused: false },
             Phase::Recording { paused: true },
             Phase::Stopping,
         ] {
-            assert!(!target_poll_scan_allowed(&phase), "{phase:?}");
+            assert!(!target_thumbnails_allowed(&phase), "{phase:?}");
         }
     }
 
@@ -2519,17 +2519,6 @@ impl MainWindow {
         self.target_poll_task = Some(cx.spawn_in(window, async move |this, cx| {
             let mut last_display_capture: Option<std::time::Instant> = None;
             loop {
-                let Ok(scan) = this.update_in(cx, |this, _window, cx| {
-                    target_poll_scan_allowed(&this.session.read(cx).phase)
-                }) else {
-                    return;
-                };
-                if !scan {
-                    cx.background_executor()
-                        .timer(target_thumbnails::LIST_STALE_TIME)
-                        .await;
-                    continue;
-                }
                 let list = cx
                     .background_executor()
                     .spawn(async { devices::TargetSnapshot::enumerate() })
@@ -2537,6 +2526,9 @@ impl MainWindow {
 
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     this.install_target_lists(list, window, cx);
+                    if !target_thumbnails_allowed(&this.session.read(cx).phase) {
+                        return;
+                    }
 
                     let stale = match kind {
                         TargetType::Display => {
