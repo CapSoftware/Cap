@@ -1,4 +1,4 @@
-use super::inspect_overlay_image;
+use super::{inspect_overlay_image, validate_image_structure};
 use image::{ImageDecoder as _, ImageEncoder as _, ImageFormat, metadata::Orientation};
 
 fn inspect_with_pixel_orientation(encoded: &[u8]) -> Result<(&'static str, u32, u32), String> {
@@ -139,6 +139,16 @@ fn encoded_image(format: ImageFormat, width: u32, height: u32, exif: Option<Vec<
                 )
                 .unwrap();
         }
+        ImageFormat::WebP => {
+            image::codecs::webp::WebPEncoder::new_lossless(&mut encoded)
+                .encode(
+                    rgba.as_raw(),
+                    width,
+                    height,
+                    image::ExtendedColorType::Rgba8,
+                )
+                .unwrap();
+        }
         _ => unreachable!(),
     }
     encoded
@@ -208,7 +218,7 @@ fn absent_and_malformed_exif_keep_untransformed_dimensions() {
 }
 
 #[test]
-fn truncated_and_corrupt_payloads_with_valid_headers_pass_inspection() {
+fn corrupt_and_truncated_images_keep_decode_errors() {
     for encoded in [b"".as_slice(), b"invalid image".as_slice()] {
         assert!(assert_matches_original(encoded).is_err());
     }
@@ -218,19 +228,17 @@ fn truncated_and_corrupt_payloads_with_valid_headers_pass_inspection() {
     }
     let jpeg = encoded_image(ImageFormat::Jpeg, 17, 11, Some(exif(6, false)));
     assert!(assert_matches_original(&jpeg[..jpeg.len() / 2]).is_err());
+    let corrupt_jpeg = Err("Cannot decode image: truncated or corrupt jpg data".to_string());
     assert_eq!(
         inspect_overlay_image(&jpeg[..jpeg.len() * 3 / 4]),
-        Ok(("jpg", 11, 17))
+        corrupt_jpeg
     );
     let jpeg = encoded_image(ImageFormat::Jpeg, 64, 48, Some(exif(6, false)));
-    assert_eq!(
-        inspect_overlay_image(&jpeg[..jpeg.len() / 2]),
-        Ok(("jpg", 48, 64))
-    );
+    assert_eq!(inspect_overlay_image(&jpeg[..jpeg.len() / 2]), corrupt_jpeg);
     let png = encoded_image(ImageFormat::Png, 17, 11, Some(exif(6, false)));
     assert_eq!(
         inspect_overlay_image(&png[..png.len() / 2]),
-        Ok(("png", 11, 17))
+        Err("Cannot decode image: truncated or corrupt png data".to_string())
     );
     let encoded = encoded_image(ImageFormat::Png, 17, 11, Some(exif(6, true)));
     let data_start = encoded
@@ -242,8 +250,46 @@ fn truncated_and_corrupt_payloads_with_valid_headers_pass_inspection() {
     corrupt[data_start] = 0;
     for invalid in [corrupt, encoded[..data_start + 2].to_vec()] {
         assert_eq!(decoded_orientation(&invalid), Orientation::Rotate90);
-        assert_eq!(inspect_overlay_image(&invalid), Ok(("png", 11, 17)));
+        assert_eq!(
+            inspect_overlay_image(&invalid),
+            Err("Cannot decode image: truncated or corrupt png data".to_string())
+        );
     }
+    let webp = encoded_image(ImageFormat::WebP, 17, 11, None);
+    assert_eq!(assert_matches_original(&webp).unwrap(), ("webp", 17, 11));
+    let odd_webp = encoded_image(ImageFormat::WebP, 7, 11, None);
+    assert_eq!(assert_matches_original(&odd_webp).unwrap(), ("webp", 7, 11));
+    let corrupt_webp = Err("Cannot decode image: truncated or corrupt webp data".to_string());
+    assert_eq!(inspect_overlay_image(&webp[..webp.len() / 2]), corrupt_webp);
+    assert_eq!(inspect_overlay_image(&webp[..webp.len() - 1]), corrupt_webp);
+    assert_eq!(
+        inspect_overlay_image(&odd_webp[..odd_webp.len() - 1]),
+        corrupt_webp
+    );
+}
+
+#[test]
+fn gif_and_bmp_structure_validation_rejects_truncation() {
+    let gif: &[u8] = &[
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0xff,
+        0xff, 0x00, 0x00, 0x00, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+    ];
+    assert_eq!(validate_image_structure("gif", gif), Ok(()));
+    assert!(validate_image_structure("gif", &gif[..gif.len() / 2]).is_err());
+    assert!(validate_image_structure("gif", &gif[..gif.len() - 1]).is_err());
+    let bmp: &[u8] = &[
+        0x42, 0x4d, 0x3a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x28,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x18, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00,
+    ];
+    assert_eq!(validate_image_structure("bmp", bmp), Ok(()));
+    assert!(validate_image_structure("bmp", &bmp[..bmp.len() / 2]).is_err());
+    assert!(validate_image_structure("bmp", &bmp[..bmp.len() - 1]).is_err());
+    let mut bmp_zero_size = bmp.to_vec();
+    bmp_zero_size[2..6].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(validate_image_structure("bmp", &bmp_zero_size), Ok(()));
 }
 
 fn png_with_dimensions(width: u32, height: u32) -> Vec<u8> {
