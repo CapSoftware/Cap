@@ -11685,6 +11685,9 @@ async fn produce_transition_texture(
     };
     let layered = parameters.composite().is_layered();
 
+    // Both clips draw with the same layers, which tell frames apart by source
+    // time alone: the other clip's picture would pass for this one's.
+    layers.reset_frame_state();
     let mut outgoing_encoder =
         constants
             .device
@@ -11721,6 +11724,7 @@ async fn produce_transition_texture(
         .submit(std::iter::once(outgoing_encoder.finish()));
 
     let outgoing_camera_blur_unavailable = layers.camera_blur_unavailable;
+    layers.reset_frame_state();
     let mut incoming_encoder =
         constants
             .device

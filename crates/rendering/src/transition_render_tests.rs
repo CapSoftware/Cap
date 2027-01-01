@@ -221,6 +221,17 @@ async fn render_transition(
     progress: f32,
 ) -> RenderedFrame {
     let mut layers = RendererLayers::new(&fixture.constants.device, &fixture.constants.queue);
+    render_transition_on(fixture, sides, cursor, kind, progress, &mut layers).await
+}
+
+async fn render_transition_on(
+    fixture: &Fixture,
+    sides: &Sides,
+    cursor: &CursorEvents,
+    kind: ClipTransitionType,
+    progress: f32,
+    layers: &mut RendererLayers,
+) -> RenderedFrame {
     let mut renderer = FrameRenderer::new(&fixture.constants);
     let input = |side: &(DecodedSegmentFrames, ProjectUniforms)| TransitionRenderInput {
         segment_frames: side.0.clone(),
@@ -234,7 +245,7 @@ async fn render_transition(
             input(&sides.incoming),
             kind,
             progress,
-            &mut layers,
+            layers,
         )
         .await
         .expect("transition frame")
@@ -288,6 +299,63 @@ async fn every_transition_starts_on_the_outgoing_frame_and_ends_on_the_incoming_
         assert!(first.0 <= 1, "{kind:?} at its first frame: {first:?}");
         let last = worst_pixel(&end, &incoming);
         assert!(last.0 <= 1, "{kind:?} at its last frame: {last:?}");
+    }
+}
+
+/// Two recordings can be at the same source time, and one can miss a camera
+/// frame: neither may leave the outgoing clip's picture on the incoming one.
+#[tokio::test]
+async fn a_transition_never_shows_the_outgoing_clip_in_the_incoming_one() {
+    let mut fixture = fixture(false).await;
+    fixture.constants.options.camera_size = Some(XY::new(WIDTH, HEIGHT));
+    let cursor = CursorEvents::default();
+    let zoom = ZoomTransformTimeline::from_project(
+        &fixture.project,
+        &cursor,
+        10.0,
+        XY::new(WIDTH, HEIGHT),
+    );
+    let side = |screen, camera: Option<[u8; 4]>| {
+        let frames = DecodedSegmentFrames {
+            camera_frame: camera.and_then(|color| frames(color, 1.0).screen_frame),
+            segment_has_camera: true,
+            ..frames(screen, 1.0)
+        };
+        let uniforms = ProjectUniforms::new(
+            &fixture.constants,
+            &fixture.project,
+            60,
+            60,
+            XY::new(WIDTH, HEIGHT),
+            &cursor,
+            &frames,
+            10.0,
+            &zoom,
+        );
+        (frames, uniforms)
+    };
+    for (case, outgoing_camera, incoming_camera) in [
+        ("same time", Some(YELLOW), Some(BLUE)),
+        ("incoming camera frame missed", Some(YELLOW), None),
+        ("outgoing camera frame missed", None, Some(BLUE)),
+    ] {
+        let sides = Sides {
+            outgoing: side(RED, outgoing_camera),
+            incoming: side(GREEN, incoming_camera),
+        };
+        let outgoing = render_plain(&fixture, &sides.outgoing, &cursor).await;
+        let incoming = render_plain(&fixture, &sides.incoming, &cursor).await;
+        for kind in ClipTransitionType::ALL {
+            let mut layers =
+                RendererLayers::new(&fixture.constants.device, &fixture.constants.queue);
+            for (progress, expected) in [(1.0, &incoming), (0.0, &outgoing)] {
+                let frame =
+                    render_transition_on(&fixture, &sides, &cursor, kind, progress, &mut layers)
+                        .await;
+                let worst = worst_pixel(&frame, expected);
+                assert!(worst.0 <= 1, "{case}, {kind:?} at {progress}: {worst:?}");
+            }
+        }
     }
 }
 
