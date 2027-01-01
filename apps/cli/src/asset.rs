@@ -292,8 +292,10 @@ pub(crate) fn validate_changes(
             .filter(|s| s.path == clip.path)
             .peekable();
         let new = same_path.peek().is_none();
-        let unchanged =
-            same_path.any(|s| s.duration == clip.duration && s.trim_start == clip.trim_start);
+        let unchanged = same_path.any(|s| {
+            s.duration == clip.duration
+                && (clip.duration.is_some() || s.trim_start == clip.trim_start)
+        });
         if !unchanged {
             let info = validate_file(&project, &clip.path, Kind::Audio, new)?;
             clip.duration = info["durationSeconds"].as_f64();
@@ -439,6 +441,37 @@ mod tests {
         after.timeline.as_mut().unwrap().audio_segments.clear();
         after.timeline.as_mut().unwrap().image_segments[0].path = "content/missing.png".into();
         assert!(validate_changes(project, &before, &mut after).is_err());
+    }
+
+    #[test]
+    fn trim_edits_use_the_saved_duration_when_the_audio_file_is_offline() {
+        let dir = project();
+        let project = dir.path();
+        let path = project.join("music.wav");
+        write_wav_seconds(&path, 10);
+        let before: ProjectConfiguration = serde_json::from_value(json!({
+            "timeline":{"segments":[],"zoomSegments":[],"audioSegments":[
+                {"path":"music.wav","start":0,"end":0.5,"trimStart":2.0,"duration":10.0}
+            ]}
+        }))
+        .unwrap();
+        fs::remove_file(path).unwrap();
+
+        let mut edited = before.clone();
+        edited.timeline.as_mut().unwrap().audio_segments[0].trim_start = 1.0;
+        validate_changes(project, &before, &mut edited).unwrap();
+        assert_eq!(
+            edited.timeline.as_ref().unwrap().audio_segments[0].duration,
+            Some(10.0)
+        );
+
+        let mut invalid = edited.clone();
+        invalid.timeline.as_mut().unwrap().audio_segments[0].trim_start = 11.0;
+        assert!(
+            validate_changes(project, &edited, &mut invalid)
+                .unwrap_err()
+                .contains("trimStart")
+        );
     }
 
     #[test]
