@@ -13277,10 +13277,6 @@ impl EditorWindow {
         )
     }
 
-    /// The colour picker popover: backdrop for click-away, the panel itself,
-    /// and -- while a thumb is being dragged -- a window-wide capture layer,
-    /// because gpui has no pointer capture and the drag would die the moment
-    /// the pointer left the 240px field.
     /// The style scope copies the whole project, so it is entered only when
     /// the menu is open: this runs on every redraw, including playback.
     fn render_scoped_sidebar_menu(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -13294,6 +13290,10 @@ impl EditorWindow {
         self.with_style_controls(|this| this.render_color_picker_popover(cx))
     }
 
+    /// The colour picker popover: backdrop for click-away, the panel itself,
+    /// and -- while a thumb is being dragged -- a window-wide capture layer,
+    /// because gpui has no pointer capture and the drag would die the moment
+    /// the pointer left the 240px field.
     fn render_color_picker_popover(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let snapshot = self.sidebar.color_picker?;
         let theme = self.theme;
