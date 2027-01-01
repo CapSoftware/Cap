@@ -786,6 +786,7 @@ export const TrimmingTool = () => {
 					ref={videoPreviewRef}
 					src={fileState.videoSrc || undefined}
 					controls={!processingState.isProcessing}
+					disablePictureInPicture={processingState.isProcessing}
 					className="w-full max-h-[500px]"
 					onTimeUpdate={handleTimeUpdate}
 					onLoadedMetadata={handleVideoLoaded}

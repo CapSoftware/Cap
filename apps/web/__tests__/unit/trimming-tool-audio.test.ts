@@ -222,7 +222,7 @@ function visibility(hidden: boolean) {
 	document.dispatchEvent(new Event("visibilitychange"));
 }
 
-async function prepareCut() {
+async function prepareCut(end = "15") {
 	vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(30);
 	root.render(createElement(TrimmingTool));
 	await selectVideo("numbers.mp4");
@@ -235,12 +235,12 @@ async function prepareCut() {
 			HTMLInputElement.prototype,
 			"value",
 		)?.set;
-		set?.call(slider, index === 0 ? "5" : "15");
+		set?.call(slider, index === 0 ? "5" : end);
 		await act(async () => {
 			slider.dispatchEvent(new Event("input", { bubbles: true }));
 		});
 	}
-	expect(container.textContent).toContain("0:05 to 0:15");
+	if (end === "15") expect(container.textContent).toContain("0:05 to 0:15");
 	let time = 0;
 	vi.spyOn(video, "currentTime", "get").mockImplementation(() => time);
 	vi.spyOn(video, "currentTime", "set").mockImplementation((value) => {
@@ -545,16 +545,29 @@ it("seeks to the chosen start and accepts a rounded playback time", async () => 
 		.mockImplementation((value) => {
 			vi.spyOn(video, "currentTime", "get").mockReturnValue(value - 0.03);
 		});
+	seek.mockClear();
 	await start();
 	expect(seek).toHaveBeenCalledExactlyOnceWith(5);
 	expect(video.play).toHaveBeenCalledOnce();
 });
 
-it("stops if a second seek cannot reach the chosen start", async () => {
+it("accepts the same playback time after two seeks", async () => {
 	const { video, start } = await prepareCut();
-	const seek = vi
-		.spyOn(video, "currentTime", "set")
-		.mockImplementation(() => {});
+	const seek = vi.spyOn(video, "currentTime", "set").mockImplementation(() => {
+		vi.spyOn(video, "currentTime", "get").mockReturnValue(5.5);
+	});
+	seek.mockClear();
+	await start();
+	expect(seek).toHaveBeenCalledTimes(2);
+	expect(video.play).toHaveBeenCalledOnce();
+});
+
+it("stops if both seeks land well before the chosen start", async () => {
+	const { video, start } = await prepareCut();
+	const seek = vi.spyOn(video, "currentTime", "set").mockImplementation(() => {
+		vi.spyOn(video, "currentTime", "get").mockReturnValue(1);
+	});
+	seek.mockClear();
 	await start();
 	expect(seek).toHaveBeenCalledTimes(2);
 	expect(video.play).not.toHaveBeenCalled();
@@ -562,6 +575,105 @@ it("stops if a second seek cannot reach the chosen start", async () => {
 	expect(container.textContent).toContain(
 		"Could not reach the start of the trim.",
 	);
+});
+
+it("stops if a second seek cannot reach the chosen start", async () => {
+	const { video, start } = await prepareCut();
+	const seek = vi
+		.spyOn(video, "currentTime", "set")
+		.mockImplementationOnce(() => {
+			vi.spyOn(video, "currentTime", "get").mockReturnValue(11);
+		})
+		.mockImplementationOnce(() => {
+			vi.spyOn(video, "currentTime", "get").mockReturnValue(12);
+		});
+	seek.mockClear();
+	await start();
+	expect(seek).toHaveBeenCalledTimes(2);
+	expect(video.play).not.toHaveBeenCalled();
+	expect(recordedStreams).toHaveLength(0);
+	expect(container.textContent).toContain(
+		"Could not reach the start of the trim.",
+	);
+});
+
+it("checks that the first picture is before the chosen end", async () => {
+	const { video, start } = await prepareCut("5.1");
+	vi.spyOn(video, "currentTime", "set").mockImplementation(() => {
+		vi.spyOn(video, "currentTime", "get").mockReturnValue(5.1);
+	});
+	await start();
+	expect(video.play).not.toHaveBeenCalled();
+	expect(recordedStreams).toHaveLength(0);
+	expect(container.textContent).toContain(
+		"Could not reach the start of the trim.",
+	);
+});
+
+it.each(["playing", "paused"])(
+	"stops once when the preview is moved while the trim is %s",
+	async (state) => {
+		const { video, start } = await prepareCut();
+		await start();
+		if (state === "paused") await act(async () => visibility(true));
+		await act(async () => {
+			video.dispatchEvent(new Event("seeking"));
+			video.dispatchEvent(new Event("seeking"));
+			visibility(false);
+			await vi.advanceTimersByTimeAsync(30000);
+		});
+		expect(recorder.state).toBe("inactive");
+		expect(container.textContent).toContain(
+			"The video was moved while it was being trimmed. Try again.",
+		);
+		expect(button("Download Trimmed Video")).toBeUndefined();
+		expect(vi.mocked(trackEvent).mock.calls.map(([name]) => name)).toEqual([
+			"trimming_tool_trim_started",
+			"trimming_tool_trim_failed",
+		]);
+		expect(vi.getTimerCount()).toBe(0);
+	},
+);
+
+it.each(["frame", "ended", "return"])(
+	"checks for a pending seek before finishing on %s",
+	async (path) => {
+		safari();
+		const { video, start, draw } = await prepareCut();
+		vi.mocked(toolAudio.needsAudioTrack).mockResolvedValue(false);
+		await start();
+		if (path === "return") await act(async () => visibility(true));
+		await act(async () => {
+			vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+			video.currentTime = 20;
+			if (path === "frame") draw();
+			else if (path === "ended") video.dispatchEvent(new Event("ended"));
+			else visibility(false);
+			video.dispatchEvent(new Event("seeking"));
+			await vi.advanceTimersByTimeAsync(2000);
+		});
+		expect(container.textContent).toContain(
+			"The video was moved while it was being trimmed. Try again.",
+		);
+		expect(button("Download Trimmed Video")).toBeUndefined();
+		expect(recorder.requestData).not.toHaveBeenCalled();
+		expect(vi.mocked(trackEvent).mock.calls.map(([name]) => name)).toEqual([
+			"trimming_tool_trim_started",
+			"trimming_tool_trim_failed",
+		]);
+		expect(recorder.state).toBe("inactive");
+		expect(vi.getTimerCount()).toBe(0);
+	},
+);
+
+it("turns off picture in picture only during the trim", async () => {
+	const { video, start, draw } = await prepareCut();
+	expect(video.hasAttribute("disablepictureinpicture")).toBe(false);
+	await start();
+	expect(video.hasAttribute("disablepictureinpicture")).toBe(true);
+	video.currentTime = 15;
+	await act(async () => draw());
+	expect(video.hasAttribute("disablepictureinpicture")).toBe(false);
 });
 
 it("uses the same start deadline for a second seek", async () => {
