@@ -116,7 +116,7 @@ export const Comments = Object.assign(
 			);
 			if (!sentReply) return;
 			sentReplyId.current = null;
-			sentReply.scrollIntoView({ behavior: "smooth", block: "center" });
+			sentReply.scrollIntoView({ behavior: "smooth", block: "nearest" });
 		});
 
 		const handleNewComment = async (content: string) => {
