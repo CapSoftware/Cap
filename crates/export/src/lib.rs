@@ -143,7 +143,8 @@ impl ExporterBuilder {
     }
 
     pub async fn build(self) -> Result<ExporterBase, ExporterBuildError> {
-        self.build_inner(None, true, None).await
+        self.build_inner(Some(Arc::new(AtomicBool::new(false))), true, None)
+            .await
     }
 
     pub async fn build_video_only(self) -> Result<ExporterBase, ExporterBuildError> {
