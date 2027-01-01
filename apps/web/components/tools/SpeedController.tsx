@@ -21,6 +21,7 @@ import {
 	isAndroid,
 	isUnreadable,
 	readFileStart,
+	readFileStartSoon,
 	unreadableFileMessage,
 } from "@/lib/unreadable-file";
 
@@ -406,7 +407,9 @@ export const SpeedController = () => {
 
 			const choice = choiceRef.current;
 			const fileRead =
-				err instanceof VideoLoadError ? await readFileStart(file) : undefined;
+				err instanceof VideoLoadError
+					? await readFileStartSoon(file)
+					: undefined;
 
 			let errorMessage = "Processing failed: ";
 			if (err instanceof VideoLoadError) {
@@ -1162,7 +1165,12 @@ export const SpeedController = () => {
 							/>
 							<Button
 								variant="white"
-								onClick={() => filesInputRef.current?.click()}
+								onClick={() => {
+									const input = filesInputRef.current;
+									if (!input) return;
+									input.value = "";
+									input.click();
+								}}
 								className="mt-3 w-full"
 							>
 								Choose from files

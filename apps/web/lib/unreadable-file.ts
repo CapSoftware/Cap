@@ -15,20 +15,23 @@ export type FileRead =
 
 // A browser can hand over a file it can't read, or lose it after it was chosen.
 export async function readFileStart(file: File): Promise<FileRead> {
-	let timeout: ReturnType<typeof setTimeout> | undefined;
 	try {
-		return await Promise.race([
-			file
-				.slice(0, 16)
-				.arrayBuffer()
-				.then(() => "ok" as const),
-			new Promise<"timeout">((resolve) => {
-				timeout = setTimeout(resolve, 2_000, "timeout");
-			}),
-		]);
+		await file.slice(0, 16).arrayBuffer();
+		return "ok";
 	} catch (error) {
 		const name = error instanceof DOMException ? error.name : "";
 		return READ_ERRORS.find((known) => known === name) ?? "other";
+	}
+}
+
+// For when somebody is waiting: a cloud file may never answer.
+export async function readFileStartSoon(file: File): Promise<FileRead> {
+	let timeout: ReturnType<typeof setTimeout> | undefined;
+	const limit = new Promise<FileRead>((resolve) => {
+		timeout = setTimeout(resolve, 2_000, "timeout");
+	});
+	try {
+		return await Promise.race([readFileStart(file), limit]);
 	} finally {
 		clearTimeout(timeout);
 	}

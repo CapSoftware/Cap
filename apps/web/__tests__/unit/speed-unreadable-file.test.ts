@@ -182,6 +182,23 @@ it("shows the format message when the second read never ends", async () => {
 	]);
 });
 
+it("still notices a first read that fails after a while", async () => {
+	vi.useFakeTimers();
+	try {
+		const late = Promise.withResolvers<ArrayBuffer>();
+		await choose(film([() => late.promise]).file);
+		await act(async () => vi.advanceTimersByTimeAsync(20_000));
+		expect(button("Speed Up Video")?.disabled).toBe(false);
+		await act(async () =>
+			late.reject(new DOMException("", "NotReadableError")),
+		);
+	} finally {
+		vi.useRealTimers();
+	}
+	expect(container.textContent).toContain(LOST);
+	expect(button("Speed Up Video")).toBeUndefined();
+});
+
 it("reads 16 bytes of a normal film and waits for nothing", async () => {
 	const { file, slice } = film([() => new Promise(() => {})]);
 	await choose(file);
@@ -232,7 +249,9 @@ describe("on Android", () => {
 		expect(container.textContent).toContain(
 			"Please select a valid video file.",
 		);
-		expect(button("Choose from files")).toBeDefined();
+		const reset = vi.spyOn(files, "value", "set");
+		await act(async () => button("Choose from files")?.click());
+		expect(reset).toHaveBeenCalledWith("");
 
 		await choose(film([readable], { type: "" }).file, files);
 		expect(container.textContent).toContain("clip.mp4");
