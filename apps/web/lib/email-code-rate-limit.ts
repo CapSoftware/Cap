@@ -19,7 +19,8 @@ async function isSignInCodeLimited(
 	email: string,
 	headers: Headers,
 ) {
-	const network = rateLimitClientAddress(headers);
+	const network =
+		process.env.VERCEL === "1" ? rateLimitClientAddress(headers) : undefined;
 	if (
 		network &&
 		(await isRateLimited(ruleId, {

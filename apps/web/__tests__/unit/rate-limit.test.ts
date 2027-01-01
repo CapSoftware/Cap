@@ -55,6 +55,32 @@ describe("firewallRequestHeaders", () => {
 });
 
 describe("email sign-in limits", () => {
+	beforeEach(() => {
+		vi.stubEnv("VERCEL", "1");
+	});
+
+	it("keeps separate recipients independent behind a self-hosted proxy", async () => {
+		vi.stubEnv("VERCEL", "");
+		vi.resetModules();
+		const { isEmailCodeSendLimited } = await import(
+			"@/lib/email-code-rate-limit"
+		);
+		const headers = new Headers({
+			"x-real-ip": "192.0.2.2",
+			"x-forwarded-for": "10.0.0.1",
+		});
+		for (let i = 0; i < 15; i++) {
+			expect(
+				await isEmailCodeSendLimited(`person${i}@example.com`, headers),
+			).toBe(false);
+		}
+		expect(
+			await callTimes(10, () =>
+				isEmailCodeSendLimited("person0@example.com", headers),
+			),
+		).toEqual([...Array(9).fill(false), true]);
+	});
+
 	it("limits sends and checks separately across recipients on a shared network", async () => {
 		vi.useFakeTimers();
 		vi.resetModules();

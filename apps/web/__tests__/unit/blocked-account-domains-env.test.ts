@@ -48,11 +48,22 @@ describe("blocked signup domains env", () => {
 		expect(isBlockedAccountEmail("other@third.test")).toBe(true);
 	});
 
+	it("matches the same international domain as the sign-in provider", async () => {
+		const { isBlockedAccountEmail } = await loadEnv({
+			CAP_BLOCKED_ACCOUNT_EMAILS:
+				"person＠bücher.test, second@xn--bcher-kva.test",
+		});
+		expect(isBlockedAccountEmail("person@xn--bcher-kva.test")).toBe(true);
+		expect(isBlockedAccountEmail("second@bücher.test")).toBe(true);
+		expect(isBlockedAccountEmail("another@bücher.test")).toBe(false);
+		expect(isBlockedAccountEmail("person@bucher.test")).toBe(false);
+	});
+
 	it("ignores bare domains and empty entries in the account-only list", async () => {
 		const { env } = await loadEnv({
 			CAP_BLOCKED_SIGNUP_DOMAINS: undefined,
 			CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA: undefined,
-			CAP_BLOCKED_ACCOUNT_EMAILS: "example.com, ,",
+			CAP_BLOCKED_ACCOUNT_EMAILS: "example.com, ，extra.test， ,",
 		});
 		expect(env.CAP_BLOCKED_SIGNUP_DOMAINS).toBeUndefined();
 	});

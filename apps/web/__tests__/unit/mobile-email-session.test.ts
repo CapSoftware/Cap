@@ -497,6 +497,7 @@ describe("mobile email sessions", () => {
 	});
 
 	it("checks the same network before separate recipients and redacts the keys", async () => {
+		vi.stubEnv("VERCEL", "1");
 		const ip = "192.0.2.3";
 		for (const email of ["first@example.com", "second@example.com"]) {
 			expect((await post("request", { email }, ip)).status).toBe(200);
@@ -516,6 +517,7 @@ describe("mobile email sessions", () => {
 		const code = await requestCode(email);
 		const token = mocks.tokenRow;
 		mocks.isRateLimited.mockClear().mockResolvedValue(true);
+		vi.stubEnv("VERCEL", "1");
 		const ip = "192.0.2.4";
 		expect((await post("request", { email }, ip)).status).toBe(429);
 		expect((await post("verify", { email, code }, ip)).status).toBe(429);
