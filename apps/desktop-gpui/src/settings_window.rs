@@ -1009,13 +1009,24 @@ impl SettingsWindow {
         // Open at login can change in System Settings or Task Manager while
         // this window is open.
         cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && crate::login_item::supported() {
+            if !window.is_window_active() {
+                return;
+            }
+            if crate::login_item::supported() {
                 let on = crate::login_item::enabled();
                 if on != this.open_at_login {
                     this.open_at_login = on;
                     cx.notify();
                 }
             }
+            // Other windows write some of these settings too (the editor's
+            // Studio Sound default, the picker's countdown), and a toggle flips
+            // what this window last read. A slider drag that lost the window
+            // never sees its mouse-up and was never saved, so it ends here.
+            this.slider_dragging = false;
+            this.bitrate_slider_dragging = false;
+            this.settings = GeneralSettings::load();
+            cx.notify();
         })
         .detach();
 
@@ -1531,8 +1542,7 @@ impl SettingsWindow {
             }
             tracing::info!(path = %path.display(), "deleted a recording");
 
-            cx.update(|_, cx| cx.defer(crate::app_windows::refresh_library_after_delete))
-                .ok();
+            crate::app_windows::finish_library_recording_delete(cx);
         })
         .detach();
     }
@@ -6238,6 +6248,8 @@ fn reuse_screenshot_images<T>(
 
 #[cfg(test)]
 mod server_change_tests;
+#[cfg(test)]
+mod reload_tests;
 
 mod capture_section;
 

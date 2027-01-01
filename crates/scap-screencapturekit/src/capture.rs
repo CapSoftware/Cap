@@ -144,6 +144,23 @@ impl Capturer {
         self.stream.stop().await
     }
 
+    /// Asks the stream to start. Like [`Self::start`], but the returned
+    /// future holds no reference to the capturer.
+    pub fn request_start(&self) -> blocks::Completion<Result<(), arc::R<ns::Error>>> {
+        let (future, mut block) = blocks::ok();
+        self.stream.start_with_ch_block(Some(&mut block));
+        future
+    }
+
+    /// Asks the stream to stop. Like [`Self::stop`], but the returned future
+    /// holds no reference to the capturer, so the capturer can be dropped
+    /// while the acknowledgement is still pending.
+    pub fn request_stop(&self) -> blocks::Completion<Result<(), arc::R<ns::Error>>> {
+        let (future, mut block) = blocks::ok();
+        self.stream.stop_with_ch_block(Some(&mut block));
+        future
+    }
+
     /// Starts replacing what the running stream captures; resolves once
     /// ScreenCaptureKit has applied the new filter.
     pub fn update_content_filter(

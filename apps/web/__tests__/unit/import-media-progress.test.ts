@@ -289,6 +289,32 @@ describe("dashboard video import progress", () => {
 			);
 		});
 
+		it("deletes the video Cap when storage rejects it after every byte was sent", async () => {
+			const { importing, request } = await startImport(videoFile());
+			request.progress(total, total);
+			request.status = 403;
+			request.onload?.();
+
+			expect(await importing).toBe(false);
+			expect(mocks.deleteVideo).toHaveBeenCalledExactlyOnceWith(videoId);
+			expect(mocks.trigger).not.toHaveBeenCalled();
+			expect(mocks.toastSuccess).not.toHaveBeenCalled();
+			expect(mocks.toastError).toHaveBeenCalledWith(
+				"Failed to upload video. Please try again.",
+			);
+		});
+
+		it("keeps the video Cap when a gateway error follows every byte", async () => {
+			const { importing, request } = await startImport(videoFile());
+			request.progress(total, total);
+			request.status = 504;
+			request.onload?.();
+
+			expect(await importing).toBe(true);
+			expect(mocks.trigger).toHaveBeenCalledTimes(1);
+			expect(mocks.deleteVideo).not.toHaveBeenCalled();
+		});
+
 		it("still reports the upload failure when the delete fails", async () => {
 			mocks.deleteVideo.mockRejectedValue(new Error("delete failed"));
 			const { importing, request } = await startImport(videoFile());

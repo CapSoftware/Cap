@@ -235,6 +235,9 @@ export function SeatManagementCard() {
 								{preview.proratedAmount === 0
 									? "No prorated adjustment"
 									: `${preview.proratedAmount > 0 ? "Due now" : "Prorated credit"}: ${formatAmount(Math.abs(preview.proratedAmount / 100), preview.currency)}`}
+								{preview.restartsRenewal
+									? ". Your plan is set to end. Adding seats keeps it renewing."
+									: null}
 							</span>
 						) : (
 							<span />

@@ -3,7 +3,7 @@
 import { buildEnv } from "@cap/env";
 import { Avatar, Button, Select, Switch } from "@cap/ui";
 import { faUser } from "@fortawesome/free-solid-svg-icons/faUser";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { Mail, Search, UserMinus } from "lucide-react";
 import Link from "next/link";
@@ -58,6 +58,7 @@ const plural = (count: number, word: string) =>
 
 export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	const router = useRouter();
+	const queryClient = useQueryClient();
 	const { activeOrganization, user } = useDashboardContext();
 	const { proSeatsRemaining, proSeatsUsed, proSeatsTotal } = calculateSeats({
 		...(activeOrganization || {}),
@@ -73,9 +74,9 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 		memberRole: currentMember?.role,
 	});
 	const pendingInviteEmails = new Set(
-		activeOrganization?.invites?.map((invite) =>
-			invite.invitedEmail.toLowerCase(),
-		) ?? [],
+		activeOrganization?.invites
+			?.filter((invite) => invite.status === "pending")
+			.map((invite) => invite.invitedEmail.toLowerCase()) ?? [],
 	);
 	const memberEmails = new Set(
 		activeOrganization?.members?.map((member) =>
@@ -97,6 +98,14 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	const showMemberManagerToast = () => {
 		toast.error("Only admins and owners can manage organization members");
 	};
+
+	// The seat requests card reads spare seats from its own query, which
+	// `router.refresh()` does not refetch. Takes the workspace the change was
+	// made in, which may no longer be the active one when it finishes.
+	const refreshSeatRequests = (organizationId: string) =>
+		queryClient.invalidateQueries({
+			queryKey: ["seat-requests", organizationId],
+		});
 
 	const deleteInviteMutation = useMutation({
 		mutationFn: (inviteId: string) => {
@@ -121,19 +130,19 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	});
 
 	const removeMemberMutation = useMutation({
-		mutationFn: (memberId: string) => {
-			if (!activeOrganization?.organization.id) {
+		mutationFn: async (memberId: string) => {
+			const organizationId = activeOrganization?.organization.id;
+			if (!organizationId) {
 				throw new Error("Organization not found");
 			}
-			return removeOrganizationMember(
-				memberId,
-				activeOrganization.organization.id,
-			);
+			await removeOrganizationMember(memberId, organizationId);
+			return organizationId;
 		},
-		onSuccess: () => {
+		onSuccess: (organizationId) => {
 			toast.success("Member removed successfully");
 			setConfirmOpen(false);
 			setPendingMember(null);
+			refreshSeatRequests(organizationId);
 			router.refresh();
 		},
 		onError: (error) => {
@@ -168,24 +177,23 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	});
 
 	const toggleProSeatMutation = useMutation({
-		mutationFn: ({
+		mutationFn: async ({
 			memberId,
 			enable,
 		}: {
 			memberId: string;
 			enable: boolean;
 		}) => {
-			if (!activeOrganization?.organization.id) {
+			const organizationId = activeOrganization?.organization.id;
+			if (!organizationId) {
 				throw new Error("Organization not found");
 			}
-			return toggleProSeat(
-				memberId,
-				activeOrganization.organization.id,
-				enable,
-			);
+			await toggleProSeat(memberId, organizationId, enable);
+			return organizationId;
 		},
-		onSuccess: (_data, { enable }) => {
+		onSuccess: (organizationId, { enable }) => {
 			toast.success(enable ? "Pro seat assigned" : "Pro seat removed");
+			refreshSeatRequests(organizationId);
 			router.refresh();
 		},
 		onError: (error) => {
@@ -203,7 +211,9 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 
 	const members = activeOrganization?.members ?? [];
 	const invites = (activeOrganization?.invites ?? []).filter(
-		(invite) => !memberEmails.has(invite.invitedEmail.toLowerCase()),
+		(invite) =>
+			invite.status === "pending" &&
+			!memberEmails.has(invite.invitedEmail.toLowerCase()),
 	);
 	const query = search.trim().toLowerCase();
 	const showSearch =

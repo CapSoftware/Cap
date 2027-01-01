@@ -1,7 +1,7 @@
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
@@ -48,8 +48,26 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	// after the blur.
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
+	const editStartRef = useRef(cap.name);
+	const savingTitleRef = useRef<string | null>(null);
+	const dateStartRef = useRef(dateValue);
+	const titleInputRef = useRef<HTMLTextAreaElement>(null);
+	const dateInputRef = useRef<HTMLInputElement>(null);
+
+	useEffect(() => {
+		if (!isEditing) return;
+		titleInputRef.current?.focus();
+		titleInputRef.current?.select();
+	}, [isEditing]);
+
+	useEffect(() => {
+		if (isDateEditing) dateInputRef.current?.focus();
+	}, [isDateEditing]);
 
 	const setEditing = (value: boolean) => {
+		if (value && !editingRef.current) {
+			editStartRef.current = draftRef.current;
+		}
 		editingRef.current = value;
 		setIsEditing(value);
 	};
@@ -59,17 +77,31 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		setTitle(value);
 	};
 
+	useEffect(() => {
+		setSavedTitle(cap.name);
+		if (editingRef.current) return;
+		draftRef.current = cap.name;
+		setTitle(cap.name);
+	}, [cap.name]);
+
 	const handleTitleBlur = async () => {
 		const next = title.trim();
-		if (!next || next === savedTitle) {
+		const untouched =
+			title === editStartRef.current ||
+			(next === editStartRef.current.trim() &&
+				savedTitle !== editStartRef.current);
+		if (!next || next === savedTitle || untouched) {
 			setDraft(savedTitle);
 			setEditing(false);
 			return;
 		}
+		if (next === savingTitleRef.current) return;
 
+		savingTitleRef.current = next;
 		try {
 			await editTitle(cap.id, next);
 			setSavedTitle(next);
+			editStartRef.current = next;
 			toast.success("Video title updated");
 			if (!editingRef.current || draftRef.current.trim() === next) {
 				setDraft(next);
@@ -80,6 +112,8 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			toast.error(
 				getClientErrorMessage(error, "Could not update the video title."),
 			);
+		} finally {
+			if (savingTitleRef.current === next) savingTitleRef.current = null;
 		}
 	};
 
@@ -87,6 +121,8 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		if (userId === cap.ownerId) {
 			if (!isDateEditing) {
 				loadMoment().catch(() => {});
+				dateStartRef.current = formatDateTime(effectiveDate);
+				setDateValue(dateStartRef.current);
 				setIsDateEditing(true);
 			}
 		} else {
@@ -95,8 +131,15 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	};
 
 	const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+		// Safari ends the composition before it reports its Enter, as key code 229.
+		if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 		if (e.key === "Enter") {
 			e.preventDefault();
+			// Without focus, Backspace would delete the selected Caps.
+			if (!e.repeat) void handleTitleBlur();
+		} else if (e.key === "Escape") {
+			setDraft(savedTitle);
+			setEditing(false);
 		}
 	};
 
@@ -105,6 +148,11 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	};
 
 	const handleDateBlur = async () => {
+		if (dateValue === dateStartRef.current) {
+			setIsDateEditing(false);
+			return;
+		}
+
 		let moment: Awaited<ReturnType<typeof loadMoment>>;
 		try {
 			moment = await loadMoment();
@@ -194,6 +242,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			<div className="min-h-5">
 				{isEditing && !sharedCapCard ? (
 					<textarea
+						ref={titleInputRef}
 						rows={1}
 						value={title}
 						onChange={(e) => setDraft(e.target.value)}
@@ -226,6 +275,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 				)}
 				{isDateEditing && !sharedCapCard ? (
 					<input
+						ref={dateInputRef}
 						type="text"
 						value={dateValue}
 						onChange={handleDateChange}

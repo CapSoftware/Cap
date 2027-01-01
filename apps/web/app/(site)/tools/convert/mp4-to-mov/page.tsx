@@ -143,7 +143,7 @@ export default function MP4ToMOVPage() {
 	const pageContent: ToolPageContent = {
 		title: "MP4 to MOV converter",
 		description:
-			"Turn MP4 videos into QuickTime MOV files in your browser. Free, private, and nothing to install.",
+			"Convert an MP4 file to MOV for free in your browser. Drop in an .mp4 file up to 500 MB, click Convert to MOV, then download the MOV. The file is converted on your device and is not uploaded to a server.",
 		featuresTitle: "Why use this MP4 to MOV converter",
 		featuresDescription:
 			"A quick way to get a MOV file from an MP4 without changing the video or audio.",

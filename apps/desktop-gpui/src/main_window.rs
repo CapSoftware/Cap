@@ -1082,13 +1082,36 @@ fn input_refresh_is_current(
     current_generation == generation && current_menu == Some(menu)
 }
 
+/// The target picker takes thumbnail screenshots only while no recording is
+/// starting, running or saving: a picker left open behind a hidden main window
+/// must not capture alongside the recording. Its target list still refreshes.
+fn target_thumbnails_allowed(phase: &Phase) -> bool {
+    *phase == Phase::Idle
+}
+
 fn input_refresh_scan_allowed(current: bool, visible_idle_and_owned: bool) -> Option<bool> {
     current.then_some(visible_idle_and_owned)
 }
 
 #[cfg(test)]
 mod input_refresh_tests {
-    use super::{DeviceMenu, input_refresh_is_current, input_refresh_scan_allowed};
+    use super::{
+        DeviceMenu, Phase, input_refresh_is_current, input_refresh_scan_allowed,
+        target_thumbnails_allowed,
+    };
+
+    #[test]
+    fn target_picker_thumbnails_pause_outside_an_idle_session() {
+        assert!(target_thumbnails_allowed(&Phase::Idle));
+        for phase in [
+            Phase::Starting,
+            Phase::Recording { paused: false },
+            Phase::Recording { paused: true },
+            Phase::Stopping,
+        ] {
+            assert!(!target_thumbnails_allowed(&phase), "{phase:?}");
+        }
+    }
 
     #[test]
     fn hidden_or_busy_picker_pauses_and_resumes_without_a_scan() {
@@ -2503,6 +2526,14 @@ impl MainWindow {
 
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     this.install_target_lists(list, window, cx);
+                    if !target_thumbnails_allowed(&this.session.read(cx).phase) {
+                        if kind == TargetType::Window
+                            && this.thumbnails.windows_stale(&this.devices.windows)
+                        {
+                            this.thumbnails.forget_window_signature();
+                        }
+                        return;
+                    }
 
                     let stale = match kind {
                         TargetType::Display => {
@@ -7801,8 +7832,7 @@ impl MainWindow {
                 crate::platform::alert_dialog(tr::dialog::delete_recording::failed_title(), &error);
                 return;
             }
-            cx.update(|_, cx| cx.defer(app_windows::refresh_library_after_delete))
-                .ok();
+            app_windows::finish_library_recording_delete(cx);
         })
         .detach();
     }

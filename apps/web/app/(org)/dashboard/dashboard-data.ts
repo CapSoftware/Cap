@@ -316,25 +316,26 @@ async function loadAllSpacesEntry(
 
 async function loadDashboardSpacesData(
 	user: typeof userSelectProps,
+	organizationId: OrganizationRow["id"],
 ): Promise<Spaces[]> {
 	const userOrganizations = await loadUserOrganizations(user);
-	const active = await resolveActiveOrganization(user, userOrganizations);
-	if (!active) return [];
+	const organization = userOrganizations.find(
+		(org) => org.id === organizationId,
+	);
+	if (!organization) return [];
 
-	const currentOrganizationRole = loadActiveOrganizationRole(
+	const organizationRole = loadActiveOrganizationRole(
 		user,
-		active.activeOrganizationId,
-		active.activeOrgInfo,
+		organizationId,
+		organization,
 	);
 	const [spacesRows, allSpacesEntry] = await Promise.all([
-		loadSpaces(user, active.activeOrganizationId, currentOrganizationRole),
-		active.activeOrgInfo
-			? loadAllSpacesEntry(active.activeOrgInfo, currentOrganizationRole)
-			: Promise.resolve(null),
-		currentOrganizationRole,
+		loadSpaces(user, organizationId, organizationRole),
+		loadAllSpacesEntry(organization, organizationRole),
+		organizationRole,
 	]);
 
-	return allSpacesEntry ? [allSpacesEntry, ...spacesRows] : spacesRows;
+	return [allSpacesEntry, ...spacesRows];
 }
 
 export const getDashboardSpacesData = cache(loadDashboardSpacesData);
