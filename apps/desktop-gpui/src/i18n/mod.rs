@@ -27,10 +27,31 @@ pub fn current() -> Locale {
 /// Spanish and German write (`1,5 GB`).
 pub fn decimal(value: impl std::fmt::Display) -> String {
     let text = value.to_string();
-    match current() {
-        Locale::Fr | Locale::Es | Locale::De => text.replace('.', ","),
-        _ => text,
+    if decimal_comma(current()) {
+        text.replace('.', ",")
+    } else {
+        text
     }
+}
+
+/// The number typed in a field. A decimal comma is read where [`decimal`]
+/// writes one.
+pub fn parse_decimal(text: &str) -> Option<f64> {
+    parse_decimal_in(current(), text)
+}
+
+fn parse_decimal_in(locale: Locale, text: &str) -> Option<f64> {
+    let text = text.trim();
+    let value = if decimal_comma(locale) {
+        text.replace(',', ".").parse::<f64>()
+    } else {
+        text.parse::<f64>()
+    };
+    value.ok().filter(|value| value.is_finite())
+}
+
+fn decimal_comma(locale: Locale) -> bool {
+    matches!(locale, Locale::Fr | Locale::Es | Locale::De)
 }
 
 /// What the language picker stores: follow the system, or one catalog.
