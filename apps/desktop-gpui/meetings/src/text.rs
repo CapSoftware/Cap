@@ -1,3 +1,4 @@
+use icu_normalizer::ComposingNormalizerBorrowed;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn fold(c: char) -> char {
@@ -13,6 +14,17 @@ pub(crate) fn fold_query(query: &str) -> Vec<char> {
         .into_iter()
         .map(|u| u.2)
         .collect()
+}
+
+/// Lowercase text that still tells "Bản" from "Ban", the same for accents
+/// written as one character or as separate marks.
+pub(crate) fn lower_keeping_accents(text: &str) -> String {
+    ComposingNormalizerBorrowed::new_nfc()
+        .normalize(text)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .replace('ß', "ss")
 }
 
 /// Where `needle` (from [`fold_query`]) is in `haystack`, as a byte range of

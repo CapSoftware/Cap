@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::serde_util::{lenient, lenient_option};
 use crate::session::StopReason;
-use crate::text::{find_ci, fold, fold_query, snippet};
+use crate::text::{find_ci, fold_query, lower_keeping_accents, snippet};
 use crate::transcript::Source;
 
 #[cfg(test)]
@@ -900,10 +900,13 @@ impl Library {
         if needle.is_empty() || options.limit == 0 {
             return Ok(Vec::new());
         }
-        let literal: Vec<_> = query.trim().chars().map(fold).collect();
-        let literal = (literal != needle).then_some(literal.as_slice());
-        let best_score = if literal.is_some() {
-            LITERAL_PREFIX_SCORE
+        let accented = lower_keeping_accents(query.trim());
+        let accented = accented
+            .chars()
+            .ne(needle.iter().copied())
+            .then_some(accented.as_str());
+        let best_score = if accented.is_some() {
+            ACCENTED_PREFIX_SCORE
         } else {
             BEST_SCORE
         };
@@ -924,7 +927,7 @@ impl Library {
             if floor.is_some_and(|floor| floor >= best_score) {
                 break;
             }
-            if let Some(hit) = self.search_doc(&meta, &needle, literal, floor) {
+            if let Some(hit) = self.search_doc(&meta, &needle, accented, floor) {
                 kept.push(Reverse(Ranked(hit)));
                 if kept.len() > options.limit {
                     kept.pop();
@@ -940,7 +943,7 @@ impl Library {
         &self,
         meta: &DocMeta,
         needle: &[char],
-        literal: Option<&[char]>,
+        accented: Option<&str>,
         floor: Option<u32>,
     ) -> Option<SearchHit> {
         // Documents arrive newest first, so a hit that only ties the worst kept score loses on
@@ -957,14 +960,10 @@ impl Library {
         };
         if let Some(range) = find_ci(&meta.title, needle) {
             let score = if range.0 == 0 {
-                if literal.is_some_and(|literal| {
-                    meta.title
-                        .chars()
-                        .map(fold)
-                        .take(literal.len())
-                        .eq(literal.iter().copied())
+                if accented.is_some_and(|accented| {
+                    lower_keeping_accents(&meta.title).starts_with(accented)
                 }) {
-                    LITERAL_PREFIX_SCORE
+                    ACCENTED_PREFIX_SCORE
                 } else {
                     BEST_SCORE
                 }
@@ -1070,7 +1069,7 @@ impl Library {
     }
 }
 
-const LITERAL_PREFIX_SCORE: u32 = 401;
+const ACCENTED_PREFIX_SCORE: u32 = 401;
 const BEST_SCORE: u32 = 400;
 const TITLE_SCORE: u32 = 300;
 const TAG_SCORE: u32 = 250;
