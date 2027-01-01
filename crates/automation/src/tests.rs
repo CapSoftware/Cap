@@ -982,6 +982,7 @@ async fn saved_copies_keep_the_source_extension_unless_the_template_names_one() 
         (screenshot(), "archive/", "archive/"),
         (screenshot(), "{window}.png", "{window}.png"),
         (screenshot(), "{window}.jpeg", "{window}.jpeg"),
+        (screenshot(), "{window}.png.", "{window}.png."),
     ] {
         let host = MockHost::new(cli_capabilities());
         let action = Action::SaveToLocation {

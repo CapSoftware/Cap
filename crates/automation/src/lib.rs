@@ -433,7 +433,9 @@ fn with_source_extension<'a>(template: &'a str, ctx: &TriggerContext) -> Cow<'a,
     if template.is_empty() || template.ends_with(['/', '\\']) {
         return template.into();
     }
-    let names_extension = Path::new(template).extension().is_some_and(|extension| {
+    // Windows drops dots and spaces from the end of a name.
+    let name = template.trim_end_matches(['.', ' ']);
+    let names_extension = Path::new(name).extension().is_some_and(|extension| {
         let extension = extension.to_string_lossy();
         extension.chars().all(|c| c.is_ascii_alphanumeric())
             && extension.contains(|c: char| c.is_ascii_alphabetic())
