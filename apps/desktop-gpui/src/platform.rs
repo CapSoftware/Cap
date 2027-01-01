@@ -276,7 +276,10 @@ fn portal_file_response_and_choice(
             (path, picked)
         }
         Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => (Ok(None), None),
-        Err(error) => (Err(LinuxFileDialogError::NativeResponse(error.to_string())), None),
+        Err(error) => (
+            Err(LinuxFileDialogError::NativeResponse(error.to_string())),
+            None,
+        ),
     }
 }
 
@@ -947,13 +950,9 @@ pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
     let _ = cx;
 }
 
-/// Text renders grayscale-antialiased with no stroke dilation, the way the
-/// web app's `-webkit-font-smoothing: antialiased` draws it. gpui only
-/// dilates glyphs when `AppleFontSmoothing` allows it, and reads that once,
-/// so this must run before the first frame.
-pub fn use_antialiased_text() {
+pub fn clear_forced_font_smoothing() {
     #[cfg(target_os = "macos")]
-    mac::use_antialiased_text();
+    mac::clear_forced_font_smoothing();
 }
 
 pub fn macos_major_version() -> Option<u32> {
@@ -1021,28 +1020,101 @@ mod macos_occlusion;
 
 #[cfg(target_os = "macos")]
 mod mac {
-    pub fn use_antialiased_text() {
-        use core_foundation::base::TCFType;
+    // Earlier builds (e8c4cf8911) persisted `AppleFontSmoothing = 0` into Cap's
+    // per-app plist, disabling CoreGraphics font smoothing for both GPUI and
+    // native AppKit controls. Clear that stale `0` override once per app domain
+    // so deliberate per-app overrides (including a later `0`) and the user's
+    // global preference stay intact.
+    pub fn clear_forced_font_smoothing() {
+        use core_foundation::string::CFStringRef;
+
+        unsafe extern "C" {
+            static kCFPreferencesCurrentApplication: CFStringRef;
+        }
+
+        unsafe {
+            clear_forced_font_smoothing_for_app(kCFPreferencesCurrentApplication);
+        }
+    }
+
+    pub(super) const CLEARED_FONT_SMOOTHING_MARKER_KEY: &str = "CapClearedForcedFontSmoothing";
+
+    pub(super) unsafe fn clear_forced_font_smoothing_for_app(
+        application: core_foundation::string::CFStringRef,
+    ) {
+        use core_foundation::base::{CFType, CFTypeRef, TCFType};
+        use core_foundation::boolean::CFBoolean;
         use core_foundation::number::CFNumber;
         use core_foundation::string::{CFString, CFStringRef};
 
         unsafe extern "C" {
-            static kCFPreferencesCurrentApplication: CFStringRef;
+            static kCFPreferencesCurrentUser: CFStringRef;
+            static kCFPreferencesAnyHost: CFStringRef;
+            fn CFPreferencesCopyValue(
+                key: CFStringRef,
+                application: CFStringRef,
+                user: CFStringRef,
+                host: CFStringRef,
+            ) -> CFTypeRef;
             fn CFPreferencesSetAppValue(
                 key: CFStringRef,
-                value: core_foundation::base::CFTypeRef,
+                value: CFTypeRef,
                 application: CFStringRef,
             );
+            fn CFPreferencesAppSynchronize(application: CFStringRef) -> u8;
+        }
+
+        let marker_key = CFString::new(CLEARED_FONT_SMOOTHING_MARKER_KEY);
+        let marker = unsafe {
+            CFPreferencesCopyValue(
+                marker_key.as_concrete_TypeRef(),
+                application,
+                kCFPreferencesCurrentUser,
+                kCFPreferencesAnyHost,
+            )
+        };
+        if !marker.is_null() {
+            let marker = unsafe { CFType::wrap_under_create_rule(marker) };
+            let already_migrated = marker.downcast::<CFBoolean>().is_some_and(bool::from);
+            if already_migrated {
+                return;
+            }
         }
 
         let key = CFString::new("AppleFontSmoothing");
-        let value = CFNumber::from(0i32);
+        let existing = unsafe {
+            CFPreferencesCopyValue(
+                key.as_concrete_TypeRef(),
+                application,
+                kCFPreferencesCurrentUser,
+                kCFPreferencesAnyHost,
+            )
+        };
+        if !existing.is_null() {
+            let existing = unsafe { CFType::wrap_under_create_rule(existing) };
+            let is_forced_zero = existing
+                .downcast::<CFNumber>()
+                .and_then(|number| number.to_i64())
+                == Some(0);
+            if is_forced_zero {
+                unsafe {
+                    CFPreferencesSetAppValue(
+                        key.as_concrete_TypeRef(),
+                        std::ptr::null(),
+                        application,
+                    );
+                }
+            }
+        }
+
+        let migrated = CFBoolean::true_value();
         unsafe {
             CFPreferencesSetAppValue(
-                key.as_concrete_TypeRef(),
-                value.as_CFTypeRef(),
-                kCFPreferencesCurrentApplication,
+                marker_key.as_concrete_TypeRef(),
+                migrated.as_CFTypeRef(),
+                application,
             );
+            CFPreferencesAppSynchronize(application);
         }
     }
 
@@ -4659,7 +4731,13 @@ mod stub {
         };
         x11rb::connect(None)
             .ok()
-            .and_then(|(connection, _)| connection.get_window_attributes(window_id).ok()?.reply().ok())
+            .and_then(|(connection, _)| {
+                connection
+                    .get_window_attributes(window_id)
+                    .ok()?
+                    .reply()
+                    .ok()
+            })
             .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE)
     }
 
@@ -4672,7 +4750,15 @@ mod stub {
         let (connection, _) = x11rb::connect(None)?;
         if click_through {
             connection
-                .shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window_id, 0, 0, &[])?
+                .shape_rectangles(
+                    SO::SET,
+                    SK::INPUT,
+                    ClipOrdering::UNSORTED,
+                    window_id,
+                    0,
+                    0,
+                    &[],
+                )?
                 .check()?;
         } else {
             // No mask: the input shape is the window's whole area again.
@@ -4927,7 +5013,12 @@ pub use stub::*;
 
 /// The level a picker overlay takes: shielding for a screenshot picker once
 /// Screen Recording is granted, the recording pickers' level otherwise.
-pub fn picker_level_for(screenshot: bool, screen_granted: bool, shielding: isize, picker: isize) -> isize {
+pub fn picker_level_for(
+    screenshot: bool,
+    screen_granted: bool,
+    shielding: isize,
+    picker: isize,
+) -> isize {
     if screenshot && screen_granted {
         shielding
     } else {
@@ -4959,12 +5050,146 @@ mod tests {
     #[test]
     fn screenshot_pickers_shield_the_screen_once_screen_recording_is_granted() {
         let (shielding, picker) = (2_147_483_628, 26);
-        assert_eq!(super::picker_level_for(true, true, shielding, picker), shielding);
+        assert_eq!(
+            super::picker_level_for(true, true, shielding, picker),
+            shielding
+        );
         // Until it is granted the system's prompt must be able to show.
-        assert_eq!(super::picker_level_for(true, false, shielding, picker), picker);
+        assert_eq!(
+            super::picker_level_for(true, false, shielding, picker),
+            picker
+        );
         // Recording pickers keep their level.
-        assert_eq!(super::picker_level_for(false, true, shielding, picker), picker);
-        assert_eq!(super::picker_level_for(false, false, shielding, picker), picker);
+        assert_eq!(
+            super::picker_level_for(false, true, shielding, picker),
+            picker
+        );
+        assert_eq!(
+            super::picker_level_for(false, false, shielding, picker),
+            picker
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clear_forced_font_smoothing_runs_once_and_preserves_user_overrides() {
+        use core_foundation::base::{CFType, CFTypeRef, TCFType};
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        unsafe extern "C" {
+            static kCFPreferencesCurrentUser: CFStringRef;
+            static kCFPreferencesAnyHost: CFStringRef;
+            fn CFPreferencesCopyValue(
+                key: CFStringRef,
+                application: CFStringRef,
+                user: CFStringRef,
+                host: CFStringRef,
+            ) -> CFTypeRef;
+            fn CFPreferencesSetAppValue(
+                key: CFStringRef,
+                value: CFTypeRef,
+                application: CFStringRef,
+            );
+            fn CFPreferencesAppSynchronize(application: CFStringRef) -> u8;
+        }
+
+        let domain = format!("so.cap.desktop.test.font-smoothing.{}", std::process::id());
+        let app = CFString::new(&domain);
+        let key = CFString::new("AppleFontSmoothing");
+        let marker_key = CFString::new(super::mac::CLEARED_FONT_SMOOTHING_MARKER_KEY);
+
+        struct Cleanup {
+            app: CFString,
+            key: CFString,
+            marker_key: CFString,
+            domain: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    CFPreferencesSetAppValue(
+                        self.key.as_concrete_TypeRef(),
+                        std::ptr::null(),
+                        self.app.as_concrete_TypeRef(),
+                    );
+                    CFPreferencesSetAppValue(
+                        self.marker_key.as_concrete_TypeRef(),
+                        std::ptr::null(),
+                        self.app.as_concrete_TypeRef(),
+                    );
+                    CFPreferencesAppSynchronize(self.app.as_concrete_TypeRef());
+                }
+                if let Some(home) = std::env::var_os("HOME") {
+                    let plist = std::path::PathBuf::from(home)
+                        .join("Library/Preferences")
+                        .join(format!("{}.plist", self.domain));
+                    let _ = std::fs::remove_file(plist);
+                }
+            }
+        }
+        let _cleanup = Cleanup {
+            app: app.clone(),
+            key: key.clone(),
+            marker_key: marker_key.clone(),
+            domain,
+        };
+
+        let read_value = || -> Option<i64> {
+            let ptr = unsafe {
+                CFPreferencesCopyValue(
+                    key.as_concrete_TypeRef(),
+                    app.as_concrete_TypeRef(),
+                    kCFPreferencesCurrentUser,
+                    kCFPreferencesAnyHost,
+                )
+            };
+            if ptr.is_null() {
+                return None;
+            }
+            let value = unsafe { CFType::wrap_under_create_rule(ptr) };
+            value.downcast::<CFNumber>().and_then(|n| n.to_i64())
+        };
+
+        let write_value = |val: i32| {
+            let num = CFNumber::from(val);
+            unsafe {
+                CFPreferencesSetAppValue(
+                    key.as_concrete_TypeRef(),
+                    num.as_CFTypeRef(),
+                    app.as_concrete_TypeRef(),
+                );
+                CFPreferencesAppSynchronize(app.as_concrete_TypeRef());
+            }
+        };
+
+        write_value(2);
+        unsafe {
+            super::mac::clear_forced_font_smoothing_for_app(app.as_concrete_TypeRef());
+        }
+        assert_eq!(read_value(), Some(2));
+
+        unsafe {
+            CFPreferencesSetAppValue(
+                marker_key.as_concrete_TypeRef(),
+                std::ptr::null(),
+                app.as_concrete_TypeRef(),
+            );
+            CFPreferencesAppSynchronize(app.as_concrete_TypeRef());
+        }
+
+        write_value(0);
+        assert_eq!(read_value(), Some(0));
+        unsafe {
+            super::mac::clear_forced_font_smoothing_for_app(app.as_concrete_TypeRef());
+        }
+        assert_eq!(read_value(), None);
+
+        write_value(0);
+        unsafe {
+            super::mac::clear_forced_font_smoothing_for_app(app.as_concrete_TypeRef());
+        }
+        assert_eq!(read_value(), Some(0));
     }
 
     #[cfg(target_os = "macos")]
@@ -5331,7 +5556,9 @@ mod dialog_thread_tests {
 
     #[test]
     fn a_dialog_that_ends_without_an_answer_counts_as_dismissed() {
-        let future = pin!(off_main_thread(|| -> bool { panic!("the dialog process failed") }));
+        let future = pin!(off_main_thread(|| -> bool {
+            panic!("the dialog process failed")
+        }));
         assert!(!wait(future));
     }
 }
