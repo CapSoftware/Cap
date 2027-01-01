@@ -4,7 +4,7 @@ import { notifications, users } from "@cap/database/schema";
 import { Notification as APINotification } from "@cap/web-api-contract";
 import { ImageUploads } from "@cap/web-backend";
 import { type ImageUpload, User } from "@cap/web-domain";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type NextRequest, NextResponse } from "next/server";
 import type { NotificationType } from "@/lib/Notification";
@@ -41,7 +41,9 @@ export async function GET(request: NextRequest) {
 	}
 
 	try {
-		const [notificationRows, countResults] = await Promise.all([
+		const timeOf = (value: Date | string) =>
+			value instanceof Date ? value.getTime() : new Date(value).getTime();
+		const listGroup = (typeCondition: SQL) =>
 			db()
 				.select({
 					id: notifications.id,
@@ -55,25 +57,46 @@ export async function GET(request: NextRequest) {
 					and(
 						eq(notifications.recipientId, currentUser.id),
 						eq(notifications.orgId, currentUser.activeOrganizationId),
+						typeCondition,
 					),
 				)
 				.orderBy(desc(notifications.createdAt), desc(notifications.id))
 				.limit(limit)
-				.offset(offset),
-			db()
-				.select({
-					type: notifications.type,
-					count: sql`COUNT(*)`.as("count"),
-				})
-				.from(notifications)
-				.where(
-					and(
-						eq(notifications.recipientId, currentUser.id),
-						eq(notifications.orgId, currentUser.activeOrganizationId),
-					),
-				)
-				.groupBy(notifications.type),
-		]);
+				.offset(offset);
+
+		// One newest-first page per panel tab group, so a busy tab cannot push
+		// another tab's items out of the response while its count stays > 0.
+		const [commentRows, replyRows, reactionRows, viewRows, countResults] =
+			await Promise.all([
+				listGroup(eq(notifications.type, "comment")),
+				listGroup(eq(notifications.type, "reply")),
+				listGroup(eq(notifications.type, "reaction")),
+				listGroup(inArray(notifications.type, ["view", "anon_view"])),
+				db()
+					.select({
+						type: notifications.type,
+						count: sql`COUNT(*)`.as("count"),
+					})
+					.from(notifications)
+					.where(
+						and(
+							eq(notifications.recipientId, currentUser.id),
+							eq(notifications.orgId, currentUser.activeOrganizationId),
+						),
+					)
+					.groupBy(notifications.type),
+			]);
+
+		const notificationRows = [
+			...commentRows,
+			...replyRows,
+			...reactionRows,
+			...viewRows,
+		].sort((a, b) => {
+			const byCreatedAt = timeOf(b.createdAt) - timeOf(a.createdAt);
+			if (byCreatedAt !== 0) return byCreatedAt;
+			return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+		});
 
 		const authorIds: User.UserId[] = [];
 		const seenAuthorIds = new Set<string>();
