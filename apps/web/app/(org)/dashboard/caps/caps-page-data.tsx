@@ -346,7 +346,6 @@ export async function CapsPageView({
 				return {
 					...videoWithoutEffectiveDate,
 					id: Video.VideoId.make(video.id),
-					foldersData,
 					settings: video.settings,
 					hasInheritedPassword: rules.hasInheritedPassword,
 					inheritedPasswordSources: rules.inheritedPasswordSources,

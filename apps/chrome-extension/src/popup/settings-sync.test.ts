@@ -67,9 +67,11 @@ beforeEach(() => {
 		},
 		runtime: {
 			sendMessage: (
-				message: { type: string },
+				message: { type: string; settings?: ExtensionSettings },
 				callback: (response: object) => void,
 			) => {
+				if (message.type === "settings-updated")
+					stored[SETTINGS_KEY] = message.settings;
 				callback(
 					message.type === "bootstrap"
 						? { ok: false, error: "Network unavailable" }

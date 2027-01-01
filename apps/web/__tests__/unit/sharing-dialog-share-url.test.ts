@@ -38,7 +38,7 @@ vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 	}),
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
-vi.mock("sonner", () => ({
+vi.mock("@/components/lazy-toast", () => ({
 	toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
 vi.mock("@/utils/public-env", () => ({

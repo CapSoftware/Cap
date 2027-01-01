@@ -756,6 +756,10 @@ fn main() {
         cx.background_executor()
             .spawn(async { linux_private_temp::sweep() })
             .detach();
+        #[cfg(windows)]
+        cx.background_executor()
+            .spawn(async { screenshot_canvas::output::sweep_temp_pngs() })
+            .detach();
         updates::schedule_startup_check(cx);
         app_windows::schedule_launch_render_warmup(cx);
         upload::queue::init(cx);

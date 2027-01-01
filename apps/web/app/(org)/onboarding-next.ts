@@ -17,6 +17,13 @@ export const clearOnboardingNextPath = () => {
 	Cookies.remove(COOKIE_NAME, { path: "/" });
 };
 
+export const forgetOnboardingInvitePath = () => {
+	const value = Cookies.get(COOKIE_NAME);
+	if (value === undefined) return;
+	const path = getSafeNextPath(value, window.location.origin);
+	if (path.startsWith("/invite/")) clearOnboardingNextPath();
+};
+
 export const consumeOnboardingNextPath = (fallback: string) => {
 	const value = Cookies.get(COOKIE_NAME);
 	if (value === undefined) return fallback;

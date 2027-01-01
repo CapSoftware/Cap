@@ -422,6 +422,46 @@ export async function confirmEmailChange(
 		return { status: "invalid" };
 	}
 
+	let result: EmailChangeConfirmResult;
+	try {
+		result = await applyEmailChange(userId, request);
+	} catch (error) {
+		await releaseAttempt(request.id);
+		throw error;
+	}
+	// "failed" asks the user to retry, which only works with the attempt back.
+	if (result.status === "failed" && !(await releaseAttempt(request.id))) {
+		throw new Error("Could not release the email change attempt");
+	}
+	return result;
+}
+
+/** The code was right, so a failure that is not a refusal leaves it usable. */
+async function releaseAttempt(requestId: string): Promise<boolean> {
+	try {
+		await db()
+			.update(emailChangeRequests)
+			.set({ attempts: sql`${emailChangeRequests.attempts} - 1` })
+			.where(
+				and(
+					eq(emailChangeRequests.id, requestId),
+					gt(emailChangeRequests.attempts, 0),
+				),
+			);
+		return true;
+	} catch (error) {
+		console.error("[email-change] Failed to release the attempt", {
+			requestId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return false;
+	}
+}
+
+async function applyEmailChange(
+	userId: User.UserId,
+	request: typeof emailChangeRequests.$inferSelect,
+): Promise<EmailChangeConfirmResult> {
 	const [user] = await db()
 		.select()
 		.from(users)
@@ -459,15 +499,6 @@ export async function confirmEmailChange(
 			userId,
 			error: error instanceof Error ? error.message : String(error),
 		});
-		await db()
-			.update(emailChangeRequests)
-			.set({ attempts: sql`${emailChangeRequests.attempts} - 1` })
-			.where(
-				and(
-					eq(emailChangeRequests.id, request.id),
-					gt(emailChangeRequests.attempts, 0),
-				),
-			);
 		return { status: "failed" };
 	}
 

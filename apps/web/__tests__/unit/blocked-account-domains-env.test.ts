@@ -32,6 +32,42 @@ afterEach(() => {
 });
 
 describe("blocked signup domains env", () => {
+	it("only blocks the exact accounts and keeps both configured domain lists", async () => {
+		const { isBlockedAccountEmail } = await loadEnv({
+			CAP_BLOCKED_SIGNUP_DOMAINS: "first.test",
+			CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA: "third.test",
+			CAP_BLOCKED_ACCOUNT_EMAILS:
+				"one@shared.test, two@shared.test, three@other.test, shared.test, ,",
+		});
+		expect(isBlockedAccountEmail(" ONE@SHARED.TEST ")).toBe(true);
+		expect(isBlockedAccountEmail("two@shared.test")).toBe(true);
+		expect(isBlockedAccountEmail("three@other.test")).toBe(true);
+		expect(isBlockedAccountEmail("four@shared.test")).toBe(false);
+		expect(isBlockedAccountEmail("one@other.test")).toBe(false);
+		expect(isBlockedAccountEmail("other@first.test")).toBe(true);
+		expect(isBlockedAccountEmail("other@third.test")).toBe(true);
+	});
+
+	it("matches the same international domain as the sign-in provider", async () => {
+		const { isBlockedAccountEmail } = await loadEnv({
+			CAP_BLOCKED_ACCOUNT_EMAILS:
+				"person＠bücher.test, second@xn--bcher-kva.test",
+		});
+		expect(isBlockedAccountEmail("person@xn--bcher-kva.test")).toBe(true);
+		expect(isBlockedAccountEmail("second@bücher.test")).toBe(true);
+		expect(isBlockedAccountEmail("another@bücher.test")).toBe(false);
+		expect(isBlockedAccountEmail("person@bucher.test")).toBe(false);
+	});
+
+	it("ignores bare domains and empty entries in the account-only list", async () => {
+		const { env } = await loadEnv({
+			CAP_BLOCKED_SIGNUP_DOMAINS: undefined,
+			CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA: undefined,
+			CAP_BLOCKED_ACCOUNT_EMAILS: "example.com, ，extra.test， ,",
+		});
+		expect(env.CAP_BLOCKED_SIGNUP_DOMAINS).toBeUndefined();
+	});
+
 	it("merges the extra list into the main list", async () => {
 		const { env, isBlockedAccountEmail } = await loadEnv({
 			CAP_BLOCKED_SIGNUP_DOMAINS: "first.test,someone@second.test",

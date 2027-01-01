@@ -173,7 +173,10 @@ type OidcClaims = {
 	picture?: string;
 };
 
-export type AuthHooks = { onUserCreated?: () => void };
+export type AuthHooks = {
+	onUserCreated?: () => void;
+	onEmailVerificationRequest?: (address: string) => Promise<boolean | string>;
+};
 
 export const authOptions = (
 	ssoContext?: SsoAuthContext,
@@ -521,23 +524,24 @@ export const authOptions = (
 				}
 
 				const allowedDomains = serverEnv().CAP_ALLOWED_SIGNUP_DOMAINS;
-				if (!allowedDomains) return true;
-
-				const [existingUser] = await db()
-					.select()
-					.from(users)
-					.where(eq(users.email, userEmail))
-					.limit(1);
-
-				// Only apply domain restrictions for new users, existing ones can always sign in
-				if (
-					!existingUser &&
-					!isEmailAllowedForSignup(userEmail, allowedDomains)
-				) {
-					console.warn(`Signup blocked for email domain: ${userEmail}`);
-					return false;
+				if (allowedDomains) {
+					const [existingUser] = await db()
+						.select()
+						.from(users)
+						.where(eq(users.email, userEmail))
+						.limit(1);
+					if (
+						!existingUser &&
+						!isEmailAllowedForSignup(userEmail, allowedDomains)
+					) {
+						console.warn(`Signup blocked for email domain: ${userEmail}`);
+						return false;
+					}
 				}
 
+				if (email?.verificationRequest && hooks?.onEmailVerificationRequest) {
+					return hooks.onEmailVerificationRequest(userEmail);
+				}
 				return true;
 			},
 			async session({ token, session }) {

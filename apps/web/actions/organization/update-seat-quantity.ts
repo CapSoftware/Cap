@@ -268,6 +268,8 @@ async function previewSeats(
 		currentQuantity,
 		newQuantity,
 		currency: preview.currency,
+		restartsRenewal:
+			newQuantity > currentQuantity && subscription.cancel_at_period_end,
 	};
 }
 

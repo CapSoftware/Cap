@@ -63,6 +63,7 @@ type StorageObjectHead = RecordingObjectHead & {
 	ContentLength?: number;
 	ContentType?: string;
 	Metadata?: Record<string, string | undefined>;
+	LastModified?: Date;
 	RecordingContentSHA256?: string;
 };
 
@@ -90,6 +91,15 @@ type MultipartAccess = {
 		signingArgs: { expiresIn: number },
 	) => Effect.Effect<string, StorageDomain.StorageError>;
 	getPresignedUploadPartUrl: (
+		key: string,
+		uploadId: string,
+		partNumber: number,
+		args?: Omit<
+			S3.UploadPartCommandInput,
+			"Key" | "Bucket" | "PartNumber" | "UploadId"
+		>,
+	) => Effect.Effect<string, StorageDomain.StorageError>;
+	getInternalPresignedUploadPartUrl: (
 		key: string,
 		uploadId: string,
 		partNumber: number,
@@ -250,6 +260,15 @@ const makeS3MultipartAccess = (s3: S3BucketAccess): MultipartAccess => ({
 	) =>
 		mapStorageError(
 			s3.multipart.getPresignedUploadPartUrl(key, uploadId, partNumber, args),
+		),
+	getInternalPresignedUploadPartUrl: (key, uploadId, partNumber, args) =>
+		mapStorageError(
+			s3.multipart.getInternalPresignedUploadPartUrl(
+				key,
+				uploadId,
+				partNumber,
+				args,
+			),
 		),
 	complete: (
 		key: string,
@@ -500,6 +519,7 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 					ContentLength: result.ContentLength,
 					ContentType: result.ContentType,
 					Metadata: result.Metadata,
+					LastModified: result.LastModified,
 					ETag: result.ETag,
 				}),
 			),
@@ -845,6 +865,8 @@ const makeGoogleDriveAccess = ({
 				"Key" | "Bucket" | "PartNumber" | "UploadId"
 			>,
 		) => Effect.succeed(uploadId),
+		getInternalPresignedUploadPartUrl: (_key, uploadId) =>
+			Effect.succeed(uploadId),
 		complete: (
 			key: string,
 			_uploadId: string,
