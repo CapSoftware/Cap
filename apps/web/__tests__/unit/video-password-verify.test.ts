@@ -97,6 +97,39 @@ describe("verifyVideoPassword attempt limits", () => {
 		expect(mocks.setVerifiedPasswordCookie).toHaveBeenCalledWith("hash:open");
 	});
 
+	it("accepts a space password pasted with stray spaces", async () => {
+		mocks.spacePasswordRows.mockResolvedValue([{ password: "hash:space" }]);
+		const verifyVideoPassword = await loadAction();
+
+		expect(await verifyVideoPassword("video-1" as never, " space \n")).toEqual(
+			VERIFIED,
+		);
+		expect(mocks.setVerifiedPasswordCookie).toHaveBeenCalledWith("hash:space");
+		expect(await verifyVideoPassword("video-1" as never, "  ")).toEqual(WRONG);
+	});
+
+	it("matches the video's own password exactly", async () => {
+		const verifyVideoPassword = await loadAction();
+
+		expect(await verifyVideoPassword("video-1" as never, " open ")).toEqual(
+			WRONG,
+		);
+		expect(mocks.setVerifiedPasswordCookie).not.toHaveBeenCalled();
+	});
+
+	it("still matches a video password saved with its spaces", async () => {
+		mocks.videoRows.mockImplementation(async () => [
+			{ id: "video-1", password: "hash: open " },
+		]);
+		mocks.spacePasswordRows.mockResolvedValue([{ password: "hash:open" }]);
+		const verifyVideoPassword = await loadAction();
+
+		expect(await verifyVideoPassword("video-1" as never, " open ")).toEqual(
+			VERIFIED,
+		);
+		expect(mocks.setVerifiedPasswordCookie).toHaveBeenCalledWith("hash: open ");
+	});
+
 	it("stops verifying after repeated attempts from one client", async () => {
 		const verifyVideoPassword = await loadAction();
 
