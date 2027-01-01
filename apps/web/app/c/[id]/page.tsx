@@ -277,7 +277,8 @@ function CollectionContent({
 	data: NonNullable<Awaited<ReturnType<typeof getPublicCollectionPageData>>>;
 }) {
 	const renderedAt = Date.now();
-	const hasContent = data.folders.length > 0 || data.totalCount > 0;
+	const hasContent =
+		data.folders.length > 0 || data.videos.length > 0 || data.totalCount > 0;
 	const { layout, gridColumns } = data.collection.publicPage;
 	const containerClass =
 		layout === "list"
