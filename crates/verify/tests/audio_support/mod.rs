@@ -311,7 +311,7 @@ pub async fn export_failing_encoder_at(
         }
         ExportPath::Plain => {
             let mut base = builder
-                .build()
+                .build_eager_audio()
                 .await
                 .map_err(|e| format!("exporter build: {e}"))?;
             if let Some(frames) = video_encoder_failure_at {

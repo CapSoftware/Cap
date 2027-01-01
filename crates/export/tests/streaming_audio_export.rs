@@ -83,51 +83,28 @@ fn generate_segment_files(directory: &Path, secs: u32, mic_freq: u32, system_fre
     );
 }
 
-fn segment_files(directory: &Path) -> [PathBuf; 3] {
-    [
-        directory.join("display.mp4"),
-        directory.join("mic.ogg"),
-        directory.join("system.ogg"),
-    ]
-}
-
 fn create_project(
     project_dir: &Path,
     secs: u32,
     timeline: &[(u32, f64, f64)],
-    reuse: bool,
     corrupt_unused_mic: bool,
 ) {
-    let start = Instant::now();
-    let marker = project_dir.join(".streaming-bench-secs");
-    let ready = reuse
-        && fs::read_to_string(&marker).is_ok_and(|contents| contents.trim() == secs.to_string())
-        && (0..3).all(|index| {
-            segment_files(&project_dir.join(format!("content/segments/segment-{index}")))
-                .iter()
-                .all(|file| file.exists())
-        });
-    if !ready {
-        for (index, (mic_freq, system_freq)) in
-            [(440, 220), (660, 330), (880, 550)].iter().enumerate()
-        {
-            generate_segment_files(
-                &project_dir.join(format!("content/segments/segment-{index}")),
-                secs,
-                *mic_freq,
-                *system_freq,
-            );
-        }
-        if corrupt_unused_mic {
-            fs::write(
-                project_dir.join("content/segments/segment-2/mic.ogg"),
-                b"this is not an ogg file at all, just garbage bytes for corruption",
-            )
-            .unwrap();
-        }
-        fs::write(&marker, secs.to_string()).unwrap();
+    for (index, (mic_freq, system_freq)) in [(440, 220), (660, 330), (880, 550)].iter().enumerate()
+    {
+        generate_segment_files(
+            &project_dir.join(format!("content/segments/segment-{index}")),
+            secs,
+            *mic_freq,
+            *system_freq,
+        );
     }
-    println!("fixture ready in {:?}", start.elapsed());
+    if corrupt_unused_mic {
+        fs::write(
+            project_dir.join("content/segments/segment-2/mic.ogg"),
+            b"this is not an ogg file at all, just garbage bytes for corruption",
+        )
+        .unwrap();
+    }
     let meta_segments = (0..3)
         .map(|index| {
             serde_json::json!({
@@ -235,7 +212,6 @@ fn env_secs(name: &str, default: u32) -> u32 {
 }
 
 async fn export_project(project_dir: &Path, output: &Path) -> Result<PathBuf, String> {
-    let _ = fs::remove_file(output);
     let start = Instant::now();
     let base = ExporterBase::builder(project_dir.to_path_buf())
         .with_output_path(output.to_path_buf())
@@ -269,26 +245,14 @@ async fn export_project(project_dir: &Path, output: &Path) -> Result<PathBuf, St
 #[ignore]
 async fn export_three_segment_studio_project() {
     let secs = env_secs("CAP_STREAMING_BENCH_SEG_SECS", 200);
-    let bench_dir = std::env::var("CAP_STREAMING_BENCH_DIR")
-        .ok()
-        .map(PathBuf::from);
-    let (project_dir, _temp) = match &bench_dir {
-        Some(dir) => {
-            fs::create_dir_all(dir).unwrap();
-            (dir.clone(), None)
-        }
-        None => {
-            let temp = TempDir::new().unwrap();
-            let dir = temp.path().join("project.cap");
-            (dir, Some(temp))
-        }
-    };
+    let temp = TempDir::new().unwrap();
+    let project_dir = temp.path().join("project.cap");
     let timeline = [
         (0, 0.0, f64::from(secs)),
         (1, 0.0, f64::from(secs)),
         (2, 0.0, f64::from(secs)),
     ];
-    create_project(&project_dir, secs, &timeline, bench_dir.is_some(), false);
+    create_project(&project_dir, secs, &timeline, false);
     let recording = RecordingMeta::load_for_project(&project_dir).unwrap();
     let studio = recording.studio_meta().unwrap().clone();
     let config = ProjectConfiguration::load(&project_dir).unwrap();
@@ -332,9 +296,7 @@ async fn export_three_segment_studio_project() {
             "expected eight-segment project to be eligible"
         );
     }
-    let output = std::env::var("CAP_STREAMING_BENCH_OUTPUT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| project_dir.join("exported.mp4"));
+    let output = project_dir.join("exported.mp4");
     let written = export_project(&project_dir, &output).await.unwrap();
     assert!(written.exists());
     assert!(fs::metadata(&written).unwrap().len() > 0);
@@ -347,7 +309,7 @@ async fn export_with_only_first_segment_in_timeline() {
     let secs = env_secs("CAP_STREAMING_SMALL_SECS", 6);
     let temp = TempDir::new().unwrap();
     let project_dir = temp.path().join("project.cap");
-    create_project(&project_dir, secs, &[(0, 0.0, 4.0)], false, false);
+    create_project(&project_dir, secs, &[(0, 0.0, 4.0)], false);
     let written = export_project(&project_dir, &temp.path().join("exported.mp4")).await;
     match &written {
         Ok(path) => println!(
@@ -366,7 +328,7 @@ async fn export_with_corrupt_unused_segment_mic_reports_outcome() {
     let secs = env_secs("CAP_STREAMING_SMALL_SECS", 6);
     let temp = TempDir::new().unwrap();
     let project_dir = temp.path().join("project.cap");
-    create_project(&project_dir, secs, &[(0, 0.0, 4.0)], false, true);
+    create_project(&project_dir, secs, &[(0, 0.0, 4.0)], true);
     let written = export_project(&project_dir, &temp.path().join("exported.mp4")).await;
     match &written {
         Ok(path) => println!("CORRUPT_UNUSED_RESULT=ok output={}", path.display()),

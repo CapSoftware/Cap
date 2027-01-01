@@ -1488,7 +1488,7 @@ mod video_only_preview_tests {
         std::fs::write(audio, bytes).unwrap();
         let eager = ExporterBase::builder(project.path().to_path_buf())
             .with_force_ffmpeg_decoder(true)
-            .build()
+            .build_eager_audio()
             .await;
         assert!(matches!(
             eager,

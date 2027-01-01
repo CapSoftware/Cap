@@ -147,6 +147,10 @@ impl ExporterBuilder {
             .await
     }
 
+    pub async fn build_eager_audio(self) -> Result<ExporterBase, ExporterBuildError> {
+        self.build_inner(None, true, None).await
+    }
+
     pub async fn build_video_only(self) -> Result<ExporterBase, ExporterBuildError> {
         self.build_inner(None, false, None).await
     }
@@ -653,7 +657,7 @@ impl Mp4ExporterBase {
     }
 
     pub fn uses_streaming_audio(&self) -> bool {
-        self.0.streaming_audio.is_some()
+        self.0.uses_streaming_audio()
     }
 
     #[cfg(feature = "test-hooks")]
@@ -691,6 +695,10 @@ pub struct ExporterBase {
 }
 
 impl ExporterBase {
+    pub fn uses_streaming_audio(&self) -> bool {
+        self.streaming_audio.is_some()
+    }
+
     fn finish_video_output(
         &self,
         output: PathBuf,

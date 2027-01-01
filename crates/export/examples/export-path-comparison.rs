@@ -66,9 +66,9 @@ async fn run() {
             .await
             .expect("export streaming");
     } else {
-        let base = builder.build().await.expect("prepare eager");
+        let base = builder.build_eager_audio().await.expect("prepare eager");
         prepared_seconds = start.elapsed().as_secs_f64();
-        streaming = false;
+        streaming = base.uses_streaming_audio();
         settings
             .export(base, on_progress)
             .await
