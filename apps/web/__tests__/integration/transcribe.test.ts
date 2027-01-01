@@ -77,6 +77,7 @@ vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...conditions) => ({ conditions })),
 	eq: vi.fn((field, value) => ({ field, value })),
 	isNull: vi.fn((field) => ({ field, operator: "isNull" })),
+	or: vi.fn((...conditions) => ({ conditions, operator: "or" })),
 }));
 
 import type { Video } from "@cap/web-domain";

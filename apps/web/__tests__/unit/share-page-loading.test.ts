@@ -29,7 +29,6 @@ const mocks = vi.hoisted(() => ({
 	}[],
 	assemblyApiKey: undefined as string | undefined,
 	rules: {} as { disableTranscript?: boolean },
-	reopenSkipped: vi.fn(async () => {}),
 	transcribe: vi.fn(async () => ({ success: true, message: "" })),
 	organizationDomains: {} as Record<
 		string,
@@ -130,10 +129,7 @@ vi.mock("@/lib/share-web-url", () => ({
 	resolveRestrictedShareRedirect: mocks.restrictedRedirect,
 	resolveForeignShareRedirect: mocks.foreignRedirect,
 }));
-vi.mock("@/lib/transcribe", () => ({
-	reopenSkippedTranscription: mocks.reopenSkipped,
-	transcribeVideo: mocks.transcribe,
-}));
+vi.mock("@/lib/transcribe", () => ({ transcribeVideo: mocks.transcribe }));
 vi.mock("@/lib/video-download-permissions", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("@/lib/video-download-permissions")
@@ -512,14 +508,12 @@ describe("share page loading", () => {
 		arrangeRows([{ ...createVideo(), transcriptionStatus: "SKIPPED" }]);
 		const off = await renderAuthorizedContent();
 		expect(off.props.children.props.data.transcriptionStatus).toBe("SKIPPED");
-		expect(mocks.reopenSkipped).not.toHaveBeenCalled();
 		expect(mocks.transcribe).not.toHaveBeenCalled();
 
 		mocks.rules = {};
 		arrangeRows([{ ...createVideo(), transcriptionStatus: "SKIPPED" }]);
 		const on = await renderAuthorizedContent();
-		expect(on.props.children.props.data.transcriptionStatus).toBeNull();
-		expect(mocks.reopenSkipped).toHaveBeenCalledOnce();
+		expect(on.props.children.props.data.transcriptionStatus).toBe("PROCESSING");
 		expect(mocks.transcribe).toHaveBeenCalledOnce();
 	});
 

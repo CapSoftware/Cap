@@ -20,9 +20,7 @@ vi.mock("@/lib/media-processing-policy", () => ({
 	isMediaProcessingSuspended: async () => false,
 }));
 
-const { reopenSkippedTranscription, transcribeVideo } = await import(
-	"@/lib/transcribe"
-);
+const { transcribeVideo } = await import("@/lib/transcribe");
 
 const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
 
@@ -56,12 +54,10 @@ describe.runIf(hasTestDatabase)("turning transcripts back on", () => {
 			expect(await status()).toBe("SKIPPED");
 
 			await allowTranscripts(true);
-			await reopenSkippedTranscription(videoId);
 			await transcribeVideo(videoId, ownerId);
 			expect(await status()).toBe("PROCESSING");
-			expect(fixture.start).toHaveBeenCalledTimes(1);
 
-			await reopenSkippedTranscription(videoId);
-			expect(await status()).toBe("PROCESSING");
+			await transcribeVideo(videoId, ownerId);
+			expect(fixture.start).toHaveBeenCalledTimes(1);
 		}));
 });

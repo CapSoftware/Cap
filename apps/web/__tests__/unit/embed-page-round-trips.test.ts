@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
 	query: vi.fn(),
 	canView: vi.fn(),
 	transcribe: vi.fn(),
-	reopenSkipped: vi.fn(),
 	resolveImage: vi.fn(),
 	getCurrentUser: vi.fn(),
 	preconnect: vi.fn(),
@@ -97,10 +96,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/loom-deferred-processing", () => ({
 	getPendingLoomProcessing: () => null,
 }));
-vi.mock("@/lib/transcribe", () => ({
-	reopenSkippedTranscription: mocks.reopenSkipped,
-	transcribeVideo: mocks.transcribe,
-}));
+vi.mock("@/lib/transcribe", () => ({ transcribeVideo: mocks.transcribe }));
 vi.mock("@/lib/free-plan-measure-probe", () => ({
 	firstViewDecision: mocks.firstViewDecision,
 	measureFreePlanObjectIfNeeded: mocks.measureFreePlanObjectIfNeeded,
@@ -362,14 +358,12 @@ describe("embed page server load", () => {
 		expect(callback).toBeDefined();
 		await callback?.();
 		expect(mocks.transcribe).toHaveBeenCalledWith("video-1", "owner", true);
-		expect(mocks.reopenSkipped).not.toHaveBeenCalled();
 	});
 
 	it("transcribes a Cap that was skipped once transcripts are back on", async () => {
 		videoData = { ...recording, transcriptionStatus: "SKIPPED" };
 		await loadContent();
 		await mocks.after.mock.calls[0]?.[0]?.();
-		expect(mocks.reopenSkipped).toHaveBeenCalledWith("video-1");
 		expect(mocks.transcribe).toHaveBeenCalledWith("video-1", "owner", true);
 	});
 

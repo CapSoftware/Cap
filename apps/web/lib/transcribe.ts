@@ -2,7 +2,7 @@ import { db } from "@cap/database";
 import { organizations, videos, videoUploads } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import type { User, Video } from "@cap/web-domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
@@ -40,17 +40,6 @@ const getAffectedRows = (result: unknown) => {
 
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 };
-
-/** Skipped only records that transcripts were off at the time, so it is
- * cleared once they are on again. */
-export async function reopenSkippedTranscription(videoId: Video.VideoId) {
-	await db()
-		.update(videos)
-		.set({ transcriptionStatus: null })
-		.where(
-			and(eq(videos.id, videoId), eq(videos.transcriptionStatus, "SKIPPED")),
-		);
-}
 
 export async function transcribeVideo(
 	videoId: Video.VideoId,
@@ -132,7 +121,6 @@ export async function transcribeVideo(
 	if (
 		video.transcriptionStatus === "COMPLETE" ||
 		video.transcriptionStatus === "PROCESSING" ||
-		video.transcriptionStatus === "SKIPPED" ||
 		video.transcriptionStatus === "NO_AUDIO" ||
 		video.transcriptionStatus === "ERROR"
 	) {
@@ -197,7 +185,15 @@ export async function transcribeVideo(
 						}
 					: {}),
 			})
-			.where(and(eq(videos.id, videoId), isNull(videos.transcriptionStatus)));
+			.where(
+				and(
+					eq(videos.id, videoId),
+					or(
+						isNull(videos.transcriptionStatus),
+						eq(videos.transcriptionStatus, "SKIPPED"),
+					),
+				),
+			);
 
 		if (getAffectedRows(transitionResult) === 0) {
 			return {
