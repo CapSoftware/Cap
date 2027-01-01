@@ -173,15 +173,13 @@ pub fn inspect_overlay_image(encoded: &[u8]) -> Result<(&'static str, u32, u32),
         return Err("Images must have at most 16,777,216 pixels (32,768 per side) and decode to at most 128 MiB".into());
     }
     let orientation = decoder.orientation().map_err(|error| error.to_string())?;
-    let decoded = image::DynamicImage::from_decoder(decoder)
-        .map_err(|error| format!("Cannot decode image: {error}"))?;
     use image::metadata::Orientation;
     let (width, height) = match orientation {
         Orientation::Rotate90
         | Orientation::Rotate270
         | Orientation::Rotate90FlipH
-        | Orientation::Rotate270FlipH => (decoded.height(), decoded.width()),
-        _ => (decoded.width(), decoded.height()),
+        | Orientation::Rotate270FlipH => (source_height, source_width),
+        _ => (source_width, source_height),
     };
     Ok((extension, width, height))
 }

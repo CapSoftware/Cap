@@ -208,16 +208,30 @@ fn absent_and_malformed_exif_keep_untransformed_dimensions() {
 }
 
 #[test]
-fn corrupt_and_truncated_images_keep_decode_errors() {
+fn truncated_and_corrupt_payloads_with_valid_headers_pass_inspection() {
     for encoded in [b"".as_slice(), b"invalid image".as_slice()] {
         assert!(assert_matches_original(encoded).is_err());
     }
     for format in [ImageFormat::Jpeg, ImageFormat::Png] {
         let encoded = encoded_image(format, 17, 11, Some(exif(6, false)));
-        for end in [2, encoded.len() / 2] {
-            assert!(assert_matches_original(&encoded[..end]).is_err());
-        }
+        assert!(assert_matches_original(&encoded[..2]).is_err());
     }
+    let jpeg = encoded_image(ImageFormat::Jpeg, 17, 11, Some(exif(6, false)));
+    assert!(assert_matches_original(&jpeg[..jpeg.len() / 2]).is_err());
+    assert_eq!(
+        inspect_overlay_image(&jpeg[..jpeg.len() * 3 / 4]),
+        Ok(("jpg", 11, 17))
+    );
+    let jpeg = encoded_image(ImageFormat::Jpeg, 64, 48, Some(exif(6, false)));
+    assert_eq!(
+        inspect_overlay_image(&jpeg[..jpeg.len() / 2]),
+        Ok(("jpg", 48, 64))
+    );
+    let png = encoded_image(ImageFormat::Png, 17, 11, Some(exif(6, false)));
+    assert_eq!(
+        inspect_overlay_image(&png[..png.len() / 2]),
+        Ok(("png", 11, 17))
+    );
     let encoded = encoded_image(ImageFormat::Png, 17, 11, Some(exif(6, true)));
     let data_start = encoded
         .windows(4)
@@ -228,11 +242,7 @@ fn corrupt_and_truncated_images_keep_decode_errors() {
     corrupt[data_start] = 0;
     for invalid in [corrupt, encoded[..data_start + 2].to_vec()] {
         assert_eq!(decoded_orientation(&invalid), Orientation::Rotate90);
-        assert!(
-            assert_matches_original(&invalid)
-                .unwrap_err()
-                .starts_with("Cannot decode image: ")
-        );
+        assert_eq!(inspect_overlay_image(&invalid), Ok(("png", 11, 17)));
     }
 }
 
