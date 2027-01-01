@@ -165,7 +165,6 @@ export const CollectionShareDialog = ({
 									value={settings.title}
 									placeholder="Defaults to the collection name"
 									maxLength={PUBLIC_PAGE_TITLE_MAX_LENGTH}
-									disabled={isPending}
 									onCommit={(value) => onUpdateSettings({ title: value })}
 								/>
 								<TextField
@@ -173,7 +172,6 @@ export const CollectionShareDialog = ({
 									value={settings.subtitle}
 									placeholder="Add a short description"
 									maxLength={PUBLIC_PAGE_SUBTITLE_MAX_LENGTH}
-									disabled={isPending}
 									onCommit={(value) => onUpdateSettings({ subtitle: value })}
 								/>
 								<div className="space-y-1.5">
@@ -231,7 +229,6 @@ export const CollectionShareDialog = ({
 									value={settings.ctaLabel}
 									placeholder="e.g. Visit our website"
 									maxLength={PUBLIC_PAGE_CTA_LABEL_MAX_LENGTH}
-									disabled={isPending}
 									onCommit={(value) => onUpdateSettings({ ctaLabel: value })}
 								/>
 								<TextField
@@ -239,7 +236,6 @@ export const CollectionShareDialog = ({
 									value={settings.ctaUrl}
 									placeholder="https://example.com"
 									maxLength={PUBLIC_PAGE_CTA_URL_MAX_LENGTH}
-									disabled={isPending}
 									onCommit={(value) => onUpdateSettings({ ctaUrl: value })}
 								/>
 							</FieldGroup>
@@ -403,14 +399,12 @@ function TextField({
 	value,
 	placeholder,
 	maxLength,
-	disabled,
 	onCommit,
 }: {
 	label: string;
 	value: string;
 	placeholder?: string;
 	maxLength?: number;
-	disabled?: boolean;
 	onCommit: (value: string) => void;
 }) {
 	const id = useId();
@@ -436,7 +430,6 @@ function TextField({
 				value={draft}
 				placeholder={placeholder}
 				maxLength={maxLength}
-				disabled={disabled}
 				onChange={(e) => setDraft(e.target.value)}
 				onBlur={commit}
 				onKeyDown={(e) => {
