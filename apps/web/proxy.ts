@@ -83,12 +83,12 @@ const setFrameHeaders = (response: NextResponse) => {
 
 const REFERRAL_CLICK_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
 
-const VERIFIED_DOMAIN_CACHE_MS = 300_000;
+const VERIFIED_DOMAIN_CACHE_MS = 60_000;
 const VERIFIED_DOMAIN_CACHE_MAX = 50_000;
 
 // Every cookie-less custom-domain request used to query MySQL, including
 // unknown hostnames from crawlers. Each instance now keeps positive and
-// negative verdicts for five minutes, so a verification change can take
+// negative verdicts for one minute, so a verification change can take
 // that long to reach this instance (returning browsers already trust the
 // one-hour verified_domain cookie for longer).
 const verifiedDomainCache = new Map<

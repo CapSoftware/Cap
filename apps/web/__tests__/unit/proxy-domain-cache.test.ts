@@ -149,7 +149,7 @@ describe("proxy custom-domain verification", () => {
 		await send("ttl.example.com");
 		expect(state.selectCount).toBe(1);
 
-		now += 601_000;
+		now += 61_000;
 		await send("ttl.example.com");
 		expect(state.selectCount).toBe(2);
 		await send("ttl.example.com");
