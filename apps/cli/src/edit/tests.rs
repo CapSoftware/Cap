@@ -607,6 +607,15 @@ fn retiming_a_caption_accepts_the_spacing_it_was_saved_with() {
         json!({"update":{"captionSegments":[{"index":0,"set":segment}]}}),
     );
     assert_eq!(retimed.captions.unwrap().segments[0].start, 1.25);
+
+    let respaced = change(
+        &original,
+        json!({"update":{"captionSegments":[{"index":0,"set":{"text":"built with .NET"}}]}}),
+    );
+    let before = &original.captions.unwrap().segments[0];
+    let after = &respaced.captions.unwrap().segments[0];
+    assert_eq!(after.text, "built with .NET");
+    assert_eq!(json!(after.words), json!(before.words));
 }
 
 #[test]

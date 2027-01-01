@@ -117,7 +117,10 @@ fn reconcile_caption_words(
     timeline: &TimelineConfiguration,
     display_durations: &[f64],
 ) -> Result<(), String> {
-    if previous.words.is_empty() || !same_caption_text(&previous.text, &caption.text) {
+    if previous.words.is_empty()
+        || !(same_caption_text(&previous.text, &caption.text)
+            || same_caption_text(&caption_text_from_words(&previous.words), &caption.text))
+    {
         return Ok(());
     }
     if !supplied_words {
