@@ -1,0 +1,6 @@
+<resources>
+    <string name="overlay_move">Move recording controls</string>
+    <string name="overlay_pause_label">Pause</string>
+    <string name="overlay_resume_label">Resume</string>
+    <string name="overlay_stop_label">Stop</string>
+</resources>
