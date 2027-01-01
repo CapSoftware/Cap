@@ -115,6 +115,26 @@ describe("verification email delivery messages", () => {
 	);
 });
 
+describe("verification page back link", () => {
+	it.each([
+		[undefined, "/login"],
+		["/invite/abc", "/login?next=%2Finvite%2Fabc"],
+		[["/invite/abc", "/dashboard"], "/login?next=%2Finvite%2Fabc"],
+	])("keeps next %s when going back to sign in", async (next, href) => {
+		await render(
+			createElement(VerifyOTPForm, {
+				email: "person@example.com",
+				emailDeliveryConfigured: true,
+				next: next as string | undefined,
+			}),
+		);
+		const back = Array.from(document.querySelectorAll("a")).find(
+			(link) => link.textContent?.trim() === "Back",
+		);
+		expect(back?.getAttribute("href")).toBe(href);
+	});
+});
+
 describe("invitation email delivery messages", () => {
 	it.each([false, true])(
 		"does not claim skipped emails were sent when delivery failures are %s",
