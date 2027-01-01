@@ -25,6 +25,21 @@ const MIN_CHUNK_SECS: u32 = 4;
 const MAX_CHUNKS: usize = 4;
 const CORES_PER_CHUNK: usize = 4;
 
+pub(crate) fn needs_camera_blur_preroll(project: &ProjectConfiguration, has_camera: bool) -> bool {
+    if !has_camera {
+        return false;
+    }
+    let camera_blurs =
+        |camera: &cap_project::Camera| !camera.hide && camera.background_blur.is_active();
+    camera_blurs(&project.camera)
+        || project.timeline.as_ref().is_some_and(|timeline| {
+            timeline.style_segments.iter().any(|segment| {
+                segment.is_active_at(segment.start)
+                    && segment.overrides.camera.as_ref().is_some_and(camera_blurs)
+            })
+        })
+}
+
 /// Frames a later chunk renders and discards before its first frame, so
 /// state carried from frame to frame (the camera blur's mask smoothing)
 /// matches a standard export's at the seam.
@@ -949,6 +964,12 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         )
         .map_err(spawn_failure)?,
     );
+    let needs_preroll = needs_camera_blur_preroll(
+        &base.project_config,
+        base.segments
+            .iter()
+            .any(|segment| segment.decoders.has_camera()),
+    );
     for (index, (frames, segments)) in plan.chunks.iter().skip(1).zip(&extra_segments).enumerate() {
         #[cfg(feature = "test-hooks")]
         let fail_after = (base.turbo_chunk_failure == Some(index + 1)).then_some(2);
@@ -957,7 +978,11 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             let _ = index;
             None
         };
-        let preroll = preroll_frames(fps, frames.start);
+        let preroll = if needs_preroll {
+            preroll_frames(fps, frames.start)
+        } else {
+            0
+        };
         let rendered = frames.start - preroll..frames.end;
         let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
@@ -1112,6 +1137,78 @@ mod tests {
         assert_eq!(plan(60 * 7, 60, 16, Some(3)).chunks.len(), 3);
         assert_eq!(plan(2, 60, 16, Some(3)).chunks, vec![0..1, 1..2]);
         assert_eq!(plan(0, 60, 16, None).chunks, vec![0..0]);
+    }
+
+    #[test]
+    fn camera_blur_preroll_requires_visible_camera_with_active_blur() {
+        use cap_project::{
+            BackgroundBlurMode, Camera, StyleOverrides, StyleSegment, TimelineConfiguration,
+        };
+
+        let mut project = ProjectConfiguration::default();
+        assert!(!needs_camera_blur_preroll(&project, false));
+        assert!(!needs_camera_blur_preroll(&project, true));
+
+        project.camera.background_blur.mode = BackgroundBlurMode::Light;
+        assert!(!needs_camera_blur_preroll(&project, false));
+        assert!(needs_camera_blur_preroll(&project, true));
+
+        project.camera.hide = true;
+        assert!(!needs_camera_blur_preroll(&project, true));
+
+        project.camera.hide = false;
+        project.camera.background_blur.mode = BackgroundBlurMode::Heavy;
+        assert!(needs_camera_blur_preroll(&project, true));
+
+        project.camera.background_blur.mode = BackgroundBlurMode::Remove;
+        assert_eq!(
+            needs_camera_blur_preroll(&project, true),
+            cfg!(target_os = "macos")
+        );
+
+        project.camera.background_blur.mode = BackgroundBlurMode::Off;
+        let mut blurred_camera = Camera::default();
+        blurred_camera.background_blur.mode = BackgroundBlurMode::Light;
+        let mut hidden_blurred_camera = blurred_camera.clone();
+        hidden_blurred_camera.hide = true;
+
+        project.timeline = Some(TimelineConfiguration {
+            segments: vec![],
+            transitions: vec![],
+            zoom_segments: vec![],
+            scene_segments: vec![],
+            mask_segments: vec![],
+            text_segments: vec![],
+            caption_segments: vec![],
+            keyboard_segments: vec![],
+            audio_segments: vec![],
+            style_segments: vec![StyleSegment {
+                start: 1.0,
+                end: 4.0,
+                enabled: false,
+                overrides: StyleOverrides {
+                    camera: Some(blurred_camera.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            image_segments: vec![],
+            shape_segments: vec![],
+            camera3d_segments: vec![],
+        });
+        assert!(!needs_camera_blur_preroll(&project, true));
+
+        project.timeline.as_mut().unwrap().style_segments[0].enabled = true;
+        project.timeline.as_mut().unwrap().style_segments[0]
+            .overrides
+            .camera = Some(hidden_blurred_camera);
+        assert!(!needs_camera_blur_preroll(&project, true));
+
+        project.timeline.as_mut().unwrap().style_segments[0]
+            .overrides
+            .camera = Some(blurred_camera);
+        assert!(!needs_camera_blur_preroll(&project, false));
+        assert!(needs_camera_blur_preroll(&project, true));
     }
 
     #[test]
