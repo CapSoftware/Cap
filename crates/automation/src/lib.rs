@@ -430,9 +430,14 @@ pub async fn run<H: AutomationHost>(
 }
 
 fn with_source_extension<'a>(template: &'a str, ctx: &TriggerContext) -> Cow<'a, str> {
-    let names_extension = Path::new(template)
-        .extension()
-        .is_some_and(|extension| !extension.to_string_lossy().contains('{'));
+    if template.is_empty() || template.ends_with(['/', '\\']) {
+        return template.into();
+    }
+    let names_extension = Path::new(template).extension().is_some_and(|extension| {
+        let extension = extension.to_string_lossy();
+        extension.chars().all(|c| c.is_ascii_alphanumeric())
+            && extension.contains(|c: char| c.is_ascii_alphabetic())
+    });
     let source = ctx.image_path.as_ref().or(ctx.output_path.as_ref());
     match source.and_then(|source| source.extension()) {
         Some(extension) if !names_extension => {

@@ -971,6 +971,15 @@ async fn saved_copies_keep_the_source_extension_unless_the_template_names_one() 
         (screenshot(), "{date}-{window}", "{date}-{window}.png"),
         (export(), "{date}-{window}", "{date}-{window}.mp4"),
         (screenshot(), "v1.2 {window}", "v1.2 {window}.png"),
+        (
+            screenshot(),
+            "{date} v1.2 capture",
+            "{date} v1.2 capture.png",
+        ),
+        (screenshot(), "{date} v1.2", "{date} v1.2.png"),
+        (screenshot(), "{date}.", "{date}..png"),
+        (screenshot(), "", ""),
+        (screenshot(), "archive/", "archive/"),
         (screenshot(), "{window}.png", "{window}.png"),
         (screenshot(), "{window}.jpeg", "{window}.jpeg"),
     ] {
