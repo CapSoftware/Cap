@@ -819,6 +819,32 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 				});
 			});
 
+			it.each([
+				["past_due", "active"],
+				["active", "past_due"],
+				["active", "unpaid"],
+			])(
+				"writes the current status when a %s update arrives after %s",
+				async (eventStatus, currentStatus) => {
+					stripeSubscriptions([
+						fakeSubscription("sub_own", "cus_own", 5, currentStatus),
+					]);
+					mockStripe.webhooks.constructEvent.mockReturnValue(
+						subscriptionEvent(
+							"customer.subscription.updated",
+							fakeSubscription("sub_own", "cus_own", 5, eventStatus),
+						),
+					);
+
+					expect((await POST(request())).status).toBe(200);
+					expect(mockStripe.subscriptions.retrieve).not.toHaveBeenCalled();
+					expect(state.users[0]).toMatchObject({
+						stripeSubscriptionId: "sub_own",
+						stripeSubscriptionStatus: currentStatus,
+					});
+				},
+			);
+
 			it("writes a canceled update without asking Stripe again", async () => {
 				stripeSubscriptions([]);
 				mockStripe.webhooks.constructEvent.mockReturnValue(
