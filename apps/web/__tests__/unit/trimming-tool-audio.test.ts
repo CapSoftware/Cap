@@ -233,7 +233,7 @@ function visibility(hidden: boolean) {
 	document.dispatchEvent(new Event("visibilitychange"));
 }
 
-async function prepareCut(end = "15") {
+async function prepareCut(end = "15", startTime = "5") {
 	vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(30);
 	root.render(createElement(TrimmingTool));
 	await selectVideo("numbers.mp4");
@@ -246,12 +246,13 @@ async function prepareCut(end = "15") {
 			HTMLInputElement.prototype,
 			"value",
 		)?.set;
-		set?.call(slider, index === 0 ? "5" : end);
+		set?.call(slider, index === 0 ? startTime : end);
 		await act(async () => {
 			slider.dispatchEvent(new Event("input", { bubbles: true }));
 		});
 	}
-	if (end === "15") expect(container.textContent).toContain("0:05 to 0:15");
+	if (end === "15" && startTime === "5")
+		expect(container.textContent).toContain("0:05 to 0:15");
 	let time = 0;
 	vi.spyOn(video, "currentTime", "get").mockImplementation(() => time);
 	vi.spyOn(video, "currentTime", "set").mockImplementation((value) => {
@@ -539,6 +540,40 @@ it("allows choosing another video during a trim", async () => {
 	expect(recorder.state).toBe("inactive");
 	expect(container.querySelector("input[type=file]")).not.toBeNull();
 	expect(button("Download Trimmed Video")).toBeUndefined();
+});
+
+it("starts trimming at zero after seeked with only metadata loaded", async () => {
+	const { video, start } = await prepareCut("10", "0");
+	const ready = vi
+		.spyOn(video, "readyState", "get")
+		.mockReturnValue(HTMLMediaElement.HAVE_METADATA);
+	const seek = vi.spyOn(video, "currentTime", "set");
+	vi.mocked(video.play).mockImplementationOnce(async () => {
+		ready.mockReturnValue(HTMLMediaElement.HAVE_CURRENT_DATA);
+	});
+	await start();
+	expect(seek).toHaveBeenCalledWith(0);
+	expect(video.play).not.toHaveBeenCalled();
+	await act(async () => video.dispatchEvent(new Event("seeked")));
+	expect(video.play).toHaveBeenCalledOnce();
+	expect(recorder.state).toBe("recording");
+});
+
+it("checks both seek positions when only metadata has loaded", async () => {
+	const { video, start } = await prepareCut();
+	vi.spyOn(video, "readyState", "get").mockReturnValue(
+		HTMLMediaElement.HAVE_METADATA,
+	);
+	await start();
+	for (const time of [11, 12]) {
+		video.currentTime = time;
+		await act(async () => video.dispatchEvent(new Event("seeked")));
+	}
+	expect(video.play).not.toHaveBeenCalled();
+	expect(recordedStreams).toHaveLength(0);
+	expect(container.textContent).toContain(
+		"Could not reach the start of the trim.",
+	);
 });
 
 it("returns to the chosen start if the preview moved during the seek", async () => {

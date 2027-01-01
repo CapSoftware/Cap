@@ -180,7 +180,8 @@ export function recordTrim({
 						atStart &&
 						time < endTime &&
 						!video.seeking &&
-						video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+						(seeks > 0 ||
+							video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
 					) {
 						break;
 					}
