@@ -1,0 +1,191 @@
+package so.cap.mobile.app
+
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+class PreparedUpload(
+    val file: File,
+    val fileName: String,
+    val contentType: String,
+    val size: Long,
+    val durationSeconds: Double? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val fps: Double? = null,
+) {
+    val isImage: Boolean
+        get() = contentType.startsWith("image/")
+}
+
+class UploadPreparationException(message: String) : Exception(message) {
+    companion object {
+        const val UNSUPPORTED = "That file isn't a video or photo Cap can upload."
+        const val UNREADABLE = "That file couldn't be read. Try another one."
+        const val EMPTY = "That file is empty."
+    }
+}
+
+fun uploadFileName(suggested: String?, extension: String, fallback: String): String {
+    val base = suggested.orEmpty().trim()
+    return "${if (base.isEmpty()) fallback else base.take(120)}.$extension"
+}
+
+fun <T> readPicked(read: () -> T): T =
+    try {
+        read()
+    } catch (_: SecurityException) {
+        throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+    } catch (_: IllegalArgumentException) {
+        throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+    }
+
+fun displayName(resolver: ContentResolver, uri: Uri): String? =
+    if (uri.scheme == ContentResolver.SCHEME_FILE) {
+        uri.lastPathSegment?.substringBeforeLast('.')
+    } else {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0)?.substringBeforeLast('.') else null
+        }
+    }
+
+fun pickedType(resolver: ContentResolver, uri: Uri): String =
+    resolver.getType(uri)
+        ?: MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
+            .orEmpty()
+
+class MediaProbe(private val resolver: ContentResolver, private val staging: File) {
+    fun prepare(uri: Uri, title: String? = null): PreparedUpload = readPicked {
+        val type = pickedType(resolver, uri)
+        val name = title ?: displayName(resolver, uri)
+        when {
+            type.startsWith("image/") -> prepareImage(uri, name)
+            type.startsWith("video/") -> prepareVideo(uri, name, type)
+            else -> throw UploadPreparationException(UploadPreparationException.UNSUPPORTED)
+        }
+    }
+
+    private fun stagingFile(extension: String): File {
+        staging.mkdirs()
+        return File(staging, "${UUID.randomUUID()}.$extension")
+    }
+
+    private fun prepareImage(uri: Uri, name: String?): PreparedUpload {
+        val image =
+            try {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) {
+                    decoder,
+                    info,
+                    _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val longest = max(info.size.width, info.size.height)
+                    if (longest > SCREENSHOT_PIXEL_LIMIT) {
+                        val scale = SCREENSHOT_PIXEL_LIMIT.toDouble() / longest
+                        decoder.setTargetSize(
+                            max(1, (info.size.width * scale).roundToInt()),
+                            max(1, (info.size.height * scale).roundToInt()),
+                        )
+                    }
+                }
+            } catch (_: IOException) {
+                throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+            }
+        val destination = stagingFile("jpg")
+        try {
+            destination.outputStream().use { image.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        } catch (_: IOException) {
+            destination.delete()
+            throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+        } finally {
+            image.recycle()
+        }
+        return PreparedUpload(
+            file = destination,
+            fileName = uploadFileName(name, "jpg", fallback = "Photo"),
+            contentType = "image/jpeg",
+            size = destination.length(),
+        )
+    }
+
+    private fun prepareVideo(uri: Uri, name: String?, type: String): PreparedUpload {
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "mp4"
+        val destination = stagingFile(extension)
+        try {
+            val input =
+                resolver.openInputStream(uri)
+                    ?: throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+            input.use { source -> destination.outputStream().use { source.copyTo(it) } }
+        } catch (_: IOException) {
+            destination.delete()
+            throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+        }
+        return probe(destination, uploadFileName(name, extension, fallback = "Video"), type)
+    }
+
+    private fun probe(file: File, fileName: String, type: String): PreparedUpload {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.path)
+            val durationMillis =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+            val rawWidth =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                    ?.toIntOrNull()
+            val rawHeight =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                    ?.toIntOrNull()
+            val rotation =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                    ?.toIntOrNull()
+            val frames =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                    ?.toLongOrNull()
+            if (durationMillis == null && rawWidth == null) {
+                file.delete()
+                throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+            }
+            val turned = rotation == 90 || rotation == 270
+            val seconds = durationMillis?.let { it / 1000.0 }
+            return PreparedUpload(
+                file = file,
+                fileName = fileName,
+                contentType = type,
+                size = file.length(),
+                durationSeconds = seconds,
+                width = if (turned) rawHeight else rawWidth,
+                height = if (turned) rawWidth else rawHeight,
+                fps =
+                    if (frames != null && frames > 0 && seconds != null && seconds > 0) {
+                        frames / seconds
+                    } else {
+                        null
+                    },
+            )
+        } catch (_: RuntimeException) {
+            file.delete()
+            throw UploadPreparationException(UploadPreparationException.UNREADABLE)
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private companion object {
+        const val SCREENSHOT_PIXEL_LIMIT = 4096
+    }
+}
