@@ -4,12 +4,27 @@ use std::sync::Arc;
 use crate::{
     CompositeVideoFrameUniforms, DecodedFrame, PixelFormat,
     composite_frame::{CompositeUniformsBuffer, CompositeVideoFramePipeline},
-    decoder::DecodedFrameStorageIdentity,
+    decoder::{DecodedFrameStorageIdentity, PresentedPicture},
     yuv_converter::{YuvConverterPipelines, YuvToRgbaConverter},
 };
 
 #[cfg(target_os = "macos")]
 use crate::yuv_converter::RetainedImageBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CameraPicture {
+    Presented(PresentedPicture),
+    Uploaded(u64),
+}
+
+impl CameraPicture {
+    pub fn recording_segment(self) -> Option<usize> {
+        match self {
+            Self::Presented(picture) => picture.recording_segment(),
+            Self::Uploaded(_) => None,
+        }
+    }
+}
 
 pub struct CameraLayer {
     frame_textures: [wgpu::Texture; 2],
@@ -21,6 +36,8 @@ pub struct CameraLayer {
     hidden: bool,
     last_recording_time: Option<f32>,
     last_frame_storage: Option<DecodedFrameStorageIdentity>,
+    uploads: u64,
+    shown_picture: CameraPicture,
     yuv_converter: YuvToRgbaConverter,
     #[cfg(target_os = "macos")]
     frame_sources: [Option<RetainedImageBuf>; 2],
@@ -90,6 +107,8 @@ impl CameraLayer {
             hidden: false,
             last_recording_time: None,
             last_frame_storage: None,
+            uploads: 0,
+            shown_picture: CameraPicture::Uploaded(0),
             yuv_converter,
             #[cfg(target_os = "macos")]
             frame_sources: [None, None],
@@ -130,9 +149,7 @@ impl CameraLayer {
             .last_frame_storage
             .as_ref()
             .is_some_and(|last| last.matches(&frame_storage))
-            || self
-                .last_recording_time
-                .is_some_and(|last| (last - recording_time).abs() < 0.001);
+            || self.shows_picture_at(recording_time, camera_frame.presented_picture());
 
         if !is_same_frame {
             let next_texture = 1 - self.current_texture;
@@ -203,9 +220,12 @@ impl CameraLayer {
                                             next_texture,
                                             frame_size,
                                         );
-                                        self.last_recording_time = Some(recording_time);
-                                        self.last_frame_storage = Some(frame_storage);
-                                        self.current_texture = next_texture;
+                                        self.show_uploaded_frame(
+                                            next_texture,
+                                            recording_time,
+                                            frame_storage,
+                                            camera_frame.presented_picture(),
+                                        );
                                         return;
                                     }
                                 } else {
@@ -294,9 +314,12 @@ impl CameraLayer {
                 }
             }
 
-            self.last_recording_time = Some(recording_time);
-            self.last_frame_storage = Some(frame_storage);
-            self.current_texture = next_texture;
+            self.show_uploaded_frame(
+                next_texture,
+                recording_time,
+                frame_storage,
+                camera_frame.presented_picture(),
+            );
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -399,9 +422,7 @@ impl CameraLayer {
             .last_frame_storage
             .as_ref()
             .is_some_and(|last| last.matches(&frame_storage))
-            || self
-                .last_recording_time
-                .is_some_and(|last| (last - recording_time).abs() < 0.001);
+            || self.shows_picture_at(recording_time, camera_frame.presented_picture());
 
         if !is_same_frame {
             let next_texture = 1 - self.current_texture;
@@ -542,9 +563,12 @@ impl CameraLayer {
 
             #[cfg(target_os = "macos")]
             RetainedImageBuf::replace(queue, &mut self.frame_sources[next_texture], frame_source);
-            self.last_recording_time = Some(recording_time);
-            self.last_frame_storage = Some(frame_storage);
-            self.current_texture = next_texture;
+            self.show_uploaded_frame(
+                next_texture,
+                recording_time,
+                frame_storage,
+                camera_frame.presented_picture(),
+            );
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -552,6 +576,34 @@ impl CameraLayer {
 
     pub fn source_time_for_blur(&self) -> Option<f32> {
         self.last_recording_time.filter(|_| !self.hidden)
+    }
+
+    fn show_uploaded_frame(
+        &mut self,
+        texture: usize,
+        recording_time: f32,
+        frame_storage: DecodedFrameStorageIdentity,
+        presented: Option<PresentedPicture>,
+    ) {
+        self.last_recording_time = Some(recording_time);
+        self.last_frame_storage = Some(frame_storage);
+        self.current_texture = texture;
+        self.uploads += 1;
+        self.shown_picture = match presented {
+            Some(picture) => CameraPicture::Presented(picture),
+            None => CameraPicture::Uploaded(self.uploads),
+        };
+    }
+
+    fn shows_picture_at(&self, recording_time: f32, presented: Option<PresentedPicture>) -> bool {
+        self.last_recording_time
+            .is_some_and(|last| (last - recording_time).abs() < 0.001)
+            && presented
+                .is_none_or(|picture| self.shown_picture == CameraPicture::Presented(picture))
+    }
+
+    pub fn shown_picture(&self) -> CameraPicture {
+        self.shown_picture
     }
 
     pub fn source_texture_for_blur(&self) -> Option<&wgpu::Texture> {

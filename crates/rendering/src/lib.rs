@@ -648,6 +648,7 @@ pub struct RecordingSegmentDecoders {
     camera: Option<AsyncVideoDecoderHandle>,
     source_video: Option<Arc<SourceVideo>>,
     pub segment_offset: f64,
+    segment_index: usize,
     transition_readers: Option<Arc<TransitionSideDecoders>>,
 }
 
@@ -837,6 +838,7 @@ impl RecordingSegmentDecoders {
             camera,
             source_video: SourceVideo::find(&screen_source, force_ffmpeg),
             segment_offset: latest_start_time.unwrap_or(0.0),
+            segment_index: segment_i,
             transition_readers: Some(Arc::new(TransitionSideDecoders {
                 screen: screen_source,
                 camera: camera_source,
@@ -885,6 +887,7 @@ impl RecordingSegmentDecoders {
                         camera,
                         source_video: self.source_video.as_ref().map(|video| video.reopened()),
                         segment_offset: self.segment_offset,
+                        segment_index: self.segment_index,
                         transition_readers: None,
                     }),
                     Err(error) => {
@@ -1055,7 +1058,10 @@ impl RecordingSegmentDecoders {
                 )))
             );
 
-            let camera_frame = camera.transpose()?.flatten();
+            let camera_frame = camera
+                .transpose()?
+                .flatten()
+                .map(|frame| frame.in_recording_segment(self.segment_index));
             let screen = screen?;
 
             if screen.is_none() && !matches!(fetch, FrameFetch::PlaybackInitial | FrameFetch::Still)
@@ -1082,7 +1088,8 @@ impl RecordingSegmentDecoders {
             )
             .await
             .transpose()?
-            .flatten();
+            .flatten()
+            .map(|frame| frame.in_recording_segment(self.segment_index));
 
             tracing::debug!(
                 segment_time,
@@ -6498,6 +6505,54 @@ mod tests {
     }
 
     #[test]
+    fn camera_blur_mask_counts_only_when_submitted_during_processing() {
+        use cap_camera_effects::{
+            BlurFailure, BlurMaskReceipt, BlurMaskStatus, BlurMode, BlurOutputStatus,
+        };
+
+        let earlier = Instant::now();
+        let processing_started = earlier + std::time::Duration::from_millis(5);
+        let status_with = |mask| BlurOutputStatus {
+            mode: BlurMode::Heavy,
+            output_sequence: 1,
+            output_dimensions: (640, 360),
+            mask,
+        };
+        let ready_from = |input_submitted_at| {
+            status_with(BlurMaskStatus::Ready(BlurMaskReceipt {
+                generation: 1,
+                input_submitted_at,
+                inference_completed_at: input_submitted_at,
+                input_dimensions: (640, 360),
+            }))
+        };
+        let later = processing_started + std::time::Duration::from_millis(5);
+
+        assert!(camera_blur_mask_submitted_since(
+            Some(&ready_from(processing_started)),
+            processing_started
+        ));
+        assert!(camera_blur_mask_submitted_since(
+            Some(&ready_from(later)),
+            processing_started
+        ));
+        assert!(!camera_blur_mask_submitted_since(
+            Some(&ready_from(earlier)),
+            processing_started
+        ));
+        assert!(!camera_blur_mask_submitted_since(None, processing_started));
+        for mask in [
+            BlurMaskStatus::Pending,
+            BlurMaskStatus::Failed(BlurFailure::Inference("model failed".into())),
+        ] {
+            assert!(!camera_blur_mask_submitted_since(
+                Some(&status_with(mask)),
+                processing_started
+            ));
+        }
+    }
+
+    #[test]
     fn camera_blur_output_requires_matching_mode_and_mask_geometry() {
         use cap_camera_effects::{BlurMaskReceipt, BlurMaskStatus, BlurMode, BlurOutputStatus};
 
@@ -7841,6 +7896,124 @@ mod style_image_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn export_segments_each_camera_frame_once() {
+        let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "camera-segment-once",
+            "display": { "path": "display.mp4", "fps": 60 },
+            "camera": { "path": "camera.mp4", "fps": 30 },
+            "audio": null, "cursor": null
+        }))
+        .expect("metadata");
+        let meta = recording_meta.studio_meta().expect("studio").clone();
+        let size = XY::new(160, 90);
+        let constants = RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: size,
+                camera_size: Some(size),
+                preserve_screen_alpha: false,
+            },
+            recording_meta,
+            meta,
+        )
+        .await
+        .expect("graphics device");
+        let mut project = ProjectConfiguration::default();
+        project.camera.background_blur.mode = cap_project::BackgroundBlurMode::Heavy;
+        let project = Arc::new(project);
+        let cursor = CursorEvents::default();
+        let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 6.0, size);
+        let screen = DecodedFrame::new([0, 0, 255, 255].repeat(160 * 90), 160, 90);
+        let warm = [200, 160, 120, 255];
+        let cool = [120, 160, 200, 255];
+        let held_at = 1.0;
+        let next_at = 1.0 + 1.0 / 30.0;
+        for through_encoder in [false, true] {
+            let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+            let mut blurred = Vec::new();
+            for (frame_number, color, presented_at, recording_segment, segment_offset) in [
+                (60, warm, held_at, 0, 0.0),
+                (61, warm, held_at, 0, 0.0),
+                (62, cool, next_at, 0, 0.0),
+                (62, warm, next_at, 1, 0.0),
+                (64, warm, next_at, 1, 0.5),
+            ] {
+                let time = frame_number as f32 / 60.0;
+                let camera_frame = DecodedFrame::new(color.repeat(160 * 90), 160, 90)
+                    .with_presentation_secs(presented_at)
+                    .in_recording_segment(recording_segment);
+                let frames = DecodedSegmentFrames {
+                    screen_size: size,
+                    screen_frame: Some(screen.clone()),
+                    camera_frame: Some(camera_frame),
+                    segment_time: time - segment_offset,
+                    recording_time: time,
+                    segment_has_camera: true,
+                    display_placeholder: false,
+                };
+                let uniforms = ProjectUniforms::new(
+                    &constants,
+                    &project,
+                    frame_number,
+                    60,
+                    size,
+                    &cursor,
+                    &frames,
+                    6.0,
+                    &zoom,
+                );
+                if through_encoder {
+                    let mut encoder = constants
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                    layers
+                        .prepare_with_encoder(
+                            &constants,
+                            &uniforms,
+                            &frames,
+                            &cursor,
+                            &mut encoder,
+                            true,
+                        )
+                        .await
+                        .expect("export preparation");
+                    constants.queue.submit([encoder.finish()]);
+                } else {
+                    layers
+                        .prepare(&constants, &uniforms, &frames, &cursor, true)
+                        .await
+                        .expect("export preparation");
+                }
+                let status = layers
+                    .camera_blur_processor
+                    .as_ref()
+                    .expect("camera segmentation")
+                    .output_status()
+                    .expect("blurred camera");
+                let cap_camera_effects::BlurMaskStatus::Ready(mask) = status.mask else {
+                    panic!("export frames wait for their own mask");
+                };
+                blurred.push((status.output_sequence, mask.generation));
+            }
+            assert_eq!(blurred[0], blurred[1], "held picture blurred again");
+            assert!(blurred[2].0 > blurred[1].0, "new picture kept the old blur");
+            assert!(blurred[2].1 > blurred[1].1, "new picture kept the old mask");
+            assert!(
+                blurred[3].0 > blurred[2].0,
+                "another segment's picture at the same time kept the old blur"
+            );
+            assert!(
+                blurred[3].1 > blurred[2].1,
+                "another segment's picture at the same time kept the old mask"
+            );
+            assert_eq!(
+                blurred[4], blurred[3],
+                "a held picture was blurred again after its clip moved"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn timed_styles_and_images_share_preview_and_export_canvas() {
         let instance = create_wgpu_instance_sync();
@@ -8199,6 +8372,7 @@ mod next_index_tests {
             camera: None,
             source_video: None,
             segment_offset: 0.0,
+            segment_index: 0,
             transition_readers: None,
         }
     }
@@ -8324,6 +8498,7 @@ mod next_index_tests {
             display_placeholder: false,
             source_video: None,
             segment_offset: 0.0,
+            segment_index: 0,
             transition_readers: None,
         };
         let result = decode_segment_frames_with_retry(
@@ -8615,6 +8790,7 @@ mod export_order_tests {
                 camera: None,
                 source_video: None,
                 segment_offset: 0.0,
+                segment_index: 0,
                 transition_readers: None,
             },
             render_display: true,
@@ -10074,6 +10250,8 @@ pub struct RendererLayers {
     camera_blur_processor: Option<cap_camera_effects::BlurProcessor>,
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
+    exact_camera_blur_source: Option<CameraBlurSource>,
+    camera_blur_segment: Option<usize>,
     realtime_camera_effects: bool,
     /// The camera picture the camera layers last showed. A replaced picture
     /// arrives at the same recording time as the old one, which the layers
@@ -10131,6 +10309,8 @@ impl RendererLayers {
         self.camera.reset_frame_state();
         self.camera_only.reset_frame_state();
         self.camera_picture_shown = None;
+        self.exact_camera_blur_source = None;
+        self.camera_blur_segment = None;
     }
 
     fn follow_camera_picture(&mut self, picture: Option<&DecodedFrame>) {
@@ -10390,6 +10570,8 @@ impl RendererLayers {
                 camera_blur_processor: None,
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
+                exact_camera_blur_source: None,
+                camera_blur_segment: None,
                 realtime_camera_effects: false,
                 camera_picture_shown: None,
                 #[cfg(test)]
@@ -10495,6 +10677,25 @@ impl RendererLayers {
         }
     }
 
+    fn camera_blur_source(&self, mode: cap_camera_effects::BlurMode) -> CameraBlurSource {
+        let from_camera_only = self.camera.source_texture_for_blur().is_none();
+        let layer = if from_camera_only {
+            &self.camera_only
+        } else {
+            &self.camera
+        };
+        CameraBlurSource {
+            from_camera_only,
+            picture: layer.shown_picture(),
+            mode,
+        }
+    }
+
+    fn follow_camera_blur_segment(&mut self, picture: layers::CameraPicture) -> bool {
+        let segment = picture.recording_segment();
+        std::mem::replace(&mut self.camera_blur_segment, segment) != segment
+    }
+
     fn run_shared_camera_blur(
         &mut self,
         device: &wgpu::Device,
@@ -10509,6 +10710,9 @@ impl RendererLayers {
 
         self.camera_blur_unavailable = true;
         self.ensure_camera_blur_processor(device);
+        let blur_source = self.camera_blur_source(mode);
+        let segment_changed = self.follow_camera_blur_segment(blur_source.picture);
+        let exact_source = (!self.realtime_camera_effects).then_some(blur_source);
         let Some(processor) = self.camera_blur_processor.as_mut() else {
             return;
         };
@@ -10523,6 +10727,9 @@ impl RendererLayers {
 
         let dimensions = (source_texture.width(), source_texture.height());
         reset_camera_blur_for_dimensions(processor, dimensions);
+        if segment_changed {
+            processor.reset_mask_history();
+        }
         if let Some(time) = self
             .camera
             .source_time_for_blur()
@@ -10530,7 +10737,22 @@ impl RendererLayers {
         {
             processor.set_frame_time(time);
         }
-        let _ = processor.process(device, queue, source_texture, mode);
+        let reuse_output = camera_blur_output_reusable(
+            self.exact_camera_blur_source,
+            exact_source,
+            processor,
+            dimensions,
+        );
+        if !reuse_output {
+            let processing_started = Instant::now();
+            let _ = processor.process(device, queue, source_texture, mode);
+            self.exact_camera_blur_source = exact_source.filter(|_| {
+                camera_blur_mask_submitted_since(
+                    processor.output_status().as_ref(),
+                    processing_started,
+                )
+            });
+        }
         self.camera_blur_unavailable =
             !camera_blur_output_is_available(processor.output_status().as_ref(), mode, dimensions);
 
@@ -10558,6 +10780,9 @@ impl RendererLayers {
         let mut guard = gl.lock();
         self.camera_blur_unavailable = true;
         self.ensure_camera_blur_processor(device);
+        let blur_source = self.camera_blur_source(mode);
+        let segment_changed = self.follow_camera_blur_segment(blur_source.picture);
+        let exact_source = (!self.realtime_camera_effects).then_some(blur_source);
         let Some(processor) = self.camera_blur_processor.as_mut() else {
             return;
         };
@@ -10572,6 +10797,9 @@ impl RendererLayers {
 
         let dimensions = (source_texture.width(), source_texture.height());
         reset_camera_blur_for_dimensions(processor, dimensions);
+        if segment_changed {
+            processor.reset_mask_history();
+        }
         if let Some(time) = self
             .camera
             .source_time_for_blur()
@@ -10579,25 +10807,42 @@ impl RendererLayers {
         {
             processor.set_frame_time(time);
         }
-        // YUV conversion in the caller's encoder must complete before segmentation reads this frame.
-        let pending = std::mem::replace(
-            encoder,
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Camera effects and composition"),
-            }),
+        let reuse_output = camera_blur_output_reusable(
+            self.exact_camera_blur_source,
+            exact_source,
+            processor,
+            dimensions,
         );
-        queue.submit([pending.finish()]);
-        if gl.is_gl() {
-            processor.process_into_encoder_with_mask_wait(
-                device,
-                queue,
-                source_texture,
+        if !reuse_output {
+            let processing_started = Instant::now();
+            // YUV conversion in the caller's encoder must complete before segmentation reads this frame.
+            let pending = std::mem::replace(
                 encoder,
-                mode,
-                |ready| gl.wait_for_mask(&mut guard, ready, || device.poll(wgpu::PollType::Poll)),
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Camera effects and composition"),
+                }),
             );
-        } else {
-            processor.process_into_encoder(device, queue, source_texture, encoder, mode);
+            queue.submit([pending.finish()]);
+            if gl.is_gl() {
+                processor.process_into_encoder_with_mask_wait(
+                    device,
+                    queue,
+                    source_texture,
+                    encoder,
+                    mode,
+                    |ready| {
+                        gl.wait_for_mask(&mut guard, ready, || device.poll(wgpu::PollType::Poll))
+                    },
+                );
+            } else {
+                processor.process_into_encoder(device, queue, source_texture, encoder, mode);
+            }
+            self.exact_camera_blur_source = exact_source.filter(|_| {
+                camera_blur_mask_submitted_since(
+                    processor.output_status().as_ref(),
+                    processing_started,
+                )
+            });
         }
         self.camera_blur_unavailable =
             !camera_blur_output_is_available(processor.output_status().as_ref(), mode, dimensions);
@@ -11807,6 +12052,13 @@ async fn produce_transition_texture(
     Ok(incoming_encoder)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CameraBlurSource {
+    from_camera_only: bool,
+    picture: layers::CameraPicture,
+    mode: cap_camera_effects::BlurMode,
+}
+
 fn configure_camera_blur_processor(
     processor: &mut cap_camera_effects::BlurProcessor,
     realtime: bool,
@@ -11827,6 +12079,34 @@ fn reset_camera_blur_for_dimensions(
     {
         processor.reset_mask_history();
     }
+}
+
+fn camera_blur_output_reusable(
+    exact_source: Option<CameraBlurSource>,
+    current_source: Option<CameraBlurSource>,
+    processor: &cap_camera_effects::BlurProcessor,
+    dimensions: (u32, u32),
+) -> bool {
+    current_source.is_some_and(|source| {
+        exact_source == Some(source)
+            && camera_blur_output_is_available(
+                processor.output_status().as_ref(),
+                source.mode,
+                dimensions,
+            )
+    })
+}
+
+fn camera_blur_mask_submitted_since(
+    status: Option<&cap_camera_effects::BlurOutputStatus>,
+    since: Instant,
+) -> bool {
+    status.is_some_and(|status| {
+        matches!(
+            status.mask,
+            cap_camera_effects::BlurMaskStatus::Ready(mask) if mask.input_submitted_at >= since
+        )
+    })
 }
 
 fn camera_blur_output_is_available(
@@ -14605,12 +14885,49 @@ mod source_video_tests {
                 })
             }),
             segment_offset: 0.0,
+            segment_index: 0,
             transition_readers: None,
         }
     }
 
     fn level(frames: Option<DecodedSegmentFrames>) -> u8 {
         frames.unwrap().screen_frame.unwrap().data()[0]
+    }
+
+    fn presented_camera() -> AsyncVideoDecoderHandle {
+        let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+        std::thread::spawn(move || {
+            while let Ok(decoder::VideoDecoderMessage::GetFrame(_, _, reply)) = receiver.recv() {
+                let _ = reply
+                    .send(DecodedFrame::new(vec![90; 4 * 4 * 4], 4, 4).with_presentation_secs(0.5));
+            }
+        });
+        AsyncVideoDecoderHandle::for_test(sender, 4, 4)
+    }
+
+    async fn camera_picture(segment_index: usize) -> Option<decoder::PresentedPicture> {
+        let segment = RecordingSegmentDecoders {
+            screen: constant_decoder(10),
+            display_placeholder: false,
+            camera: Some(presented_camera()),
+            source_video: None,
+            segment_offset: 0.0,
+            segment_index,
+            transition_readers: None,
+        };
+        segment
+            .get_frames(0.5, true, true, ClipOffsets::default())
+            .await
+            .and_then(|frames| frames.camera_frame)
+            .and_then(|frame| frame.presented_picture())
+    }
+
+    #[tokio::test]
+    async fn camera_pictures_name_the_recording_segment_they_come_from() {
+        let first = camera_picture(0).await;
+        assert!(first.is_some(), "the camera picture lost its presentation");
+        assert_eq!(first, camera_picture(0).await);
+        assert_ne!(first, camera_picture(1).await);
     }
 
     #[tokio::test]
