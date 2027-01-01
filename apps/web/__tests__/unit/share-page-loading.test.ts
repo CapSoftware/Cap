@@ -94,7 +94,9 @@ vi.mock("@/lib/video-view-count", () => ({
 	getVideoViewCount: async () => ({ count: 12 }),
 }));
 vi.mock("@/app/(org)/dashboard/dashboard-data", () => ({
-	getDashboardSpacesData: async () => [],
+	getDashboardSpacesData: async (_user: unknown, organizationId: string) => [
+		{ id: `space-of-${organizationId}` },
+	],
 }));
 vi.mock("@/lib/ai/provider", () => ({ isAiConfigured: () => false }));
 vi.mock("@/lib/desktop-segments-recovery", () => ({
@@ -219,7 +221,11 @@ async function renderAuthorizedContent() {
 		content.props,
 	)) as ReactElement<{
 		children: ReactElement<{
-			header: ReactElement<{ canDownload: boolean; hasEdits: boolean }>;
+			header: ReactElement<{
+				canDownload: boolean;
+				hasEdits: boolean;
+				spacesData: { id: string }[] | null;
+			}>;
 			initialPlaybackUrl?: Promise<string | null>;
 			serverPlaybackUrl?: string | null;
 			screenshotImageUrl?: string | null;
@@ -320,6 +326,17 @@ describe("share page loading", () => {
 		await renderPage(videoId, { recordingStopped: "1" });
 		expect(mocks.restrictedRedirect).toHaveBeenCalledOnce();
 		expect(mocks.select).toHaveBeenCalled();
+	});
+
+	it("offers the owner the spaces of the video's organization", async () => {
+		mocks.user.mockResolvedValue({
+			id: "owner",
+			activeOrganizationId: "other-organization",
+		});
+		const content = await renderAuthorizedContent();
+		expect(content.props.children.props.header.props.spacesData).toEqual([
+			{ id: "space-of-organization" },
+		]);
 	});
 
 	it("does not look up the host for authorized videos", async () => {
