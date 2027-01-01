@@ -26,6 +26,13 @@ function gifWorkerLimit() {
 		: 2;
 }
 
+// GIF stores each delay in whole hundredths of a second. Rounding the end of
+// every frame, not its length, stops the error from adding up over the clip.
+function gifFrameDelay(index: number, delay: number) {
+	const end = Math.round(((index + 1) * delay) / 10);
+	return (end - Math.round((index * delay) / 10)) * 10;
+}
+
 export async function encodeGif(
 	pixels: CanvasRenderingContext2D,
 	count: number,
@@ -58,7 +65,8 @@ export async function encodeGif(
 			if (!worker) throw new Error("No GIF worker");
 			const { data } = pixels.getImageData(0, 0, width, height);
 			const last = index === count - 1;
-			const frame = { ...options, width, height, index, last, data };
+			const delay = gifFrameDelay(index, options.delay);
+			const frame = { ...options, delay, width, height, index, last, data };
 			worker.postMessage(
 				{ ...frame, transparent: null, repeat: 0, canTransfer: true },
 				[data.buffer],

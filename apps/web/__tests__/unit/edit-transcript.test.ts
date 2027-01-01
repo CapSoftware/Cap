@@ -4,6 +4,7 @@ import {
 	createEditTranscript,
 	editTranscriptWordsToCaptionVtt,
 	findActiveTranscriptWordIndex,
+	findTranscriptMatches,
 	getDeletedTranscriptWordIds,
 	groupEditTranscriptWords,
 	isFillerWord,
@@ -611,4 +612,23 @@ describe("editTranscriptWordsToCaptionVtt", () => {
 	it("returns a header-only VTT when there are no words", () => {
 		expect(editTranscriptWordsToCaptionVtt([])).toBe("WEBVTT\n\n");
 	});
+});
+
+describe("findTranscriptMatches", () => {
+	it.each(["10\u202f000", "10 000", "over 10\u202f000 people"])(
+		"finds a number grouped with a no-break space when searching %j",
+		(query) => {
+			const { words } = createEditTranscript(
+				{
+					words: ["over", "10\u202f000", "people"].map((text, index) => ({
+						text,
+						start: index * 1000,
+						end: (index + 1) * 1000,
+					})),
+				},
+				3000,
+			);
+			expect(findTranscriptMatches(words, query)).toHaveLength(1);
+		},
+	);
 });

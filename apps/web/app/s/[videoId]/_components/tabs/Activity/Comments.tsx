@@ -108,6 +108,17 @@ export const Comments = Object.assign(
 			return { rootComments, repliesByRoot };
 		}, [optimisticComments]);
 
+		const sentReplyId = useRef<Comment.CommentId | null>(null);
+		useEffect(() => {
+			if (!sentReplyId.current) return;
+			const sentReply = document.getElementById(
+				`comment-${sentReplyId.current}`,
+			);
+			if (!sentReply) return;
+			sentReplyId.current = null;
+			sentReply.scrollIntoView({ behavior: "smooth", block: "nearest" });
+		});
+
 		const handleNewComment = async (content: string) => {
 			if (!user) return;
 
@@ -194,15 +205,8 @@ export const Comments = Object.assign(
 					authorImage: user.imageUrl,
 				});
 
+				sentReplyId.current = data.id;
 				handleCommentSuccess(data);
-
-				const newReplyElement = document.getElementById(`comment-${data.id}`);
-				if (newReplyElement) {
-					newReplyElement.scrollIntoView({
-						behavior: "smooth",
-						block: "center",
-					});
-				}
 				setReplyingTo(null);
 			},
 			[

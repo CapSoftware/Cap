@@ -331,6 +331,13 @@ impl ThumbnailCache {
         self.window_signature = Some(signature);
     }
 
+    /// Makes the window list stale again, for a change seen while captures
+    /// were paused: a window that left and came back would otherwise match
+    /// the old signature and keep no thumbnail.
+    pub fn forget_window_signature(&mut self) {
+        self.window_signature = None;
+    }
+
     /// The `signature !== undefined && thumbnailsSignature() !== signature`
     /// half of the refetch effects (`new-main/index.tsx:2621-2639`).
     pub fn displays_stale(&self, list: &[DisplayOption]) -> bool {
@@ -1719,6 +1726,9 @@ mod tests {
         let mut moved = list.clone();
         moved[0].position = Some((5., 5.));
         assert!(cache.windows_stale(&moved));
+
+        cache.forget_window_signature();
+        assert!(cache.windows_stale(&list));
     }
 
     fn insert_captured(cache: &mut ThumbnailCache, window: &WindowOption, at: Instant) {

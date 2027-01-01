@@ -7378,7 +7378,7 @@ impl SettingsWindow {
             AutoField::Name => rule.name = text,
             AutoField::ConditionSecs(index) => {
                 // `Number(v) || 0`.
-                let secs = text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+                let secs = crate::ui::parse_number(&text);
                 match rule.conditions.get_mut(index) {
                     Some(
                         Condition::DurationAtLeast { secs: slot }
