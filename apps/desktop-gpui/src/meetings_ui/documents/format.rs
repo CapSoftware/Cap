@@ -256,6 +256,7 @@ mod tests {
     fn clock_follows_the_locale_hour_cycle() {
         assert_eq!(clock_for(at(0, 5), Locale::En), "12:05\u{202f}AM");
         assert_eq!(clock_for(at(14, 30), Locale::En), "2:30\u{202f}PM");
+        assert_eq!(clock_for(at(14, 30), Locale::Hi), "2:30\u{202f}PM");
         assert_eq!(clock_for(at(14, 30), Locale::De), "14:30");
         assert_eq!(clock_for(at(9, 3), Locale::Ja), "09:03");
     }

@@ -108,6 +108,8 @@ pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
     let bounds = Bounds::centered(None, size(px(WIDTH), px(opening_height(login_row))), cx);
     let handle = cx.open_window(
         WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some(crate::app_windows::app_id().into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some(tr::shot_entry::defaults::intro_title().into()),

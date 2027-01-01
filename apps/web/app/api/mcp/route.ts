@@ -5,6 +5,7 @@ import {
 	HttpApiGroup,
 } from "@effect/platform";
 import { Layer } from "effect";
+import { preloadAgentApi } from "@/lib/mcp-agent-api";
 import {
 	authenticateMcpBearer,
 	mcpIssuer,
@@ -13,10 +14,13 @@ import {
 } from "@/lib/mcp-auth";
 import { mcpApiToHandler, mcpRequest } from "@/lib/mcp-effect";
 import { readMcpBody } from "@/lib/mcp-http";
+import { formatMcpScopes, MCP_SCOPES, type McpScope } from "@/lib/mcp-scopes";
 import { capMcpHandler } from "@/lib/mcp-server";
+import { mcpToolScopes } from "@/lib/mcp-tools";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 const allowedOrigins = () =>
 	new Set([
@@ -56,7 +60,47 @@ const challenge = (request: Request) =>
 			{
 				status: 401,
 				headers: {
-					"WWW-Authenticate": `Bearer resource_metadata="${mcpProtectedResourceMetadataUrl()}", scope="caps:read"`,
+					"WWW-Authenticate": `Bearer resource_metadata="${mcpProtectedResourceMetadataUrl()}", scope="${formatMcpScopes(MCP_SCOPES)}"`,
+				},
+			},
+		),
+	);
+
+const missingScope = (body: Uint8Array, granted: readonly McpScope[]) => {
+	let payload: unknown;
+	try {
+		payload = JSON.parse(new TextDecoder().decode(body));
+	} catch {
+		return null;
+	}
+	for (const message of Array.isArray(payload) ? payload : [payload]) {
+		if (!message || typeof message !== "object") continue;
+		const { method, params } = message as {
+			method?: unknown;
+			params?: { name?: unknown };
+		};
+		if (method !== "tools/call" || typeof params?.name !== "string") continue;
+		const required = Object.hasOwn(mcpToolScopes, params.name)
+			? mcpToolScopes[params.name]
+			: undefined;
+		if (required && !granted.includes(required)) return required;
+	}
+	return null;
+};
+
+const insufficientScope = (
+	request: Request,
+	granted: readonly McpScope[],
+	required: McpScope,
+) =>
+	respond(
+		request,
+		Response.json(
+			{ error: "insufficient_scope" },
+			{
+				status: 403,
+				headers: {
+					"WWW-Authenticate": `Bearer error="insufficient_scope", scope="${formatMcpScopes([...granted, required])}", resource_metadata="${mcpProtectedResourceMetadataUrl()}"`,
 				},
 			},
 		),
@@ -78,6 +122,7 @@ async function handlePost(request: Request) {
 	const authorization = request.headers.get("authorization");
 	const principal = await authenticateMcpBearer(authorization);
 	if (!principal) return challenge(request);
+	preloadAgentApi();
 	if (
 		request.headers.get("content-type")?.split(";")[0] !== "application/json"
 	) {
@@ -86,7 +131,7 @@ async function handlePost(request: Request) {
 			new Response("Expected application/json", { status: 415 }),
 		);
 	}
-	const body = await readMcpBody(request, 32_768);
+	const body = await readMcpBody(request, 524_288);
 	if (!body)
 		return respond(
 			request,
@@ -94,6 +139,8 @@ async function handlePost(request: Request) {
 		);
 	const token = authorization?.split(" ")[1];
 	if (!token) return challenge(request);
+	const required = missingScope(body, principal.scopes);
+	if (required) return insufficientScope(request, principal.scopes, required);
 	const forwarded = new Request(request.url, {
 		method: "POST",
 		headers: request.headers,
@@ -103,9 +150,20 @@ async function handlePost(request: Request) {
 		authInfo: {
 			token,
 			clientId: principal.clientId,
-			scopes: ["caps:read"],
+			scopes: principal.scopes,
 			resource: new URL(mcpResource()),
-			extra: { userId: principal.userId },
+			extra: {
+				userId: principal.userId,
+				caller: {
+					userId: principal.userId,
+					email: principal.email,
+					activeOrganizationId: principal.activeOrganizationId,
+					tokenId: principal.tokenId,
+					expiresAt: principal.expiresAt,
+					headers: request.headers,
+					scopes: principal.scopes,
+				},
+			},
 		},
 	});
 	return respond(request, response);

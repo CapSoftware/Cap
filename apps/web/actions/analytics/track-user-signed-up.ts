@@ -2,8 +2,10 @@
 
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
+import { AD_CLICK_COOKIE, parseAdClickCookie } from "@cap/database/referrals";
 import { users } from "@cap/database/schema";
 import { sql } from "drizzle-orm";
+import { cookies } from "next/headers";
 import { userPreferencesObject } from "@/lib/user-preferences-sql";
 
 const SIGNUP_TRACKING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -43,6 +45,14 @@ const getCreatedAtTime = (value: unknown) => {
 	return null;
 };
 
+const readAdClick = async () => {
+	try {
+		return parseAdClickCookie((await cookies()).get(AD_CLICK_COOKIE)?.value);
+	} catch {
+		return null;
+	}
+};
+
 export async function checkAndMarkUserSignedUpTracked(): Promise<{
 	shouldTrack: boolean;
 }> {
@@ -72,10 +82,15 @@ export async function checkAndMarkUserSignedUpTracked(): Promise<{
 		// JSON_SET only adds a member whose parent exists, so trackedEvents is
 		// written as a whole object rather than through the nested path.
 		const trackedEvents = sql`IF(JSON_TYPE(JSON_EXTRACT(${preferences}, '$.trackedEvents')) = 'OBJECT', JSON_EXTRACT(${preferences}, '$.trackedEvents'), JSON_OBJECT())`;
+		const tracked = sql`JSON_SET(${preferences}, '$.trackedEvents', JSON_SET(${trackedEvents}, '$.user_signed_up', true))`;
+		const adClick = await readAdClick();
 		const result = await db()
 			.update(users)
 			.set({
-				preferences: sql`JSON_SET(${preferences}, '$.trackedEvents', JSON_SET(${trackedEvents}, '$.user_signed_up', true))`,
+				// JSON_INSERT never replaces an adClick that is already stored.
+				preferences: adClick
+					? sql`JSON_INSERT(${tracked}, '$.adClick', CAST(${JSON.stringify(adClick)} AS JSON))`
+					: tracked,
 			})
 			.where(
 				// JSON_CONTAINS is NULL when the path is missing, which `= 0` never matches.

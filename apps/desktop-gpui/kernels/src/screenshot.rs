@@ -345,11 +345,10 @@ struct AxisSamples {
     max_taps: u32,
 }
 
-struct Tap3 {
+struct Tap2 {
     start: u32,
     w0: f32,
     w1: f32,
-    w2: f32,
 }
 
 fn triangle_kernel(x: f32) -> f32 {
@@ -381,14 +380,20 @@ fn triangle_axis(input_size: u32, output_size: u32) -> AxisSamples {
             weights.push(weight);
             sum += weight;
         }
-        for weight in &mut weights[begin..] {
+        let window = &mut weights[begin..];
+        for weight in window.iter_mut() {
             *weight /= sum;
         }
-        let taps = right - left;
+
+        // The support can include a zero at either end. Dropping those leaves
+        // at most two contributing pixels per axis when scaling up.
+        let leading = u32::from(window[0] == 0.0);
+        let trailing = u32::from(window[window.len() - 1] == 0.0);
+        let taps = right - left - leading - trailing;
         max_taps = max_taps.max(taps);
-        start.push(left);
+        start.push(left + leading);
         count.push(taps);
-        offset.push(begin);
+        offset.push(begin + leading as usize);
     }
 
     AxisSamples {
@@ -400,20 +405,20 @@ fn triangle_axis(input_size: u32, output_size: u32) -> AxisSamples {
     }
 }
 
-fn pack_tap3(axis: &AxisSamples) -> Vec<Tap3> {
+fn pack_tap2(axis: &AxisSamples) -> Vec<Tap2> {
     axis.start
         .iter()
         .enumerate()
         .map(|(out, &start)| {
-            let taps = axis.count[out] as usize;
             let at = axis.offset[out];
-            let mut weight = [0.0f32; 3];
-            weight[..taps].copy_from_slice(&axis.weights[at..at + taps]);
-            Tap3 {
+            Tap2 {
                 start,
-                w0: weight[0],
-                w1: weight[1],
-                w2: weight[2],
+                w0: axis.weights[at],
+                w1: if axis.count[out] == 2 {
+                    axis.weights[at + 1]
+                } else {
+                    0.0
+                },
             }
         })
         .collect()
@@ -421,20 +426,22 @@ fn pack_tap3(axis: &AxisSamples) -> Vec<Tap3> {
 
 #[inline(always)]
 fn quantize_channel(value: f32) -> u8 {
-    let clamped = value.clamp(0.0, 255.0);
-    // f32::round is a libm call. On [0, 255], truncating x + 0.5 matches
-    // half-away-from-zero except just below a midpoint, where the sum rounds
-    // up to the next integer. That exact integer sum is one past the tie.
-    let sum = clamped + 0.5;
-    // SAFETY: after the clamp, sum is finite and inside 0.5..=255.5, so it fits in i32.
-    let truncated = unsafe { sum.to_int_unchecked::<i32>() };
-    let boundary = truncated as f32;
-    let adjusted = if sum == boundary && clamped < boundary - 0.5 {
-        truncated - 1
-    } else {
-        truncated
-    };
-    adjusted as u8
+    // Doubling is exact. Truncate to half steps before rounding up so the
+    // float just below a tie cannot round across it as it can with x + 0.5.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        // Use a signed conversion so x86 can truncate four channels at once.
+        let nonnegative = value.max(0.0);
+        let scaled = nonnegative.min(255.0) * 2.0;
+        // SAFETY: max maps NaN to zero and min caps infinity, so scaled is in 0..=510.
+        let half_steps = unsafe { scaled.to_int_unchecked::<i32>() };
+        ((half_steps + 1) >> 1) as u8
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let half_steps = (value * 2.0) as u32;
+        ((half_steps.min(2 * 255) + 1) >> 1) as u8
+    }
 }
 
 fn copy_region(
@@ -474,7 +481,7 @@ fn resize_triangle(
     let horizontal_weights = triangle_axis(width, new_width);
     let row_bytes = width as usize * 4;
     let mut vertical = vec![0f32; row_bytes];
-    let packed = (horizontal_weights.max_taps <= 3).then(|| pack_tap3(&horizontal_weights));
+    let packed = (horizontal_weights.max_taps <= 2).then(|| pack_tap2(&horizontal_weights));
     let out_row = new_width as usize * 4;
     let mut out = vec![0u8; out_row * new_height as usize];
     for out_y in 0..new_height as usize {
@@ -494,7 +501,7 @@ fn resize_triangle(
         }
         let dst = &mut out[out_y * out_row..(out_y + 1) * out_row];
         if let Some(packed) = &packed {
-            sample_horizontal_tap3(&vertical, dst, packed, width);
+            sample_horizontal_tap2(&vertical, dst, packed);
         } else {
             sample_horizontal_general(&vertical, dst, &horizontal_weights);
         }
@@ -517,33 +524,19 @@ fn accumulate_row(dst: &mut [f32], src: &[u8], weight: f32, replace: bool) {
 }
 
 #[inline(never)]
-fn sample_horizontal_tap3(src_row: &[f32], dst_row: &mut [u8], taps: &[Tap3], src_width: u32) {
-    let width = src_width as usize;
-    debug_assert!(width > 0);
-    debug_assert_eq!(src_row.len(), width * 4);
-    debug_assert_eq!(dst_row.len(), taps.len() * 4);
-    let src = src_row.as_ptr();
-    let dst = dst_row.as_mut_ptr();
-    for (out_x, tap) in taps.iter().enumerate() {
-        let i0 = tap.start as usize;
-        let i1 = if i0 + 1 < width { i0 + 1 } else { width - 1 };
-        let i2 = if i0 + 2 < width { i0 + 2 } else { width - 1 };
-        // SAFETY: i0, i1, and i2 are < width, and src_row holds width RGBA pixels.
-        // out_x is < taps.len(), and dst_row holds that many pixels.
-        unsafe {
-            let p0 = src.add(i0 * 4);
-            let p1 = src.add(i1 * 4);
-            let p2 = src.add(i2 * 4);
-            let c0 = (*p0) * tap.w0 + (*p1) * tap.w1 + (*p2) * tap.w2;
-            let c1 = (*p0.add(1)) * tap.w0 + (*p1.add(1)) * tap.w1 + (*p2.add(1)) * tap.w2;
-            let c2 = (*p0.add(2)) * tap.w0 + (*p1.add(2)) * tap.w1 + (*p2.add(2)) * tap.w2;
-            let c3 = (*p0.add(3)) * tap.w0 + (*p1.add(3)) * tap.w1 + (*p2.add(3)) * tap.w2;
-            let out = dst.add(out_x * 4);
-            *out = quantize_channel(c0);
-            *out.add(1) = quantize_channel(c1);
-            *out.add(2) = quantize_channel(c2);
-            *out.add(3) = quantize_channel(c3);
-        }
+fn sample_horizontal_tap2(src_row: &[f32], dst_row: &mut [u8], taps: &[Tap2]) {
+    let (src, _) = src_row.as_chunks::<4>();
+    let (dst, _) = dst_row.as_chunks_mut::<4>();
+    for (dst, tap) in dst.iter_mut().zip(taps) {
+        let i = tap.start as usize;
+        let left = &src[i];
+        let right = &src[(i + 1).min(src.len() - 1)];
+        *dst = [
+            quantize_channel(left[0] * tap.w0 + right[0] * tap.w1),
+            quantize_channel(left[1] * tap.w0 + right[1] * tap.w1),
+            quantize_channel(left[2] * tap.w0 + right[2] * tap.w1),
+            quantize_channel(left[3] * tap.w0 + right[3] * tap.w1),
+        ];
     }
 }
 
@@ -1703,6 +1696,18 @@ mod tests {
     }
 
     #[test]
+    fn triangle_upscaling_keeps_only_contributing_pixels() {
+        for (input, output) in [(1, 8), (4, 8), (7, 21), (13, 37)] {
+            let axis = triangle_axis(input, output);
+            assert!(axis.max_taps <= 2);
+            for (&at, &count) in axis.offset.iter().zip(&axis.count) {
+                assert!(matches!(count, 1 | 2));
+                assert!(!axis.weights[at..at + count as usize].contains(&0.0));
+            }
+        }
+    }
+
+    #[test]
     fn blur_matches_triangle_resize_across_sizes_levels_and_odd_dimensions() {
         let levels = [0.5, 1.0, 2.2, 4.0, 7.5, 8.0, 15.9, 16.0, 18.0, 40.0, 100.0];
         for (width, height) in [
@@ -1806,7 +1811,7 @@ mod tests {
     #[test]
     fn quantize_channel_matches_clamped_round() {
         let expected = |value: f32| value.clamp(0.0, 255.0).round() as u8;
-        let mut values = Vec::new();
+        let mut values = vec![f32::NAN];
         for n in 0..255 {
             let half = n as f32 + 0.5;
             values.extend([half.next_down(), half, half.next_up()]);

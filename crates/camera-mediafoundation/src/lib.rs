@@ -199,23 +199,31 @@ impl Device {
             .and_then(|v| get_device_model_id(&v.to_string_lossy()))
     }
 
-    // Returns an iterator of IMFMediaTypes available for this device.
-    // Creates and disposes an IMFSourceReader internally,
-    // so this device must be shut down manually after calling this function.
     pub fn formats(&self) -> windows_core::Result<impl Iterator<Item = IMFMediaType>> {
-        let media_source = self.media_source()?;
         let mut stream_index = 0;
-
+        // A disconnected reader can hang on release on Windows virtual cameras (#5369).
+        // Let the reader shut down a dedicated source, never the cached capture source.
         let reader = unsafe {
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 1)?;
-            let attributes =
-                attributes.ok_or_else(|| windows_core::Error::from_hresult(S_FALSE))?;
-            // Media source shuts down on drop if this isn't specified
-            attributes.SetUINT32(&MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN, 1)?;
-            MFCreateSourceReaderFromMediaSource(media_source, &attributes)
-                .map(|inner| SourceReader { inner })
-        }?;
+            MFCreateAttributes(&mut attributes, 2)?;
+            let attributes = attributes.ok_or_else(|| windows_core::Error::from_hresult(E_FAIL))?;
+            attributes.SetGUID(
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+            )?;
+            attributes.SetString(
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                &windows_core::HSTRING::from(self.id()?),
+            )?;
+            let source = MFCreateDeviceSource(&attributes)?;
+            match MFCreateSourceReaderFromMediaSource(&source, None) {
+                Ok(inner) => SourceReader { inner },
+                Err(error) => {
+                    let _ = source.Shutdown();
+                    return Err(error);
+                }
+            }
+        };
 
         Ok(std::iter::from_fn(move || {
             let media_type = unsafe {

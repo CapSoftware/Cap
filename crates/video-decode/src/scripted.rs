@@ -106,6 +106,8 @@ pub(crate) struct ScriptState {
     hardware_failures: Mutex<Vec<usize>>,
     hardware_falls_back: AtomicBool,
     #[cfg(target_os = "macos")]
+    zero_duration: AtomicBool,
+    #[cfg(target_os = "macos")]
     samples: Mutex<HashMap<usize, avf::SharedSample>>,
 }
 
@@ -197,6 +199,11 @@ pub struct Registration {
 }
 
 impl Registration {
+    #[cfg(target_os = "macos")]
+    pub fn omit_native_durations(&self) {
+        self.state.zero_duration.store(true, Ordering::Relaxed);
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -289,6 +296,8 @@ pub fn register_with_stream_start(script: Script, stream_start: i64) -> Registra
         ffmpeg_failures: Mutex::new(Vec::new()),
         hardware_failures: Mutex::new(Vec::new()),
         hardware_falls_back: AtomicBool::new(false),
+        #[cfg(target_os = "macos")]
+        zero_duration: AtomicBool::new(false),
         #[cfg(target_os = "macos")]
         samples: Mutex::new(HashMap::new()),
     });
@@ -474,6 +483,10 @@ mod avf {
             }
         }
 
+        pub(crate) fn at_end(&self) -> bool {
+            self.next == self.state.script.frames.len()
+        }
+
         pub(crate) fn failed(&self) -> bool {
             self.failed
         }
@@ -504,7 +517,11 @@ mod avf {
                 .frames
                 .get(index + 1)
                 .map_or(script.end_pts(), |next| next.pts);
-            let duration = cm::Time::new((end - frame.pts) * num as i64, den);
+            let duration = if self.state.zero_duration.load(Ordering::Relaxed) {
+                cm::Time::new(0, den)
+            } else {
+                cm::Time::new((end - frame.pts) * num as i64, den)
+            };
 
             let mut pixel_buf = cv::PixelBuf::new(
                 FRAME_WIDTH as usize,

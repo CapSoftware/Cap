@@ -442,7 +442,10 @@ fn has_recorded_media(directory: &Path, depth: usize) -> bool {
         if metadata.is_dir() {
             return depth > 0 && has_recorded_media(&path, depth - 1);
         }
-        if !metadata.is_file() || metadata.len() == 0 {
+        if !metadata.is_file()
+            || metadata.len() == 0
+            || cap_recording::recovery::is_apple_double(&entry.file_name())
+        {
             return false;
         }
         let name = path
@@ -1404,6 +1407,35 @@ mod tests {
         }
         assert!(protected);
         assert!(!normal);
+    }
+
+    #[test]
+    fn apple_double_files_are_not_recorded_media() {
+        let fixture = Fixture::new();
+        let recordings = fixture.recordings();
+        let project = crashed_project(
+            &recordings,
+            "crashed.cap",
+            queue::UploadPhase::Recording,
+            3600,
+        );
+        let content = project.join("content");
+        std::fs::write(content.join("display/init.mp4"), b"header").unwrap();
+        for sibling in ["display/._init.mp4", "._display"] {
+            std::fs::write(content.join(sibling), b"\x00\x05\x16\x07").unwrap();
+        }
+        let now = now();
+        assert!(!project_holds_media(&project));
+        assert!(crashed_without_media(&project, now, now).is_some());
+
+        std::fs::write(content.join("display/segment_001.m4s"), b"media").unwrap();
+        std::fs::write(
+            content.join("display/._segment_001.m4s"),
+            b"\x00\x05\x16\x07",
+        )
+        .unwrap();
+        assert!(project_holds_media(&project));
+        assert!(crashed_without_media(&project, now, now).is_none());
     }
 
     /// A project left the way a crash during capture leaves it: metadata in

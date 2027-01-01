@@ -186,7 +186,8 @@ impl Live {
             | MeetingEvent::LibraryChanged
             | MeetingEvent::TranscriptChanged { .. }
             | MeetingEvent::AskProgress { .. }
-            | MeetingEvent::SpeakerRenamed { .. } => {}
+            | MeetingEvent::SpeakerRenamed { .. }
+            | MeetingEvent::MergeUndone { .. } => {}
         }
     }
 

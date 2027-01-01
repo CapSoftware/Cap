@@ -211,7 +211,11 @@ export function SeatRequestsCard() {
 												preview.data.proratedAmount > 0
 													? `Due now: ${formatAmount(preview.data.proratedAmount / 100, preview.data.currency)}.`
 													: "Nothing due now."
-											} Next invoice: ${formatAmount(preview.data.recurringAmount / 100, preview.data.currency)} on ${format(new Date(preview.data.nextPaymentDate * 1000), "MMM d")}.`
+											} Next invoice: ${formatAmount(preview.data.recurringAmount / 100, preview.data.currency)} on ${format(new Date(preview.data.nextPaymentDate * 1000), "MMM d")}.${
+												preview.data.restartsRenewal
+													? " Your plan is set to end. Adding seats keeps it renewing."
+													: ""
+											}`
 										)}
 									</span>
 									<div className="flex gap-2 items-center">

@@ -1801,6 +1801,9 @@ pub(crate) fn legacy_screenshot_png(bundle: &Path) -> Option<PathBuf> {
         .map(|entry| entry.path())
         .find(|path| {
             if path.extension().and_then(|ext| ext.to_str()) != Some("png")
+                || path
+                    .file_name()
+                    .is_some_and(cap_recording::recovery::is_apple_double)
                 || crate::screenshot_canvas::output::is_canvas_file(path)
             {
                 return false;
@@ -2594,6 +2597,18 @@ pub fn bundle_thumbnail_path(project_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_screenshot_bundles_never_pick_an_apple_double_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        std::fs::write(bundle.join("._shot.png"), b"\x00\x05\x16\x07").unwrap();
+        assert_eq!(legacy_screenshot_png(bundle), None);
+        image::RgbaImage::new(4, 4)
+            .save(bundle.join("shot.png"))
+            .unwrap();
+        assert_eq!(legacy_screenshot_png(bundle), Some(bundle.join("shot.png")));
+    }
 
     /// Wait long enough that the next file gets a later timestamp. Kernels
     /// stamp files from a coarse clock (one 4 to 10 ms tick), so a shorter

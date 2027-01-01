@@ -442,7 +442,7 @@ pub fn render(
         && (w, h) != image.dimensions()
     {
         let from = image.dimensions();
-        image = imageops::resize(&image, w, h, imageops::FilterType::Lanczos3);
+        image = cap_gpui_kernels::thumbnail::resize_lanczos3(&image, w, h);
         transform = Affine::scale(
             f64::from(w) / f64::from(from.0.max(1)),
             f64::from(h) / f64::from(from.1.max(1)),
@@ -932,6 +932,7 @@ pub fn move_last_layer(
         .map(|(layer, size)| (*size, layer.x, layer.y))
         .collect();
     let bounds = composed_bounds(original, &others);
+    let side = unoriented_side(side, edit.quarter_turns, edit.flip_horizontal, edit.flip_vertical);
     let (x, y) = place_beside(bounds, layer_sizes[count - 1], side);
     let last = &mut edit.layers[count - 1];
     if (last.x, last.y) == (x, y) {
@@ -1255,6 +1256,49 @@ mod tests {
     }
 
     #[test]
+    fn canvas_resize_matches_lanczos_in_both_directions() {
+        let mut image = RgbaImage::from_fn(53, 37, |x, y| {
+            Rgba([x as u8, y as u8, (x ^ y) as u8, (x * 7 + y * 5) as u8])
+        });
+        image.set_transfer_function(image::metadata::CicpTransferCharacteristics::Linear);
+        for (w, h) in [(1, 1), (21, 37), (37, 79), (106, 74)] {
+            let edit = CanvasEdit {
+                resize: Some((w, h)),
+                ..CanvasEdit::default()
+            };
+            let out = render(image.clone(), &[], &edit, 0).unwrap();
+            let expected = imageops::resize(&image, w, h, imageops::FilterType::Lanczos3);
+            assert_eq!(out.image.color_space(), expected.color_space());
+            assert_eq!(out.image, expected);
+            assert_eq!(out.transform, plan(image.dimensions(), &[], &edit, 0).1);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual screenshot canvas resize benchmark"]
+    fn benchmark_canvas_resize() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png");
+        let image = image::open(path).unwrap().into_rgba8();
+        for (w, h) in [(600, 660), (1500, 1650)] {
+            let edit = CanvasEdit {
+                resize: Some((w, h)),
+                ..CanvasEdit::default()
+            };
+            let expected = imageops::resize(&image, w, h, imageops::FilterType::Lanczos3);
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let input = image.clone();
+                let start = std::time::Instant::now();
+                let out = render(input, &[], &edit, 0).unwrap();
+                samples.push(start.elapsed().as_micros());
+                assert!(out.image == expected);
+            }
+            samples.sort_unstable();
+            eprintln!("canvas {w}x{h} {} us", samples[5]);
+        }
+    }
+
+    #[test]
     fn resize_scales_the_pixels_and_keeps_the_aspect_when_locked() {
         assert_eq!(locked_size((600, 300), Some(300), None), (300, 150));
         assert_eq!(locked_size((600, 300), None, Some(100)), (200, 100));
@@ -1292,6 +1336,36 @@ mod tests {
         ] {
             move_last_layer(original, &[added], &mut edit, side);
             assert_eq!((edit.layers[0].x, edit.layers[0].y), expected, "{side:?}");
+        }
+    }
+
+    #[test]
+    fn moving_an_added_screenshot_follows_the_side_shown_on_a_turned_or_flipped_canvas() {
+        let original = (600, 300);
+        let added = (200, 100);
+        for (quarter_turns, flip_horizontal, flip_vertical, expected) in [
+            (1, false, false, (-200, 100)),
+            (2, false, false, (200, 300)),
+            (3, false, false, (600, 100)),
+            (0, false, true, (200, 300)),
+        ] {
+            let mut edit = CanvasEdit {
+                layers: vec![CanvasLayer {
+                    file: "layer-1.png".into(),
+                    x: 0,
+                    y: 0,
+                }],
+                quarter_turns,
+                flip_horizontal,
+                flip_vertical,
+                ..CanvasEdit::default()
+            };
+            move_last_layer(original, &[added], &mut edit, Side::Top);
+            assert_eq!(
+                (edit.layers[0].x, edit.layers[0].y),
+                expected,
+                "turns {quarter_turns}, flip h {flip_horizontal} v {flip_vertical}"
+            );
         }
     }
 

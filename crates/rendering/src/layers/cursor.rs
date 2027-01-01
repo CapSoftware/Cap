@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use cap_project::*;
 use image::{GenericImageView, imageops::FilterType};
 use tracing::error;
-use wgpu::{BindGroup, FilterMode, include_wgsl, util::DeviceExt};
+use wgpu::{BindGroup, FilterMode, util::DeviceExt};
 
 use crate::{
     Coord, DecodedSegmentFrames, FrameSpace, ProjectUniforms, RenderVideoConstants,
@@ -73,8 +73,23 @@ struct Statics {
     render_pipeline: wgpu::RenderPipeline,
 }
 
+const CURSOR_SHADER: &str = include_str!("../shaders/cursor.wgsl");
+const CURSOR_SOFTWARE_GL_SHADER: &str = concat!(
+    include_str!("../shaders/cursor.wgsl"),
+    "\n",
+    include_str!("../shaders/cursor-software-gl.wgsl")
+);
+
 impl Statics {
     fn new(device: &wgpu::Device, software_gl_preview: bool) -> Self {
+        if software_gl_preview {
+            Self::with_shader(device, CURSOR_SOFTWARE_GL_SHADER, "fs_preview")
+        } else {
+            Self::with_shader(device, CURSOR_SHADER, "fs_main")
+        }
+    }
+
+    fn with_shader(device: &wgpu::Device, source: &str, fragment_entry: &str) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Cursor Pipeline Layout"),
             entries: &[
@@ -107,20 +122,9 @@ impl Statics {
             ],
         });
 
-        let shader = device.create_shader_module(if software_gl_preview {
-            wgpu::ShaderModuleDescriptor {
-                label: Some("Cursor software GL preview"),
-                source: wgpu::ShaderSource::Wgsl(
-                    concat!(
-                        include_str!("../shaders/cursor.wgsl"),
-                        "\n",
-                        include_str!("../shaders/cursor-software-gl.wgsl")
-                    )
-                    .into(),
-                ),
-            }
-        } else {
-            include_wgsl!("../shaders/cursor.wgsl")
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Cursor Shader"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
 
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -143,11 +147,7 @@ impl Statics {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(if software_gl_preview {
-                    "fs_preview"
-                } else {
-                    "fs_main"
-                }),
+                entry_point: Some(fragment_entry),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     blend: Some(wgpu::BlendState {
@@ -2346,5 +2346,345 @@ mod tests {
             cursor_path_kernel(&ProjectConfiguration::for_new_project()),
             1.0
         );
+    }
+
+    const QUAD_TAP_RANGE: &str = "fn quad_tap_range(";
+
+    fn without_tap_culling(source: &str) -> String {
+        assert!(source.contains(QUAD_TAP_RANGE));
+        source.replacen(
+            QUAD_TAP_RANGE,
+            "fn quad_tap_range(span: vec2<f32>, taps: f32, phase: f32, frag_pos: vec2<f32>) -> vec2<i32> {\n    return vec2<i32>(0, i32(taps) - 1);\n}\n\nfn culled_quad_tap_range(",
+            1,
+        )
+    }
+
+    struct CursorShaderHarness {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        cursor: wgpu::Texture,
+        target: wgpu::Texture,
+        readback: wgpu::Buffer,
+        padded_row_bytes: u32,
+    }
+
+    impl CursorShaderHarness {
+        const WIDTH: u32 = 160;
+        const HEIGHT: u32 = 120;
+
+        fn new() -> Option<Self> {
+            let instance = crate::create_wgpu_instance_sync();
+            let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default()))
+            else {
+                eprintln!("No GPU adapter available; skipping cursor shader pixel tests");
+                return None;
+            };
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+            let arrow = cap_cursor_info::CursorShapeMacOS::Arrow
+                .resolve()
+                .expect("macOS arrow cursor asset");
+            let rasterized = rasterize_svg_cursor(arrow.raw).expect("rasterized macOS arrow");
+            let mips = premultiplied_rgba_mip_chain(&rasterized.rgba, rasterized.dimensions);
+            let cursor = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: rasterized.dimensions.0,
+                    height: rasterized.dimensions.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mips.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            for (mip_level, level) in mips.iter().enumerate() {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &cursor,
+                        mip_level: mip_level as u32,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &level.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4 * level.dimensions.0),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width: level.dimensions.0,
+                        height: level.dimensions.1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: Self::WIDTH,
+                    height: Self::HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let padded_row_bytes = (Self::WIDTH * 4).div_ceil(256) * 256;
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(padded_row_bytes * Self::HEIGHT),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            Some(Self {
+                device,
+                queue,
+                cursor,
+                target,
+                readback,
+                padded_row_bytes,
+            })
+        }
+
+        fn render(&self, statics: &Statics, uniforms: &CursorUniforms) -> Vec<u8> {
+            let bind_group = statics.create_bind_group(&self.device, &self.cursor);
+            self.queue
+                .write_buffer(&statics.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+            let view = self.target.create_view(&Default::default());
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&statics.render_pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.draw(0..4, 0..1);
+            }
+            encoder.copy_texture_to_buffer(
+                self.target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(self.padded_row_bytes),
+                        rows_per_image: Some(Self::HEIGHT),
+                    },
+                },
+                self.target.size(),
+            );
+            self.queue.submit([encoder.finish()]);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            self.readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    sender
+                        .send(result)
+                        .expect("readback receiver remains alive");
+                });
+            self.device
+                .poll(wgpu::PollType::Wait)
+                .expect("poll cursor render");
+            receiver
+                .recv()
+                .expect("readback callback")
+                .expect("map cursor render");
+            let row_bytes = (Self::WIDTH * 4) as usize;
+            let pixels = self
+                .readback
+                .slice(..)
+                .get_mapped_range()
+                .chunks_exact(self.padded_row_bytes as usize)
+                .flat_map(|row| row[..row_bytes].to_vec())
+                .collect();
+            self.readback.unmap();
+            pixels
+        }
+    }
+
+    fn blur_cases() -> Vec<(&'static str, CursorUniforms)> {
+        let still = CursorUniforms {
+            position_size: [70.0, 50.0, 20.0, 28.0],
+            output_size: [160.0, 120.0, 0.0, 0.0],
+            screen_bounds: [12.0, 10.0, 148.0, 110.0],
+            motion_vector_strength: [0.0, 0.0, 0.0, 1.0],
+            rotation_params: [0.0, 0.12, 0.18, 0.0],
+            color_adjust_a: [0.0; 4],
+            color_adjust_b: [0.0; 4],
+            grain_params: [0.0; 4],
+            screen_blur: [0.0; 4],
+            screen_card: [12.0, 10.0, 136.0, 100.0],
+            screen_reach: [0.0; 4],
+        };
+        let path = [0.0, 1.0, 0.0, 0.0];
+        let pan = [1.0, -24.0, 16.0, 0.0];
+        let zoom = [2.0, 0.25, 0.3, -0.35];
+        let flick = [32.0, 21.0, 1.0, 1.0];
+        let zoomed = [105.0, 70.0, 20.0, 28.0];
+        vec![
+            ("still", still),
+            (
+                "flick unrotated",
+                CursorUniforms {
+                    motion_vector_strength: [32.0, 0.0, 1.0, 1.0],
+                    rotation_params: [0.0; 4],
+                    ..still
+                },
+            ),
+            (
+                "flick",
+                CursorUniforms {
+                    motion_vector_strength: flick,
+                    ..still
+                },
+            ),
+            (
+                "flick path",
+                CursorUniforms {
+                    motion_vector_strength: flick,
+                    screen_reach: path,
+                    ..still
+                },
+            ),
+            (
+                "pan",
+                CursorUniforms {
+                    screen_blur: pan,
+                    ..still
+                },
+            ),
+            (
+                "pan path",
+                CursorUniforms {
+                    screen_blur: pan,
+                    screen_reach: path,
+                    ..still
+                },
+            ),
+            (
+                "pan and flick",
+                CursorUniforms {
+                    motion_vector_strength: [28.0, -17.0, 1.0, 1.0],
+                    screen_blur: pan,
+                    ..still
+                },
+            ),
+            (
+                "pan and flick path",
+                CursorUniforms {
+                    motion_vector_strength: [28.0, -17.0, 1.0, 1.0],
+                    screen_blur: pan,
+                    screen_reach: path,
+                    ..still
+                },
+            ),
+            (
+                "zoom",
+                CursorUniforms {
+                    position_size: zoomed,
+                    screen_blur: zoom,
+                    screen_reach: [28.0, 0.0, 0.0, 0.0],
+                    ..still
+                },
+            ),
+            (
+                "zoom path",
+                CursorUniforms {
+                    position_size: zoomed,
+                    screen_blur: zoom,
+                    screen_reach: [28.0, 1.0, 0.0, 0.0],
+                    ..still
+                },
+            ),
+            (
+                "zoom and flick",
+                CursorUniforms {
+                    position_size: zoomed,
+                    motion_vector_strength: [24.0, 16.0, 1.0, 1.0],
+                    screen_blur: zoom,
+                    screen_reach: [28.0, 0.0, 0.0, 0.0],
+                    ..still
+                },
+            ),
+            (
+                "zoom and flick path",
+                CursorUniforms {
+                    position_size: zoomed,
+                    motion_vector_strength: [24.0, 16.0, 1.0, 1.0],
+                    screen_blur: zoom,
+                    screen_reach: [28.0, 1.0, 0.0, 0.0],
+                    ..still
+                },
+            ),
+            (
+                "zoom centred on a pixel",
+                CursorUniforms {
+                    screen_blur: [2.0, (80.5 - 12.0) / 136.0, (60.5 - 10.0) / 100.0, 0.4],
+                    screen_reach: [24.0, 1.0, 0.0, 0.0],
+                    ..still
+                },
+            ),
+            (
+                "clipped by the card and graded",
+                CursorUniforms {
+                    position_size: [9.0, 50.0, 20.0, 28.0],
+                    motion_vector_strength: [-20.0, 10.0, 1.0, 0.85],
+                    screen_blur: [1.0, 18.0, -9.0, 0.0],
+                    screen_reach: path,
+                    color_adjust_a: [0.2, 0.15, 0.1, 0.05],
+                    color_adjust_b: [0.05, 0.1, 0.1, 0.2],
+                    grain_params: [0.15, 3.0, 1.0, 0.0],
+                    ..still
+                },
+            ),
+        ]
+    }
+
+    fn max_channel_difference(a: &[u8], b: &[u8]) -> u8 {
+        a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    }
+
+    #[test]
+    fn skipping_empty_blur_taps_leaves_every_mode_unchanged() {
+        let Some(harness) = CursorShaderHarness::new() else {
+            return;
+        };
+        for (shader, entry) in [
+            (CURSOR_SHADER, "fs_main"),
+            (CURSOR_SOFTWARE_GL_SHADER, "fs_preview"),
+        ] {
+            let culled = Statics::with_shader(&harness.device, shader, entry);
+            let every_tap =
+                Statics::with_shader(&harness.device, &without_tap_culling(shader), entry);
+            for (name, uniforms) in blur_cases() {
+                let expected = harness.render(&every_tap, &uniforms);
+                let actual = harness.render(&culled, &uniforms);
+                assert!(
+                    expected.chunks_exact(4).any(|pixel| pixel[3] > 0),
+                    "{entry} {name}: nothing drawn"
+                );
+                let difference = max_channel_difference(&actual, &expected);
+                assert!(
+                    difference <= 1,
+                    "{entry} {name}: {difference}/255 from sampling every tap"
+                );
+            }
+        }
     }
 }

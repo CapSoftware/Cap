@@ -551,6 +551,20 @@ mod input_enumeration_tests {
     }
 
     #[test]
+    fn windows_discovery_defers_driver_activation_until_formats_are_requested() {
+        let probe = || panic!("opening an unused camera can block screen-only recording");
+        let listed = camera_fixture("virtual").with_discovered_formats(&[], true, probe);
+        assert!(listed.formats.is_empty());
+        let mut snapshot = DeviceSnapshot {
+            cameras: vec![listed.clone()],
+            ..Default::default()
+        };
+        assert!(snapshot.update_camera_formats(&listed, formats_fixture()));
+        let refreshed = listed.with_discovered_formats(&snapshot.cameras, true, probe);
+        assert_eq!(refreshed.formats, formats_fixture());
+    }
+
+    #[test]
     fn repeated_camera_refresh_does_not_reopen_unchanged_devices() {
         let mut previous = vec![camera_fixture("camera-a").with_formats(&[], formats_fixture)];
         for _ in 0..1000 {
@@ -674,7 +688,7 @@ fn list_cameras_with_previous(previous: &[CameraOption]) -> Vec<CameraOption> {
                 best_format: None,
                 formats: Vec::new(),
             }
-            .with_formats(previous, || {
+            .with_discovered_formats(previous, cfg!(windows), || {
                 camera
                     .formats()
                     .unwrap_or_default()
@@ -695,6 +709,21 @@ impl CameraOption {
         self.device_id == other.device_id
             && self.model_id == other.model_id
             && self.label == other.label
+    }
+
+    fn with_discovered_formats(
+        self,
+        previous: &[Self],
+        defer_probe: bool,
+        load_formats: impl FnOnce() -> Vec<CameraFormat>,
+    ) -> Self {
+        self.with_formats(previous, || {
+            if defer_probe {
+                Vec::new()
+            } else {
+                load_formats()
+            }
+        })
     }
 
     fn with_formats(

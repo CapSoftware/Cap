@@ -1,12 +1,21 @@
+import type { AuthHooks } from "@cap/database/auth/auth-options";
+import { normalizeSignInEmail } from "@cap/database/auth/domain-utils";
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, POST } from "@/app/api/auth/[...nextauth]/route";
 
 type RouteContext = { params: Promise<{ nextauth: string[] }> };
 
 const mocks = vi.hoisted(() => ({
 	isRateLimited: vi.fn<(ruleId: string, opts?: unknown) => Promise<boolean>>(),
-	nextAuth: vi.fn<(request: NextRequest) => Promise<Response>>(),
+	nextAuth:
+		vi.fn<
+			(
+				request: NextRequest,
+				context: RouteContext,
+				options: { hooks?: AuthHooks },
+			) => Promise<Response>
+		>(),
 }));
 
 const env = vi.hoisted(() => ({
@@ -16,7 +25,10 @@ const env = vi.hoisted(() => ({
 
 vi.mock("@cap/env", () => ({ serverEnv: () => env }));
 vi.mock("@cap/database/auth/auth-options", () => ({
-	authOptions: () => ({ providers: [] }),
+	authOptions: (_context: unknown, hooks?: AuthHooks) => ({
+		providers: [],
+		hooks,
+	}),
 	decodeSessionToken: vi.fn(),
 }));
 vi.mock("@cap/database/auth/sso", () => ({ getWorkOS: vi.fn() }));
@@ -51,12 +63,31 @@ function emailCallback(query: Record<string, string>) {
 	return new NextRequest(url);
 }
 
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
 beforeEach(() => {
+	vi.stubEnv("VERCEL", "1");
 	mocks.isRateLimited.mockReset().mockResolvedValue(false);
-	mocks.nextAuth.mockReset().mockImplementation(async (request) => {
-		const body = request.method === "POST" ? await request.text() : "";
-		return Response.json({ handledBy: "next-auth", body });
-	});
+	mocks.nextAuth
+		.mockReset()
+		.mockImplementation(async (request, _context, options) => {
+			const body = request.method === "POST" ? await request.text() : "";
+			const address = normalizeSignInEmail(
+				new URLSearchParams(body).get("email"),
+			);
+			if (address && options.hooks?.onEmailVerificationRequest) {
+				const decision =
+					await options.hooks.onEmailVerificationRequest(address);
+				if (typeof decision === "string") {
+					return new URLSearchParams(body).get("json") === "true"
+						? Response.json({ url: decision })
+						: Response.redirect(decision, 302);
+				}
+			}
+			return Response.json({ handledBy: "next-auth", body });
+		});
 });
 
 describe("email sign-in requests", () => {
@@ -77,6 +108,34 @@ describe("email sign-in requests", () => {
 		expect((opts as { key: string }).key).toMatch(
 			/^email-code-send:[0-9a-f]{64}$/,
 		);
+	});
+
+	it("only counts requests accepted by the sign-in provider", async () => {
+		mocks.nextAuth.mockResolvedValueOnce(new Response(null, { status: 403 }));
+		const request = emailSignIn("person@example.com");
+		request.headers.set("x-real-ip", "192.0.2.8");
+		const response = await POST(request, context("signin", "email"));
+		expect(response.status).toBe(403);
+		expect(mocks.isRateLimited).not.toHaveBeenCalled();
+	});
+
+	it("stops a network-limited send and leaves the email budget untouched", async () => {
+		const req = emailSignIn("person@example.com");
+		req.headers.set("x-real-ip", "192.0.2.8");
+		mocks.isRateLimited.mockResolvedValueOnce(true);
+		const response = await POST(req, context("signin", "email"));
+		expect(response.status).toBe(429);
+		expect(mocks.isRateLimited).toHaveBeenCalledTimes(1);
+		expect(mocks.isRateLimited).toHaveBeenCalledWith(
+			"rl_auth_otp_send",
+			expect.objectContaining({
+				key: expect.stringMatching(/^email-code-send-network:/),
+			}),
+		);
+		expect(mocks.nextAuth).toHaveBeenCalledOnce();
+		expect(await response.json()).toEqual({
+			url: `${env.WEB_URL}/api/auth/error?error=EmailRateLimited`,
+		});
 	});
 
 	it("uses one bucket per normalized email", async () => {
@@ -103,37 +162,45 @@ describe("email sign-in requests", () => {
 		expect(keys[1]).toBe(keys[0]);
 	});
 
-	it("returns the NextAuth email error without sending when limited", async () => {
+	it("keeps the 429 status and identifies a temporary limit for the sign-in form", async () => {
 		mocks.isRateLimited.mockResolvedValue(true);
-
 		const response = await POST(
 			emailSignIn("person@example.com"),
 			context("signin", "email"),
 		);
-
 		expect(response.status).toBe(429);
-		expect(mocks.nextAuth).not.toHaveBeenCalled();
 		const { url } = (await response.json()) as { url: string };
-		expect(new URL(url).searchParams.get("error")).toBe("EmailSignin");
+		expect(new URL(url).searchParams.get("error")).toBe("EmailRateLimited");
 	});
 
 	it("redirects non-JSON requests to the error page when limited", async () => {
 		mocks.isRateLimited.mockResolvedValue(true);
-
 		const response = await POST(
 			emailSignIn("person@example.com", { json: "false" }),
 			context("signin", "email"),
 		);
-
 		expect(response.status).toBe(302);
-		expect(mocks.nextAuth).not.toHaveBeenCalled();
 		const location = new URL(response.headers.get("location") ?? "");
 		expect(location.pathname).toBe("/api/auth/error");
-		expect(location.searchParams.get("error")).toBe("EmailSignin");
+		expect(location.searchParams.get("error")).toBe("EmailRateLimited");
 	});
 });
 
 describe("email code verification", () => {
+	it("reports a temporary pause to the form without checking the code", async () => {
+		const request = emailCallback({
+			email: "person@example.com",
+			token: "123456",
+		});
+		request.headers.set("accept", "application/json");
+		request.headers.set("x-real-ip", "192.0.2.2");
+		mocks.isRateLimited.mockResolvedValueOnce(true);
+		const response = await GET(request, context("callback", "email"));
+		expect(response.status).toBe(429);
+		expect(await response.json()).toEqual({ error: "EmailRateLimited" });
+		expect(mocks.nextAuth).not.toHaveBeenCalled();
+	});
+
 	it("passes an allowed verification to NextAuth", async () => {
 		const response = await GET(
 			emailCallback({ email: "person@example.com", token: "123456" }),

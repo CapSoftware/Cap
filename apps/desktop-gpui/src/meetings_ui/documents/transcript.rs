@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     i18n::tr,
-    meetings::{MeetingEvent, Meetings, SpeakerRef},
+    meetings::{MeetingEvent, Meetings, MergeTarget, SpeakerRef},
     theme::{Appearance, Theme},
     ui::{TextInput, TextInputEvent, TextInputState},
 };
@@ -252,11 +252,7 @@ impl SpeakerColours {
 
 /// What a rename of this line's speaker renames.
 pub fn rename_target(turn: &TurnRow) -> SpeakerRef {
-    match (turn.speaker.clone(), turn.speaker_id) {
-        (Some(named), _) => SpeakerRef::Named(named),
-        (None, Some(id)) => SpeakerRef::Id(id),
-        (None, None) => SpeakerRef::Source(turn.source),
-    }
+    SpeakerRef::of(turn.source, turn.speaker.as_deref(), turn.speaker_id)
 }
 
 pub fn common_prefix(old: &[TRow], new: &[TRow]) -> usize {
@@ -946,6 +942,39 @@ impl TranscriptView {
         self.apply(rows, cx);
     }
 
+    #[cfg(test)]
+    pub(super) fn labels_shown(&self) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .flat_map(|row| match row {
+                TRow::Turn(turn) => turn
+                    .ids
+                    .iter()
+                    .map(|id| (id.clone(), turn.label.clone()))
+                    .collect(),
+                TRow::Minute { .. } => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pick_same_person(
+        &mut self,
+        label: &str,
+        into: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        self.debug_rename(label, "", false, window, cx);
+        let offered = self
+            .renaming
+            .as_ref()
+            .map(|rename| self.other_speakers(&rename.turn.label))
+            .unwrap_or_default();
+        self.merge_into(into.to_string(), cx);
+        offered
+    }
+
     /// Tests: the first line of each turn left out of the notes, and of
     /// each turn the user said was not them.
     #[cfg(test)]
@@ -1304,7 +1333,10 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-            if merge || this.renaming.as_ref().is_some_and(|r| r.line_only) {
+            let line_only = this.renaming.as_ref().is_some_and(|r| r.line_only);
+            if merge && !line_only {
+                this.merge_into(name.clone(), cx);
+            } else if merge || line_only {
                 this.finish_rename(Some(name.clone()), cx);
             } else if let Some(rename) = this.renaming.as_ref() {
                 let name = name.clone();
@@ -1377,11 +1409,18 @@ impl TranscriptView {
                 .flex_col()
                 .gap(px(6.))
                 .child(caption(tr::documents::transcript::same_as()))
-                .child(div().flex().flex_wrap().gap(px(6.)).children(
-                    others.into_iter().enumerate().map(|(i, name)| {
-                        chip(("speaker-merge", i), name.clone()).on_click(pick(name, true, cx))
-                    }),
-                ))
+                .child(
+                    div()
+                        .id("speaker-merge-list")
+                        .max_h(px(100.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(others.into_iter().enumerate().map(|(i, name)| {
+                            chip(("speaker-merge", i), name.clone()).on_click(pick(name, true, cx))
+                        })),
+                )
         });
         let check = div()
             .id("speaker-line-only")
@@ -1966,6 +2005,77 @@ impl TranscriptView {
         }
     }
 
+    /// "Same person as": every line of the speaker being renamed becomes the
+    /// picked speaker's. While the meeting's voices can still change, or the
+    /// picked speaker is known only by the other track, the name is given
+    /// instead, so lines still to come read as them too.
+    fn merge_into(&mut self, name: String, cx: &mut Context<Self>) {
+        let (Some(doc), Some(meetings)) = (self.doc_id.clone(), Meetings::try_global(cx)) else {
+            return;
+        };
+        let Some(from) = self.renaming.as_ref().map(|rename| rename.turn.clone()) else {
+            return;
+        };
+        let mut ids: Vec<String> = Vec::new();
+        let mut sources: Vec<Source> = Vec::new();
+        let mut into: Option<MergeTarget> = None;
+        for row in self.rows.iter() {
+            let TRow::Turn(turn) = row else {
+                continue;
+            };
+            if turn.partial {
+                continue;
+            }
+            if turn.label == from.label {
+                ids.extend(turn.ids.iter().cloned());
+                sources.push(turn.source);
+            } else if into.is_none() && turn.label == name {
+                into = Some(MergeTarget {
+                    source: turn.source,
+                    speaker: turn.speaker.clone(),
+                    speaker_id: turn.speaker_id,
+                    label: turn.label.clone(),
+                });
+            }
+        }
+        let into = match into {
+            Some(into)
+                if !self.live
+                    && !meetings.read(cx).voices_settling(&doc)
+                    && sources.iter().all(|source| into.joins(*source)) =>
+            {
+                into
+            }
+            _ => {
+                self.finish_rename(Some(name), cx);
+                return;
+            }
+        };
+        self.renaming = None;
+        let speaker = rename_target(&from);
+        let undo = meetings.update(cx, |m, cx| m.merge_lines(&doc, &speaker, &ids, &into, cx));
+        if let Some(undo) = undo {
+            let action: super::window::ToastAction = Rc::new(move |_, cx| {
+                let undo = undo.clone();
+                let doc = doc.clone();
+                if let Some(meetings) = Meetings::try_global(cx) {
+                    meetings.update(cx, |m, cx| m.undo_merge(&doc, undo, cx));
+                }
+            });
+            self.root
+                .update(cx, |root, cx| {
+                    root.show_toast(
+                        tr::documents::toast::merged(&crate::streaming_mode::person(&name)),
+                        Some((tr::documents::toast::undo().into(), action)),
+                        None,
+                        cx,
+                    )
+                })
+                .ok();
+        }
+        self.changed(cx);
+    }
+
     /// Names worth offering for this voice: what the meeting's words or the
     /// meeting app suggested, then calendar attendees, without the names
     /// already on screen.
@@ -2100,19 +2210,20 @@ impl TranscriptView {
         }
     }
 
-    /// The other names in this meeting, for "Same person as": picking one
-    /// gives this voice that name, so both read as one person everywhere.
+    /// The other speakers in this meeting, for "Same person as": picking one
+    /// makes both one person everywhere. Every one is offered, so a voice
+    /// split in two can always be put back together.
     fn other_speakers(&self, label: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for row in self.rows.iter() {
             if let TRow::Turn(turn) = row
+                && !turn.partial
                 && turn.label != label
                 && !out.contains(&turn.label)
             {
                 out.push(turn.label.clone());
             }
         }
-        out.truncate(4);
         out
     }
 

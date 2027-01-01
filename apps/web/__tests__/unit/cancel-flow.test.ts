@@ -9,6 +9,7 @@ vi.mock("@cap/env", () => ({
 import {
 	addUtcMonths,
 	cancelFlowOpen,
+	cancelsImmediately,
 	DISCOUNT_CLAIM_STALE_MS,
 	discountOfferOpen,
 	offerFor,
@@ -129,7 +130,23 @@ describe("retentionEligibility", () => {
 			});
 		}
 		expect(cancelFlowOpen(subscription({ status: "trialing" }))).toBe(true);
-		expect(cancelFlowOpen(subscription({ status: "past_due" }))).toBe(false);
+	});
+
+	it("lets a plan with a failed renewal cancel now, with no offers", () => {
+		for (const sub of [
+			subscription({ status: "past_due" }),
+			subscription({ status: "past_due", cancel_at_period_end: true }),
+			subscription({ status: "unpaid" }),
+		]) {
+			expect(cancelsImmediately(sub)).toBe(true);
+			expect(cancelFlowOpen(sub)).toBe(true);
+			expect(retentionEligibility(sub, context)).toMatchObject({
+				canPause: false,
+				canDiscount: false,
+				canSwitchToYearly: false,
+			});
+		}
+		expect(cancelsImmediately(subscription())).toBe(false);
 	});
 });
 

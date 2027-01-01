@@ -136,6 +136,7 @@ describe("the Billing page", () => {
 			"api/rest-api",
 			"api/billing",
 			"api/webhooks",
+			"api/nextjs",
 		]);
 		expect(rest).toContain("](/docs/api/billing)");
 		expect(billing).toContain("](/docs/api/rest-api)");

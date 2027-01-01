@@ -184,17 +184,18 @@ export const SeoPageTemplate = ({
 							>
 								{content.cta.buttonText}
 							</MotionButton>
-							{content.cta.secondaryButtonText && (
-								<MotionButton
-									variant="white"
-									href={content.cta.secondaryButtonHref ?? "/pricing"}
-									target={content.cta.secondaryButtonTarget}
-									size="lg"
-									className="relative z-[20] w-full font-medium text-md sm:w-auto"
-								>
-									{content.cta.secondaryButtonText}
-								</MotionButton>
-							)}
+							{content.cta.secondaryButtonText &&
+								content.cta.secondaryButtonHref && (
+									<MotionButton
+										variant="white"
+										href={content.cta.secondaryButtonHref}
+										target={content.cta.secondaryButtonTarget}
+										size="lg"
+										className="relative z-[20] w-full font-medium text-md sm:w-auto"
+									>
+										{content.cta.secondaryButtonText}
+									</MotionButton>
+								)}
 						</motion.div>
 					</div>
 				</div>
@@ -588,17 +589,18 @@ export const SeoPageTemplate = ({
 							>
 								{content.cta.buttonText}
 							</Button>
-							{content.cta.secondaryButtonText && (
-								<Button
-									variant="white"
-									href={content.cta.secondaryButtonHref ?? "/pricing"}
-									target={content.cta.secondaryButtonTarget}
-									size="lg"
-									className="px-8 py-3 w-full font-medium transition-all duration-300 sm:w-auto sm:max-w-fit"
-								>
-									{content.cta.secondaryButtonText}
-								</Button>
-							)}
+							{content.cta.secondaryButtonText &&
+								content.cta.secondaryButtonHref && (
+									<Button
+										variant="white"
+										href={content.cta.secondaryButtonHref}
+										target={content.cta.secondaryButtonTarget}
+										size="lg"
+										className="px-8 py-3 w-full font-medium transition-all duration-300 sm:w-auto sm:max-w-fit"
+									>
+										{content.cta.secondaryButtonText}
+									</Button>
+								)}
 						</div>
 					</div>
 				</div>

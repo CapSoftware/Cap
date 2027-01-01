@@ -477,6 +477,7 @@ pub struct RecordingSession {
     pub screen_stopped_updating: Option<Duration>,
     /// Stop handed the app back while the last recording was still saving.
     pub recording_still_saving: bool,
+    pub saving_percent: Option<u8>,
     /// That recording stopped making progress, so it is not expected to
     /// finish saving in this session.
     #[cfg(windows)]
@@ -568,6 +569,10 @@ pub struct RecordingSession {
 struct SessionGlobal(Entity<RecordingSession>);
 impl Global for SessionGlobal {}
 
+pub(crate) fn saving_percent(progress: f32) -> u8 {
+    (progress.clamp(0.0, 1.0) * 100.0).floor() as u8
+}
+
 impl RecordingSession {
     pub fn init(cx: &mut App) -> Entity<Self> {
         let session = cx.new(|_| Self {
@@ -579,6 +584,7 @@ impl RecordingSession {
             capture_source_lost: false,
             screen_stopped_updating: None,
             recording_still_saving: false,
+            saving_percent: None,
             #[cfg(windows)]
             recording_save_stalled: false,
             stopped_for_low_storage: false,
@@ -649,6 +655,38 @@ impl RecordingSession {
     pub fn recording_in_flight(cx: &App) -> bool {
         cx.has_global::<SessionGlobal>()
             && cx.global::<SessionGlobal>().0.read(cx).phase != Phase::Idle
+    }
+
+    fn watch_saving_progress(&mut self, project: std::path::PathBuf, cx: &mut Context<Self>) {
+        let generation = self.recording_generation;
+        self.saving_percent = None;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let progress = cap_recording::recovery::studio_finalization_progress(&project);
+                let keep_watching = this
+                    .update(cx, |this, cx| {
+                        if this.recording_generation != generation || this.phase != Phase::Stopping
+                        {
+                            this.saving_percent = None;
+                            return false;
+                        }
+                        let percent = progress.map(saving_percent);
+                        if this.saving_percent != percent {
+                            this.saving_percent = percent;
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_watching {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Elapsed recording time, excluding paused stretches -- what the bar's
@@ -1973,6 +2011,7 @@ impl RecordingSession {
         self.paused_for_sleep = false;
         self.pause_control.cancel_for_stop();
         self.phase = Phase::Stopping;
+        self.watch_saving_progress(studio_project_path.clone(), cx);
         self.preparing_studio_editor =
             studio_finalization.map(|finalization| PreparingStudioEditor {
                 generation: self.recording_generation,

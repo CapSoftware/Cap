@@ -204,6 +204,14 @@ attempt() {
 
 # One tray host connection for the whole run, like a panel (none without a
 # tray: GNOME_TRAY=0).
+if [[ ${DESKTOP:-gnome} == gnome && ${SKIP_SCREENSHOT_PERMISSION:-0} != 1 ]]; then
+  for app in "" Cap so.cap.Cap; do
+    gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore \
+      --object-path /org/freedesktop/impl/portal/PermissionStore \
+      --method org.freedesktop.impl.portal.PermissionStore.SetPermission \
+      screenshot true screenshot "$app" "['yes']" >/dev/null 2>&1
+  done
+fi
 if [[ ${GNOME_TRAY:-1} != 0 ]]; then
   coproc TRAY_HOST { python3 -u "$here/sni-click.py" "$out"; }
   if ! read -r -t 10 host_ready <&"${TRAY_HOST[0]}" || [[ $host_ready != ready ]]; then

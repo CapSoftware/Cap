@@ -8,7 +8,7 @@ import {
 	CurrentUser,
 	type Folder,
 	Organisation,
-	type Space,
+	Space,
 	User,
 } from "@cap/web-domain";
 import { and, eq } from "drizzle-orm";
@@ -86,7 +86,7 @@ const { Extensions } = await import(
 const { deleteOrganizationMembership } = await import(
 	"@/lib/organization-member-removal"
 );
-const { getDashboardData } = await import(
+const { getDashboardData, getDashboardSpacesData } = await import(
 	"@/app/(org)/dashboard/dashboard-data"
 );
 const { Folders } = await import("@cap/web-backend/src/Folders/index");
@@ -542,6 +542,41 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await ownedOrganizationsOf(userId)).toEqual([]);
 		});
 
+		it("loads the sharing choices of the requested organization instead of the active one", async () => {
+			const activeOrgId = await createOrganization(null);
+			const teamOrgId = await createOrganization(null);
+			const outsideOrgId = await createOrganization(null);
+			const userId = await createUser(activeOrgId);
+			await addMember(activeOrgId, userId);
+			await addMember(teamOrgId, userId);
+			const [user] = await database()
+				.select()
+				.from(Db.users)
+				.where(eq(Db.users.id, userId));
+			if (!user) throw new Error("Missing user.");
+			const teamSpaceId = Space.SpaceId.make(id());
+			await database()
+				.insert(Db.spaces)
+				.values([
+					{
+						id: teamSpaceId,
+						name: "Team space",
+						organizationId: teamOrgId,
+						createdById: userId,
+					},
+					{
+						id: Space.SpaceId.make(id()),
+						name: "Other space",
+						organizationId: activeOrgId,
+						createdById: userId,
+					},
+				]);
+
+			const spaces = await getDashboardSpacesData(user, teamOrgId);
+			expect(spaces.map((space) => space.id)).toEqual([teamOrgId, teamSpaceId]);
+			expect(await getDashboardSpacesData(user, outsideOrgId)).toEqual([]);
+		});
+
 		it("still creates root folders in an organization the user belongs to", async () => {
 			const teamOrgId = await createOrganization(null);
 			const userId = await createUser(teamOrgId);
@@ -594,6 +629,45 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(Option.getOrNull(await bootstrap(userId))?.id).toBe(ownOrgId);
 			expect(await recordInto(userId, ownOrgId)).toBe(ownOrgId);
 			expect(await recordInto(userId, teamOrgId)).toBe(ownOrgId);
+		});
+
+		it("clears a removed member's invites however the address was typed", async () => {
+			const ownerId = User.UserId.make(id());
+			const teamOrgId = await createOrganization(ownerId);
+			const userId = User.UserId.make(id());
+			await createOrganization(userId);
+			const memberId = await addMember(teamOrgId, userId);
+			const email = `${userId}@example.com`;
+			await database()
+				.insert(Db.users)
+				.values({ id: userId, email, activeOrganizationId: teamOrgId });
+			const other = `other-${email}`;
+			await database()
+				.insert(Db.organizationInvites)
+				.values(
+					[email, ` ${email.toUpperCase()} `, other].map((invitedEmail) => ({
+						id: id(),
+						organizationId: teamOrgId,
+						invitedEmail,
+						invitedByUserId: ownerId,
+						role: "member" as const,
+					})),
+				);
+
+			await database().transaction((tx) =>
+				deleteOrganizationMembership(tx, teamOrgId, {
+					id: memberId,
+					userId,
+					hasProSeat: false,
+					email,
+				}),
+			);
+
+			const left = await database()
+				.select({ invitedEmail: Db.organizationInvites.invitedEmail })
+				.from(Db.organizationInvites)
+				.where(eq(Db.organizationInvites.organizationId, teamOrgId));
+			expect(left).toEqual([{ invitedEmail: other }]);
 		});
 
 		it("gives a member removed from their only organization a personal organization on next use", async () => {
