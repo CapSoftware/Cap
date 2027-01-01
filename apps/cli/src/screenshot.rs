@@ -1,7 +1,11 @@
-use std::path::PathBuf;
+use std::{
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 
 use cap_recording::screenshot::{ScreenshotOptions, capture_screenshot_with_options};
 use clap::Args;
+use image::{DynamicImage, ImageFormat, ImageResult};
 use serde::Serialize;
 
 use crate::{OutputFormat, resolve_format, targets::CaptureTargetArgs, write_json};
@@ -52,8 +56,7 @@ impl Screenshot {
             .await
             .map_err(|e| format!("Screenshot failed: {e:#}"))?;
         let (width, height) = (image.width(), image.height());
-        image
-            .save(&self.path)
+        save(&image, &self.path)
             .map_err(|e| format!("Failed to write screenshot to {}: {e}", self.path.display()))?;
 
         if !self.no_automations {
@@ -70,6 +73,48 @@ impl Screenshot {
                 println!("Screenshot saved: {}", self.path.display());
                 Ok(())
             }
+        }
+    }
+}
+
+// Encoding first keeps an existing file when the format cannot be written.
+fn save(image: &DynamicImage, path: &Path) -> ImageResult<()> {
+    let mut encoded = Cursor::new(Vec::new());
+    image.write_to(&mut encoded, ImageFormat::from_path(path)?)?;
+    std::fs::write(path, encoded.into_inner())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_save_keeps_the_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = DynamicImage::new_rgba8(4, 3);
+        for name in ["shot.dds", "shot.xyz"] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, "previous contents").unwrap();
+            assert!(save(&image, &path).is_err());
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "previous contents",
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_save_replaces_the_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = DynamicImage::new_rgba8(4, 3);
+        for name in ["shot.png", "shot.jpg"] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, vec![0; 4096]).unwrap();
+            save(&image, &path).unwrap();
+            let saved = image::open(&path).unwrap();
+            assert_eq!((saved.width(), saved.height()), (4, 3), "{name}");
         }
     }
 }

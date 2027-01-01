@@ -1,4 +1,5 @@
 import { getCurrentUser } from "@cap/database/auth/session";
+import { sendEmail } from "@cap/database/emails/config";
 import {
 	CurrentUser,
 	Policy,
@@ -75,6 +76,14 @@ vi.mock("@cap/database/auth/auth-options", () => ({
 }));
 
 vi.mock("@cap/database/schema", () => schema);
+
+const consent = vi.hoisted(() => ({ hasUnsubscribed: vi.fn() }));
+vi.mock("@/lib/marketing-consent", () => consent);
+
+vi.mock("next/server", async (importOriginal) => ({
+	...(await importOriginal<typeof import("next/server")>()),
+	after: (task: () => unknown) => void task(),
+}));
 
 vi.mock("@cap/database/emails/config", () => ({
 	sendEmail: vi.fn(),
@@ -604,7 +613,7 @@ describe("GET /create", () => {
 		expect(body.id).toBeTruthy();
 	});
 
-	const memberOfOrg = () => {
+	const memberOfOrg = (videoCount = 5) => {
 		mockGetCurrentUser.mockResolvedValue({
 			id: "user-1",
 			email: "someone@cap.test",
@@ -616,8 +625,33 @@ describe("GET /create", () => {
 				{ id: "org-1", name: "Acme", createdAt: new Date() },
 			])
 			.mockResolvedValueOnce([])
-			.mockResolvedValueOnce([{ count: 5 }]);
+			.mockResolvedValueOnce([{ count: videoCount }]);
 	};
+
+	it.each([
+		["sends the first Cap email", async () => false, 1],
+		["skips someone who unsubscribed", async () => true, 0],
+		[
+			"skips it when consent cannot be checked",
+			async () => {
+				throw new Error("Loops is down");
+			},
+			0,
+		],
+	])("%s", async (_, hasUnsubscribed, emails) => {
+		memberOfOrg(1);
+		consent.hasUnsubscribed.mockImplementationOnce(hasUnsubscribed);
+		vi.mocked(sendEmail).mockClear();
+
+		const response = await app.request(
+			"https://cap.test/create?recordingMode=desktopMP4",
+		);
+		await vi.dynamicImportSettled();
+
+		expect(response.status).toBe(200);
+		expect(consent.hasUnsubscribed).toHaveBeenCalledWith("someone@cap.test");
+		expect(sendEmail).toHaveBeenCalledTimes(emails);
+	});
 
 	it("returns the recording limit for a free plan recording", async () => {
 		freePlan.getFreePlanRecordingLimit.mockResolvedValue(300);

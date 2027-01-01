@@ -3496,7 +3496,7 @@ fn commit_segment_timing(
     } else {
         segment.end()
     };
-    if text.trim() == format!("{current:.2}") || current == value {
+    if text.trim().replace(',', ".") == format!("{current:.2}") || current == value {
         return false;
     }
     if start {
@@ -9020,7 +9020,7 @@ fn format_transition_duration(duration: f64) -> String {
 /// text that still reads as the current length is not an edit, even when a
 /// drag left the stored length between two hundredths.
 fn edited_transition_duration(text: &str, current: f64) -> Option<f64> {
-    if text.trim() == format_transition_duration(current) {
+    if text.trim().replace(',', ".") == format_transition_duration(current) {
         return None;
     }
     ui::parse_number(text).filter(|value| value.is_finite())
@@ -9035,6 +9035,7 @@ mod tests {
         assert_eq!(shown, "0.61");
         assert_eq!(super::edited_transition_duration(&shown, dragged), None);
         assert_eq!(super::edited_transition_duration(" 0.61 ", dragged), None);
+        assert_eq!(super::edited_transition_duration("0,61", dragged), None);
         assert_eq!(
             super::edited_transition_duration("0.75", dragged),
             Some(0.75)
@@ -9083,6 +9084,8 @@ mod tests {
         assert!(commit_segment_timing(&mut segment, false, "7.00", 7.0));
         assert_eq!(segment.keys[0].time_offset, -1000.0);
         assert_eq!(segment.keys[1].time_offset, 1000.0);
+        assert!(commit_segment_timing(&mut segment, false, "7.004", 7.004));
+        assert!(!commit_segment_timing(&mut segment, false, "7,00", 7.0));
     }
 
     #[test]

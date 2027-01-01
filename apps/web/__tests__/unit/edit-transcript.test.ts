@@ -4,6 +4,7 @@ import {
 	createEditTranscript,
 	editTranscriptWordsToCaptionVtt,
 	findActiveTranscriptWordIndex,
+	findTranscriptMatches,
 	getDeletedTranscriptWordIds,
 	groupEditTranscriptWords,
 	isFillerWord,
@@ -206,6 +207,28 @@ describe("edit transcript", () => {
 		});
 	});
 
+	it("pads cuts around the full span of overlapping words", () => {
+		const { words } = createEditTranscript(
+			{
+				words: [
+					{ text: "Tomorrow", start: 1000, end: 1900 },
+					{ text: "Yes", start: 1100, end: 1300 },
+					{ text: "Next", start: 1920, end: 2200 },
+				],
+			},
+			3000,
+		);
+
+		expect(planTranscriptCut(words, 0, 1, 3000)).toMatchObject({
+			endMs: 1910,
+			safe: true,
+		});
+		expect(planTranscriptCut(words, 2, 2, 3000)).toMatchObject({
+			startMs: 1910,
+			safe: true,
+		});
+	});
+
 	it("plans batch filler cuts in chronological order", () => {
 		const transcript = createEditTranscript(assemblyAIEditResponse, 4_000);
 		const plan = planFillerCuts(transcript.words, 4_000);
@@ -295,6 +318,29 @@ describe("edit transcript", () => {
 		expect([...deleted]).toEqual(["word-0-120-380", "word-6-2300-2570"]);
 	});
 
+	it("removes a remaining filler beside a previously deleted filler", () => {
+		const { words } = createEditTranscript(
+			{
+				words: [
+					{ text: "um", start: 1000, end: 1500 },
+					{ text: "uh", start: 1550, end: 1750 },
+					{ text: "Next", start: 2000, end: 2200 },
+				],
+			},
+			3000,
+		);
+		const deleted = getDeletedTranscriptWordIds(words, [
+			{ start: 0, end: 0.92 },
+			{ start: 1.525, end: 3 },
+		]);
+
+		expect(planFillerCuts(words, 3000, deleted)).toEqual({
+			ranges: [{ startMs: 1525, endMs: 1830, safe: true, reason: null }],
+			fillerCount: 1,
+			skippedCount: 0,
+		});
+	});
+
 	it("handles a 50,000 word transcript without quadratic grouping", () => {
 		const transcript = createEditTranscript(
 			{
@@ -373,6 +419,25 @@ describe("edit transcript", () => {
 });
 
 describe("remapEditTranscriptThroughSpec", () => {
+	it("keeps a nested word when the longer word is cut", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Tomorrow", start: 1000, end: 1900, speaker: "A" },
+					{ text: "Yes", start: 1100, end: 1300, speaker: "B" },
+				],
+			},
+			3000,
+		);
+		const spec = editSpec(3, [{ start: 0, end: 1.35 }]);
+
+		const ids = getDeletedTranscriptWordIds(transcript.words, spec.keepRanges);
+		expect(ids).toEqual(new Set(["word-0-1000-1900"]));
+		expect(remapEditTranscriptThroughSpec(transcript, spec).words).toEqual([
+			transcript.words[1],
+		]);
+	});
+
 	it("leaves word timing untouched for an identity spec", () => {
 		const transcript = createEditTranscript(assemblyAIEditResponse, 4_000);
 		const remapped = remapEditTranscriptThroughSpec(
@@ -547,4 +612,23 @@ describe("editTranscriptWordsToCaptionVtt", () => {
 	it("returns a header-only VTT when there are no words", () => {
 		expect(editTranscriptWordsToCaptionVtt([])).toBe("WEBVTT\n\n");
 	});
+});
+
+describe("findTranscriptMatches", () => {
+	it.each(["10\u202f000", "10 000", "over 10\u202f000 people"])(
+		"finds a number grouped with a no-break space when searching %j",
+		(query) => {
+			const { words } = createEditTranscript(
+				{
+					words: ["over", "10\u202f000", "people"].map((text, index) => ({
+						text,
+						start: index * 1000,
+						end: (index + 1) * 1000,
+					})),
+				},
+				3000,
+			);
+			expect(findTranscriptMatches(words, query)).toHaveLength(1);
+		},
+	);
 });
