@@ -2,7 +2,10 @@ mod types;
 
 pub use types::*;
 
-use std::path::PathBuf;
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 use tracing::{info, warn};
 
 #[derive(Debug)]
@@ -426,6 +429,19 @@ pub async fn run<H: AutomationHost>(
     results
 }
 
+fn with_source_extension<'a>(template: &'a str, ctx: &TriggerContext) -> Cow<'a, str> {
+    let names_extension = Path::new(template)
+        .extension()
+        .is_some_and(|extension| !extension.to_string_lossy().contains('{'));
+    let source = ctx.image_path.as_ref().or(ctx.output_path.as_ref());
+    match source.and_then(|source| source.extension()) {
+        Some(extension) if !names_extension => {
+            format!("{template}.{}", extension.to_string_lossy()).into()
+        }
+        _ => template.into(),
+    }
+}
+
 async fn execute_action<H: AutomationHost>(
     host: &H,
     action: &Action,
@@ -437,6 +453,9 @@ async fn execute_action<H: AutomationHost>(
             dir,
             filename_template,
         } => {
+            let filename_template = filename_template
+                .as_deref()
+                .map(|template| with_source_extension(template, ctx));
             host.save_to_location(ctx, dir, filename_template.as_deref())
                 .await
         }

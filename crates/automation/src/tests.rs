@@ -962,6 +962,32 @@ async fn desktop_and_cli_parity_on_screenshot_rule() {
 }
 
 #[tokio::test]
+async fn saved_copies_keep_the_source_extension_unless_the_template_names_one() {
+    let screenshot =
+        || TriggerContext::new().with_image_path(PathBuf::from("shot.cap/original.png"));
+    let export =
+        || TriggerContext::new().with_output_path(PathBuf::from("demo.cap/output/result.mp4"));
+    for (ctx, template, expected) in [
+        (screenshot(), "{date}-{window}", "{date}-{window}.png"),
+        (export(), "{date}-{window}", "{date}-{window}.mp4"),
+        (screenshot(), "v1.2 {window}", "v1.2 {window}.png"),
+        (screenshot(), "{window}.png", "{window}.png"),
+        (screenshot(), "{window}.jpeg", "{window}.jpeg"),
+    ] {
+        let host = MockHost::new(cli_capabilities());
+        let action = Action::SaveToLocation {
+            dir: "/tmp/shots".to_string(),
+            filename_template: Some(template.to_string()),
+        };
+        execute_action(&host, &action, &ctx).await.unwrap();
+        assert_eq!(
+            host.actions_run(),
+            [format!("save_to_location:/tmp/shots:Some({expected:?})")]
+        );
+    }
+}
+
+#[tokio::test]
 async fn skip_editor_runs_without_open_editor_capability() {
     let rule = AutomationRule {
         id: "cli-skip".to_string(),
