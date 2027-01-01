@@ -1230,6 +1230,7 @@ const getRootFolders = Effect.fn("Mobile.getRootFolders")(function* (
 					eq(Db.videos.folderId, Db.folders.id),
 					eq(Db.videos.ownerId, user.id),
 					eq(Db.videos.orgId, organizationId),
+					isNull(Db.videos.archivedAt),
 				),
 			);
 
@@ -1688,6 +1689,7 @@ const getCapLocations = Effect.fn("Mobile.getCapLocations")(function* ({
 		const collectionWhereClause = and(
 			eq(Db.videos.ownerId, user.id),
 			eq(Db.videos.orgId, user.activeOrganizationId),
+			isNull(Db.videos.archivedAt),
 			isNull(Db.organizations.tombstoneAt),
 		);
 		const whereClause = and(collectionWhereClause, folderFilter);
@@ -1870,7 +1872,9 @@ const getCapRows = Effect.fn("Mobile.getCapRows")(function* (
 				id: Db.videos.id,
 				ownerId: Db.videos.ownerId,
 				name: Db.videos.name,
-				createdAt: Db.videos.createdAt,
+				createdAt: sql`${Db.videos.effectiveCreatedAt}`.mapWith(
+					Db.videos.effectiveCreatedAt,
+				),
 				updatedAt: Db.videos.updatedAt,
 				ownerName: Db.users.name,
 				duration: Db.videos.duration,
@@ -1906,7 +1910,7 @@ const getCapRows = Effect.fn("Mobile.getCapRows")(function* (
 				Db.videos.id,
 				Db.videos.ownerId,
 				Db.videos.name,
-				Db.videos.createdAt,
+				Db.videos.effectiveCreatedAt,
 				Db.videos.updatedAt,
 				Db.users.name,
 				Db.videos.duration,
@@ -2515,7 +2519,9 @@ const getCapById = Effect.fn("Mobile.getCapById")(function* (
 				id: Db.videos.id,
 				ownerId: Db.videos.ownerId,
 				name: Db.videos.name,
-				createdAt: Db.videos.createdAt,
+				createdAt: sql`${Db.videos.effectiveCreatedAt}`.mapWith(
+					Db.videos.effectiveCreatedAt,
+				),
 				updatedAt: Db.videos.updatedAt,
 				ownerName: Db.users.name,
 				duration: Db.videos.duration,
@@ -2545,7 +2551,7 @@ const getCapById = Effect.fn("Mobile.getCapById")(function* (
 				Db.videos.id,
 				Db.videos.ownerId,
 				Db.videos.name,
-				Db.videos.createdAt,
+				Db.videos.effectiveCreatedAt,
 				Db.videos.updatedAt,
 				Db.users.name,
 				Db.videos.duration,

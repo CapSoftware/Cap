@@ -115,6 +115,61 @@ describe("verification email delivery messages", () => {
 	);
 });
 
+describe("verification page back link", () => {
+	it.each([
+		[undefined, "/login"],
+		["/invite/abc", "/login?next=%2Finvite%2Fabc"],
+		[["/invite/abc", "/dashboard"], "/login?next=%2Finvite%2Fabc"],
+	])("keeps next %s when going back to sign in", async (next, href) => {
+		await render(
+			createElement(VerifyOTPForm, {
+				email: "person@example.com",
+				emailDeliveryConfigured: true,
+				next: next as string | undefined,
+			}),
+		);
+		const back = Array.from(document.querySelectorAll("a")).find(
+			(link) => link.textContent?.trim() === "Back",
+		);
+		expect(back?.getAttribute("href")).toBe(href);
+	});
+});
+
+describe("verification code errors", () => {
+	it("puts the cursor back in the first box after a wrong code", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => ({ json: async () => ({}) })),
+		);
+		await render(
+			createElement(VerifyOTPForm, {
+				email: "person@example.com",
+				emailDeliveryConfigured: true,
+			}),
+		);
+		const first = document.querySelector<HTMLInputElement>("input");
+		if (!first) throw new Error("Missing code input");
+		const refocused = Promise.withResolvers<void>();
+		await act(async () => {
+			first.blur();
+			first.addEventListener("focus", () => refocused.resolve(), {
+				once: true,
+			});
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(first, "123456");
+			first.dispatchEvent(new Event("input", { bubbles: true }));
+			await refocused.promise;
+		});
+
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			"Invalid code. Please try again.",
+		);
+		expect(document.activeElement).toBe(first);
+	});
+});
+
 describe("invitation email delivery messages", () => {
 	it.each([false, true])(
 		"does not claim skipped emails were sent when delivery failures are %s",

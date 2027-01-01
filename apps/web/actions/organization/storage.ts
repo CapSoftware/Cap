@@ -28,6 +28,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { getClientIp } from "@/lib/client-ip";
 import {
+	CustomStorageRateLimitedError,
 	type CustomStorageSaveRejection,
 	getCustomStorageSaveRejection,
 	logCustomStorageAttempt,
@@ -308,7 +309,11 @@ const getOrganizationBucket = async (
 	return bucket ?? null;
 };
 
-const getS3InputCredentials = async (input: S3ConfigInput) => {
+const getS3InputCredentials = async (
+	input: S3ConfigInput,
+): Promise<
+	{ accessKeyId: string; secretAccessKey: string } | { error: string }
+> => {
 	const hasAccessKeyId = input.accessKeyId.trim().length > 0;
 	const hasSecretAccessKey = input.secretAccessKey.trim().length > 0;
 
@@ -321,13 +326,14 @@ const getS3InputCredentials = async (input: S3ConfigInput) => {
 
 	const existingBucket = await getOrganizationBucket(input.organizationId);
 	if (!existingBucket) {
-		throw new Error("Access key ID and secret access key are required");
+		return { error: "Access key ID and secret access key are required" };
 	}
 
 	if (hasAccessKeyId || hasSecretAccessKey) {
-		throw new Error(
-			"Enter both access key ID and secret access key to change credentials",
-		);
+		return {
+			error:
+				"Enter both access key ID and secret access key to change credentials",
+		};
 	}
 
 	return {
@@ -402,7 +408,13 @@ export async function getOrganizationStorageSettings(
 	};
 }
 
-export async function saveOrganizationS3Config(input: S3ConfigInput) {
+// Expected refusals are returned, not thrown: production replaces thrown
+// action messages.
+type S3ConfigResult = { success: true } | { success: false; error: string };
+
+export async function saveOrganizationS3Config(
+	input: S3ConfigInput,
+): Promise<S3ConfigResult> {
 	const { user } = await requireOrganizationStorageManager(
 		input.organizationId,
 	);
@@ -422,7 +434,7 @@ export async function saveOrganizationS3Config(input: S3ConfigInput) {
 	}
 	if (await isDisallowedS3Endpoint(input.endpoint)) {
 		logAttempt("endpoint_not_allowed");
-		throw new Error(blockedS3EndpointMessage);
+		return { success: false, error: blockedS3EndpointMessage };
 	}
 	const rejection = await getCustomStorageSaveRejection({
 		user,
@@ -431,9 +443,11 @@ export async function saveOrganizationS3Config(input: S3ConfigInput) {
 	});
 	logAttempt(rejection?.reason ?? null);
 	if (rejection) {
-		throw new Error(rejection.message);
+		return { success: false, error: rejection.message };
 	}
 	const credentials = await getS3InputCredentials(input);
+	if ("error" in credentials)
+		return { success: false, error: credentials.error };
 	const encryptedConfig = {
 		provider: input.provider,
 		accessKeyId: await encrypt(credentials.accessKeyId),
@@ -445,18 +459,24 @@ export async function saveOrganizationS3Config(input: S3ConfigInput) {
 		organizationId: input.organizationId,
 	};
 
-	await db().transaction(async (tx) => {
-		await reserveCustomStorageSave(tx, user.id);
-		await tx
-			.update(s3Buckets)
-			.set({ active: false })
-			.where(eq(s3Buckets.organizationId, input.organizationId));
-		await tx.insert(s3Buckets).values({
-			id: S3Bucket.S3BucketId.make(nanoId()),
-			...encryptedConfig,
-			active: true,
+	try {
+		await db().transaction(async (tx) => {
+			await reserveCustomStorageSave(tx, user.id);
+			await tx
+				.update(s3Buckets)
+				.set({ active: false })
+				.where(eq(s3Buckets.organizationId, input.organizationId));
+			await tx.insert(s3Buckets).values({
+				id: S3Bucket.S3BucketId.make(nanoId()),
+				...encryptedConfig,
+				active: true,
+			});
 		});
-	});
+	} catch (error) {
+		if (error instanceof CustomStorageRateLimitedError)
+			return { success: false, error: error.message };
+		throw error;
+	}
 
 	revalidateStorageSettings();
 	return { success: true };
@@ -476,7 +496,7 @@ export async function removeOrganizationS3Config(
 
 export async function testOrganizationS3Config(
 	input: S3ConfigInput,
-): Promise<{ success: true } | { success: false; error: string }> {
+): Promise<S3ConfigResult> {
 	const { user } = await requireOrganizationStorageManager(
 		input.organizationId,
 	);
@@ -496,9 +516,11 @@ export async function testOrganizationS3Config(
 	});
 	if (!isPro) throw new Error(proRequiredMessage);
 	if (blocked) {
-		throw new Error(blockedS3EndpointMessage);
+		return { success: false, error: blockedS3EndpointMessage };
 	}
 	const credentials = await getS3InputCredentials(input);
+	if ("error" in credentials)
+		return { success: false, error: credentials.error };
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), 5000);
 	const s3Client = new S3Client({
@@ -517,7 +539,6 @@ export async function testOrganizationS3Config(
 		});
 		return { success: true };
 	} catch (error) {
-		// Returned, not thrown: production replaces thrown action messages.
 		return {
 			success: false,
 			error: getS3ConnectionErrorMessage(error, input.bucketName),

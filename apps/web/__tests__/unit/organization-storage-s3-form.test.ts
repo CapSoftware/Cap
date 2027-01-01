@@ -7,8 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationStorageSettings } from "@/actions/organization/storage";
 import { OrganizationStorageIntegrations } from "@/app/(org)/dashboard/settings/organization/integrations/storage-integrations";
 
+type S3ConfigResult = { success: true } | { success: false; error: string };
+
 const mocks = vi.hoisted(() => ({
 	refresh: vi.fn(),
+	saveOrganizationS3Config: vi.fn(
+		async (): Promise<S3ConfigResult> => ({ success: true }),
+	),
 	testOrganizationS3Config: vi.fn(
 		async (): Promise<
 			{ success: true } | { success: false; error: string }
@@ -24,7 +29,7 @@ vi.mock("@/actions/organization/storage", () => ({
 	getOrganizationGoogleDrivePickerToken: vi.fn(),
 	listOrganizationGoogleDriveFolders: vi.fn(),
 	removeOrganizationS3Config: vi.fn(),
-	saveOrganizationS3Config: vi.fn(),
+	saveOrganizationS3Config: mocks.saveOrganizationS3Config,
 	setOrganizationGoogleDriveLocation: vi.fn(),
 	setOrganizationStorageProvider: vi.fn(),
 	testOrganizationS3Config: mocks.testOrganizationS3Config,
@@ -85,6 +90,7 @@ const type = (input: HTMLInputElement, value: string) => {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	mocks.testOrganizationS3Config.mockClear();
+	mocks.saveOrganizationS3Config.mockClear();
 	mocks.refresh.mockReset();
 	mocks.refresh.mockImplementation(() => render(settings()));
 	container = document.createElement("div");
@@ -106,7 +112,7 @@ const values = [
 	"auto",
 ];
 
-const testConnection = async () => {
+const fillForm = async () => {
 	await render(settings());
 	await act(async () => button("S3-Compatible Storage").click());
 	await act(async () => {
@@ -114,6 +120,10 @@ const testConnection = async () => {
 			type(input, values[index] ?? "");
 		});
 	});
+};
+
+const testConnection = async () => {
+	await fillForm();
 	await act(async () => button("Test").click());
 };
 
@@ -126,6 +136,21 @@ describe("organization S3 storage form", () => {
 		await testConnection();
 
 		expect(toast.error).toHaveBeenCalledWith("Invalid Access Key ID");
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("shows why saving was refused", async () => {
+		mocks.saveOrganizationS3Config.mockResolvedValueOnce({
+			success: false,
+			error: "Custom storage endpoints must use https",
+		});
+		await fillForm();
+		await act(async () => button("Save").click());
+
+		expect(mocks.saveOrganizationS3Config).toHaveBeenCalledOnce();
+		expect(toast.error).toHaveBeenCalledWith(
+			"Custom storage endpoints must use https",
+		);
 		expect(toast.success).not.toHaveBeenCalled();
 	});
 
