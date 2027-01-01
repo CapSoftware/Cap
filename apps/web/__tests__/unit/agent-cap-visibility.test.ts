@@ -13,6 +13,12 @@ vi.mock("@/lib/sync-video-storage-names", () => ({
 
 const query = vi.fn();
 const videoId = Video.VideoId.make("video");
+// The proxy driver has no transactions; run the callback on the proxy itself.
+const proxy = drizzle(query);
+const client = {
+	transaction: <T>(callback: (tx: typeof proxy) => Promise<T>) =>
+		callback(proxy),
+};
 
 const videoUpdates = () =>
 	query.mock.calls.filter(([statement]) =>
@@ -31,7 +37,7 @@ const update = (isPublic: boolean) =>
 		}).pipe(
 			Effect.provideService(Database, {
 				use: <T>(cb: (db: never) => Promise<T>) =>
-					Effect.promise(() => cb(drizzle(query) as never)),
+					Effect.promise(() => cb(client as never)),
 			} as never),
 		),
 	);
@@ -69,15 +75,17 @@ describe("agent Cap visibility", () => {
 	it("clears the link access override when a Cap is made private", async () => {
 		await update(false);
 
-		const [[statement, params]] = videoUpdates();
-		expect(statement).toContain("JSON_MERGE_PATCH");
-		expect(params).toContain(JSON.stringify({ linkAccess: null }));
+		const updates = videoUpdates();
+		expect(updates).toHaveLength(1);
+		expect(updates[0]?.[0]).toContain("JSON_MERGE_PATCH");
+		expect(updates[0]?.[1]).toContain(JSON.stringify({ linkAccess: null }));
 	});
 
 	it("keeps the link access override when a Cap is made public", async () => {
 		await update(true);
 
-		const [[statement]] = videoUpdates();
-		expect(statement).not.toContain("JSON_MERGE_PATCH");
+		const updates = videoUpdates();
+		expect(updates).toHaveLength(1);
+		expect(updates[0]?.[0]).not.toContain("JSON_MERGE_PATCH");
 	});
 });
