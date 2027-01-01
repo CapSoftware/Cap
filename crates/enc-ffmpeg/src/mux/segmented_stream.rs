@@ -348,7 +348,7 @@ struct SegmentLedger {
     segment_tx: SegmentSender,
     init_notified: bool,
     cancelled: Arc<AtomicBool>,
-    last_in_progress_manifest_write: Mutex<Option<Instant>>,
+    last_in_progress_manifest_write: Mutex<Option<(Instant, ManifestSignature)>>,
 }
 
 impl MuxTarget for SegmentMux {
@@ -666,6 +666,8 @@ const MANIFEST_VERSION: u32 = 5;
 
 /// Recovery rediscovers fsynced segment files missing from a lagging manifest, so hot flushes need not rewrite it per segment.
 const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
+
+type ManifestSignature = (usize, u32, Duration, Option<u64>);
 
 #[derive(Serialize)]
 struct Manifest {
@@ -1664,15 +1666,32 @@ impl SegmentLedger {
                 manifest_path.display()
             );
         } else if !self.is_cancelled() {
-            *lock(&self.last_in_progress_manifest_write) = Some(Instant::now());
+            *lock(&self.last_in_progress_manifest_write) =
+                Some((Instant::now(), self.manifest_signature()));
         }
     }
 
+    fn manifest_signature(&self) -> ManifestSignature {
+        (
+            self.completed_segments.len(),
+            self.current_index,
+            self.completed_segments.iter().map(|s| s.duration).sum(),
+            self.completed_segments.iter().map(|s| s.file_size).sum(),
+        )
+    }
+
     fn write_in_progress_manifest_throttled(&self) {
+        let signature = self.manifest_signature();
         let last = *lock(&self.last_in_progress_manifest_write);
-        if last.is_none_or(|last| {
-            Instant::now().saturating_duration_since(last) >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
-        }) {
+        let due = match last {
+            None => true,
+            Some((written_at, last_signature)) => {
+                signature != last_signature
+                    && Instant::now().saturating_duration_since(written_at)
+                        >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
+            }
+        };
+        if due {
             self.write_in_progress_manifest();
         }
     }
@@ -4646,16 +4665,61 @@ mod tests {
         ledger.flush_pending_segments();
         let manifest_path = base_path.join("manifest.json");
         let first = std::fs::read(&manifest_path).unwrap();
+        let first_signature = ledger.manifest_signature();
         push_dummy_segment(&mut ledger, 2);
         ledger.flush_pending_segments();
         assert_eq!(std::fs::read(&manifest_path).unwrap(), first);
-        *lock(&ledger.last_in_progress_manifest_write) =
-            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *lock(&ledger.last_in_progress_manifest_write) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|written_at| (written_at, first_signature));
         ledger.flush_pending_segments();
         let retried = std::fs::read(&manifest_path).unwrap();
         assert_ne!(retried, first);
         let parsed: serde_json::Value = serde_json::from_slice(&retried).unwrap();
         assert_eq!(parsed["segments"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn flush_writes_unchanged_manifest_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut ledger = dummy_ledger(base_path.clone());
+        let manifest_path = base_path.join("manifest.json");
+        let mut seen: Option<(std::time::SystemTime, u64, Vec<u8>)> = None;
+        let mut flush = |ledger: &mut SegmentLedger| {
+            ledger.flush_pending_segments();
+            let metadata = std::fs::metadata(&manifest_path).unwrap();
+            let current = (
+                metadata.modified().unwrap(),
+                metadata.len(),
+                std::fs::read(&manifest_path).unwrap(),
+            );
+            let changed = seen.as_ref() != Some(&current);
+            if changed {
+                seen = Some(current);
+            }
+            changed
+        };
+        let mut writes = 0u32;
+        for _ in 0..3 {
+            writes += u32::from(flush(&mut ledger));
+        }
+        assert_eq!(writes, 1);
+        let written_signature = ledger.manifest_signature();
+        push_dummy_segment(&mut ledger, 1);
+        writes += u32::from(flush(&mut ledger));
+        assert_eq!(writes, 1);
+        *lock(&ledger.last_in_progress_manifest_write) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|written_at| (written_at, written_signature));
+        writes += u32::from(flush(&mut ledger));
+        assert_eq!(writes, 2);
+        let written_signature = ledger.manifest_signature();
+        *lock(&ledger.last_in_progress_manifest_write) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|written_at| (written_at, written_signature));
+        writes += u32::from(flush(&mut ledger));
+        assert_eq!(writes, 2);
     }
 
     #[test]

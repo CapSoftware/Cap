@@ -17,6 +17,8 @@ const MANIFEST_TYPE: &str = "m4s_segments";
 /// Recovery rediscovers fsynced segment files missing from a lagging manifest, so hot flushes need not rewrite it per segment.
 const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
 
+type ManifestSignature = (usize, u32, Duration, Option<u64>);
+
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(data)
@@ -100,7 +102,7 @@ pub struct FragmentManifestTracker {
     codec_info: CodecInfo,
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     init_notified: bool,
-    last_in_progress_manifest_write: Mutex<Option<Instant>>,
+    last_in_progress_manifest_write: Mutex<Option<(Instant, ManifestSignature)>>,
 }
 
 impl FragmentManifestTracker {
@@ -285,7 +287,8 @@ impl FragmentManifestTracker {
                 *self
                     .last_in_progress_manifest_write
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some((Instant::now(), self.manifest_signature()));
             }
             Err(e) => {
                 tracing::warn!(
@@ -296,14 +299,30 @@ impl FragmentManifestTracker {
         }
     }
 
+    fn manifest_signature(&self) -> ManifestSignature {
+        (
+            self.completed_segments.len(),
+            self.current_index,
+            self.completed_segments.iter().map(|s| s.duration).sum(),
+            self.completed_segments.iter().map(|s| s.file_size).sum(),
+        )
+    }
+
     fn write_in_progress_manifest_throttled(&self) {
+        let signature = self.manifest_signature();
         let last = *self
             .last_in_progress_manifest_write
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if last.is_none_or(|last| {
-            Instant::now().saturating_duration_since(last) >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
-        }) {
+        let due = match last {
+            None => true,
+            Some((written_at, last_signature)) => {
+                signature != last_signature
+                    && Instant::now().saturating_duration_since(written_at)
+                        >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
+            }
+        };
+        if due {
             self.write_in_progress_manifest();
         }
     }
@@ -662,6 +681,7 @@ mod tests {
         tracker.write_initial_manifest();
         let manifest_path = base.join("manifest.json");
         let initial = std::fs::read(&manifest_path).unwrap();
+        let initial_signature = tracker.manifest_signature();
         tracker.completed_segments.push(VideoSegmentInfo {
             path: base.join("segment_001.m4s"),
             index: 1,
@@ -674,13 +694,23 @@ mod tests {
         *tracker
             .last_in_progress_manifest_write
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|written_at| (written_at, initial_signature));
         tracker.flush_pending_segments();
-        let retried: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        let retried_bytes = std::fs::read(&manifest_path).unwrap();
+        let retried: serde_json::Value = serde_json::from_slice(&retried_bytes).unwrap();
         assert_eq!(retried["segments"][0]["is_complete"], true);
         assert_eq!(retried["segments"].as_array().unwrap().len(), 2);
+        let written_signature = tracker.manifest_signature();
+        *tracker
+            .last_in_progress_manifest_write
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|written_at| (written_at, written_signature));
+        tracker.flush_pending_segments();
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), retried_bytes);
     }
 
     #[test]

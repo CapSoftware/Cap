@@ -24,6 +24,8 @@ const MANIFEST_VERSION: u32 = 2;
 /// Recovery probes completed .m4s files on disk, so hot flushes need not rewrite the whole manifest per segment.
 const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
 
+type ManifestSignature = (usize, u32, Duration, Option<u64>);
+
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(data)
@@ -82,7 +84,7 @@ struct AudioSegmentMux {
 
     segment_tx: SegmentSender,
     init_notified: bool,
-    last_in_progress_manifest_write: Mutex<Option<(Instant, usize)>>,
+    last_in_progress_manifest_write: Mutex<Option<(Instant, ManifestSignature)>>,
 }
 
 impl MuxTarget for AudioSegmentMux {
@@ -478,7 +480,7 @@ impl AudioSegmentMux {
                     .last_in_progress_manifest_write
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                    Some((Instant::now(), self.completed_segments.len()));
+                    Some((Instant::now(), self.manifest_signature()));
             }
             Err(e) => {
                 tracing::warn!(
@@ -489,17 +491,31 @@ impl AudioSegmentMux {
         }
     }
 
+    fn manifest_signature(&self) -> ManifestSignature {
+        (
+            self.completed_segments.len(),
+            self.current_index,
+            self.completed_segments.iter().map(|s| s.duration).sum(),
+            self.completed_segments.iter().map(|s| s.file_size).sum(),
+        )
+    }
+
     fn write_in_progress_manifest_throttled(&self) {
+        let signature = self.manifest_signature();
         let last = *self
             .last_in_progress_manifest_write
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // The first segment's listed duration excludes AAC priming only this encoder knows, so list it promptly.
-        let due = last.is_none_or(|(written_at, listed)| {
-            listed == 0
-                || Instant::now().saturating_duration_since(written_at)
-                    >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
-        });
+        let due = match last {
+            None => true,
+            Some((written_at, last_signature)) => {
+                signature != last_signature
+                    && (last_signature.0 == 0 && signature.0 >= 1
+                        || Instant::now().saturating_duration_since(written_at)
+                            >= IN_PROGRESS_MANIFEST_MIN_INTERVAL)
+            }
+        };
         if due {
             self.write_in_progress_manifest();
         }
@@ -1144,7 +1160,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
                 .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
-                .map(|written_at| (written_at, 1));
+                .map(|written_at| (written_at, (1, 2, Duration::from_secs(3), Some(10))));
             mux.flush_pending_segments();
         });
         let manifest: serde_json::Value =
@@ -1156,5 +1172,68 @@ mod tests {
             .filter(|segment| segment["is_complete"].as_bool().unwrap())
             .count();
         assert_eq!(complete, 2);
+    }
+
+    #[test]
+    fn audio_manifest_writes_once_before_first_segment_closes() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = DashAudioSegmentEncoder::init(
+            base_path.clone(),
+            test_audio_info(),
+            DashAudioSegmentEncoderConfig::default(),
+        )
+        .unwrap();
+        let manifest_path = base_path.join("manifest.json");
+        let metadata = std::fs::metadata(&manifest_path).unwrap();
+        let mut seen: Option<(std::time::SystemTime, u64, Vec<u8>)> = Some((
+            metadata.modified().unwrap(),
+            metadata.len(),
+            std::fs::read(&manifest_path).unwrap(),
+        ));
+        let mut flush = |encoder: &mut DashAudioSegmentEncoder| {
+            encoder.mux.with_target(|mux| mux.flush_pending_segments());
+            let metadata = std::fs::metadata(&manifest_path).unwrap();
+            let current = (
+                metadata.modified().unwrap(),
+                metadata.len(),
+                std::fs::read(&manifest_path).unwrap(),
+            );
+            let changed = seen.as_ref() != Some(&current);
+            if changed {
+                seen = Some(current);
+            }
+            changed
+        };
+        let mut writes = 1u32;
+        for _ in 0..5 {
+            writes += u32::from(flush(&mut encoder));
+        }
+        assert_eq!(writes, 1);
+        encoder.mux.with_target(|mux| {
+            mux.completed_segments.push(AudioSegmentInfo {
+                path: base_path.join("segment_001.m4s"),
+                index: 1,
+                duration: Duration::from_secs(3),
+                file_size: Some(10),
+            });
+            mux.current_index = 2;
+        });
+        writes += u32::from(flush(&mut encoder));
+        assert_eq!(writes, 2);
+        for _ in 0..3 {
+            writes += u32::from(flush(&mut encoder));
+        }
+        assert_eq!(writes, 2);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        let complete = manifest["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|segment| segment["is_complete"].as_bool().unwrap())
+            .count();
+        assert_eq!(complete, 1);
     }
 }
