@@ -186,18 +186,40 @@ it("lets you retry a rejected field while another one is still saving", async ()
 	]);
 });
 
-it("keeps a newer change to a field when the older one is rejected", async () => {
-	const firstSave = Promise.withResolvers<{ success: boolean }>();
-	const secondSave = Promise.withResolvers<{ success: boolean }>();
-	mocks.save.mockReturnValueOnce(firstSave.promise);
-	mocks.save.mockReturnValueOnce(secondSave.promise);
+it("shows the newest change to a field that has not been rejected", async () => {
+	const saves = Array.from({ length: 4 }, () =>
+		Promise.withResolvers<{ success: boolean }>(),
+	);
+	for (const save of saves) mocks.save.mockReturnValueOnce(save.promise);
+	const finish = (index: number, success: boolean) =>
+		act(async () => saves[index]?.resolve({ success }));
 	await openDialog();
 
-	await edit("Title", "Draft");
+	for (const title of ["First", "Second", "First"]) {
+		await edit("Title", title);
+		await act(async () => field("Subtitle").focus());
+	}
+	await edit("Subtitle", "Everything we shipped");
+	await act(async () => field("Button label").focus());
+
+	await finish(0, false);
+	expect(field("Title").value).toBe("First");
+	await finish(1, true);
+	expect(field("Title").value).toBe("First");
+	await finish(2, false);
+	expect(field("Title").value).toBe("Second");
+	await finish(3, true);
+	expect(field("Subtitle").value).toBe("Everything we shipped");
+});
+
+it("keeps what you are typing when an earlier save of that field is rejected", async () => {
+	const titleSave = Promise.withResolvers<{ success: boolean }>();
+	mocks.save.mockReturnValueOnce(titleSave.promise);
+	await openDialog();
+
+	await edit("Title", "Launch videos");
 	await act(async () => field("Subtitle").focus());
-	await edit("Title", "Final");
-	await act(async () => field("Subtitle").focus());
-	await act(async () => firstSave.resolve({ success: false }));
-	expect(field("Title").value).toBe("Final");
-	await act(async () => secondSave.resolve({ success: true }));
+	await edit("Title", "Launch videos 2027");
+	await act(async () => titleSave.resolve({ success: false }));
+	expect(field("Title").value).toBe("Launch videos 2027");
 });

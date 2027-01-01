@@ -20,7 +20,7 @@ import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
 import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
 import { faUpload } from "@fortawesome/free-solid-svg-icons/faUpload";
 import clsx from "clsx";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { useCopyCollectionLink } from "@/lib/public-collection-client";
 import {
@@ -408,13 +408,11 @@ function TextField({
 	onCommit: (value: string) => void;
 }) {
 	const id = useId();
-	const [draft, setDraft] = useState(value);
-
-	useEffect(() => setDraft(value), [value]);
+	const [typed, setTyped] = useState<string>();
 
 	const commit = () => {
-		const next = draft.trim();
-		setDraft(next);
+		const next = typed?.trim() ?? value;
+		setTyped(undefined);
 		if (next === value) return;
 		onCommit(next);
 	};
@@ -427,10 +425,10 @@ function TextField({
 			<Input
 				id={id}
 				type="text"
-				value={draft}
+				value={typed ?? value}
 				placeholder={placeholder}
 				maxLength={maxLength}
-				onChange={(e) => setDraft(e.target.value)}
+				onChange={(e) => setTyped(e.target.value)}
 				onBlur={commit}
 				onKeyDown={(e) => {
 					if (e.key === "Enter") e.currentTarget.blur();

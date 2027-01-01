@@ -6,7 +6,7 @@ import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
 import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
 import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
 import { faSliders } from "@fortawesome/free-solid-svg-icons/faSliders";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -23,7 +23,10 @@ import { CollectionShareDialog } from "./CollectionShareDialog";
 type PublicPageSettings = PublicCollection.PublicPageSettings;
 type PublicPageSettingsUpdate = PublicCollection.PublicPageSettingsUpdate;
 
-const saveKey = (collectionId: string) => ["collection-share", collectionId];
+interface Update {
+	public?: boolean;
+	settings?: PublicPageSettingsUpdate;
+}
 
 interface CollectionShareControlProps {
 	kind: "folder" | "space";
@@ -44,38 +47,30 @@ export const CollectionShareControl = ({
 }: CollectionShareControlProps) => {
 	const router = useRouter();
 	const rpc = useRpcClient();
-	const queryClient = useQueryClient();
 	const { setUpgradeModalOpen } = useDashboardContext();
 	const { url, copied, copy } = useCopyCollectionLink(collectionId);
 	const displayUrl = url.replace(/^https?:\/\//, "");
 
 	const [pub, setPub] = useState(isPublic);
-	const [draft, setDraft] = useState(() =>
+	const [saved, setSaved] = useState(() =>
 		PublicCollection.resolvePublicPageSettings(settings),
+	);
+	const [unsaved, setUnsaved] = useState<PublicPageSettingsUpdate[]>([]);
+	const shownSettings: Required<PublicPageSettings> = Object.assign(
+		{},
+		saved,
+		...unsaved,
 	);
 	const [open, setOpen] = useState(false);
 
 	useEffect(() => setPub(isPublic), [isPublic]);
-	useEffect(() => {
-		if (queryClient.isMutating({ mutationKey: saveKey(collectionId) })) return;
-		setDraft(PublicCollection.resolvePublicPageSettings(settings));
-	}, [settings, queryClient, collectionId]);
+	useEffect(
+		() => setSaved(PublicCollection.resolvePublicPageSettings(settings)),
+		[settings],
+	);
 
-	const onError = (
-		error: unknown,
-		rejected: { settings?: PublicPageSettingsUpdate },
-	) => {
+	const onError = (error: unknown) => {
 		setPub(isPublic);
-		const rejectedValues = new Map(Object.entries(rejected.settings ?? {}));
-		const savedSettings = PublicCollection.resolvePublicPageSettings(settings);
-		setDraft((prev) => {
-			const shown = new Map(Object.entries(prev));
-			const reverted = Object.entries(savedSettings).filter(
-				([key]) => rejectedValues.get(key) === shown.get(key),
-			);
-			return { ...prev, ...Object.fromEntries(reverted) };
-		});
-		router.refresh();
 		toast.error(
 			getClientErrorMessage(
 				error,
@@ -83,18 +78,19 @@ export const CollectionShareControl = ({
 			),
 		);
 	};
-	const onSuccess = () => router.refresh();
-	const saveInOrder = {
-		mutationKey: saveKey(collectionId),
-		scope: { id: saveKey(collectionId).join() },
+	const onSuccess = (_data: unknown, { settings: patch }: Update) => {
+		setSaved((prev) => ({ ...prev, ...patch }));
+		router.refresh();
 	};
+	const onSettled = (
+		_data: unknown,
+		_error: unknown,
+		{ settings: patch }: Update,
+	) => setUnsaved((prev) => prev.filter((other) => other !== patch));
+	const scope = { id: `collection-share-${collectionId}` };
 
 	const folderMutation = useEffectMutation({
-		...saveInOrder,
-		mutationFn: (data: {
-			public?: boolean;
-			settings?: PublicPageSettingsUpdate;
-		}) =>
+		mutationFn: (data: Update) =>
 			rpc.FolderUpdate({
 				id: collectionId as Folder.FolderId,
 				public: data.public,
@@ -102,14 +98,12 @@ export const CollectionShareControl = ({
 			}),
 		onSuccess,
 		onError,
+		onSettled,
+		scope,
 	});
 
 	const spaceMutation = useMutation({
-		...saveInOrder,
-		mutationFn: async (data: {
-			public?: boolean;
-			settings?: PublicPageSettingsUpdate;
-		}) => {
+		mutationFn: async (data: Update) => {
 			const result = await setSpaceCollectionVisibility({
 				spaceId: collectionId,
 				public: data.public,
@@ -119,12 +113,11 @@ export const CollectionShareControl = ({
 		},
 		onSuccess,
 		onError,
+		onSettled,
+		scope,
 	});
 
-	const persist = (data: {
-		public?: boolean;
-		settings?: PublicPageSettingsUpdate;
-	}) =>
+	const persist = (data: Update) =>
 		kind === "folder"
 			? folderMutation.mutate(data)
 			: spaceMutation.mutate(data);
@@ -170,11 +163,11 @@ export const CollectionShareControl = ({
 		persist({ public: false });
 	};
 
-	// Optimistically merge into the local draft but persist only the patch —
+	// Show the patch right away but persist only the patch —
 	// the server merges it into the stored settings, so a concurrent logo
 	// upload (or another in-flight patch) is never overwritten.
 	const updateSettings = (patch: PublicPageSettingsUpdate) => {
-		setDraft((prev) => ({ ...prev, ...patch }));
+		setUnsaved((prev) => [...prev, patch]);
 		persist({ settings: patch });
 	};
 
@@ -189,7 +182,7 @@ export const CollectionShareControl = ({
 			isPublic={pub}
 			isPro={isPro}
 			isPending={isPending}
-			settings={draft}
+			settings={shownSettings}
 			onTogglePublic={handleTogglePublic}
 			onUpdateSettings={updateSettings}
 			onUploadLogo={(file) => logoMutation.mutate(file)}
