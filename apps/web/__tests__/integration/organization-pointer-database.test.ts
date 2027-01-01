@@ -8,7 +8,7 @@ import {
 	CurrentUser,
 	type Folder,
 	Organisation,
-	type Space,
+	Space,
 	User,
 } from "@cap/web-domain";
 import { and, eq } from "drizzle-orm";
@@ -86,7 +86,7 @@ const { Extensions } = await import(
 const { deleteOrganizationMembership } = await import(
 	"@/lib/organization-member-removal"
 );
-const { getDashboardData } = await import(
+const { getDashboardData, getDashboardSpacesData } = await import(
 	"@/app/(org)/dashboard/dashboard-data"
 );
 const { Folders } = await import("@cap/web-backend/src/Folders/index");
@@ -540,6 +540,41 @@ describe.runIf(Boolean(databaseUrl))(
 
 			expect(data.activeOrganizationId).toBeNull();
 			expect(await ownedOrganizationsOf(userId)).toEqual([]);
+		});
+
+		it("loads the sharing choices of the requested organization instead of the active one", async () => {
+			const activeOrgId = await createOrganization(null);
+			const teamOrgId = await createOrganization(null);
+			const outsideOrgId = await createOrganization(null);
+			const userId = await createUser(activeOrgId);
+			await addMember(activeOrgId, userId);
+			await addMember(teamOrgId, userId);
+			const [user] = await database()
+				.select()
+				.from(Db.users)
+				.where(eq(Db.users.id, userId));
+			if (!user) throw new Error("Missing user.");
+			const teamSpaceId = Space.SpaceId.make(id());
+			await database()
+				.insert(Db.spaces)
+				.values([
+					{
+						id: teamSpaceId,
+						name: "Team space",
+						organizationId: teamOrgId,
+						createdById: userId,
+					},
+					{
+						id: Space.SpaceId.make(id()),
+						name: "Other space",
+						organizationId: activeOrgId,
+						createdById: userId,
+					},
+				]);
+
+			const spaces = await getDashboardSpacesData(user, teamOrgId);
+			expect(spaces.map((space) => space.id)).toEqual([teamOrgId, teamSpaceId]);
+			expect(await getDashboardSpacesData(user, outsideOrgId)).toEqual([]);
 		});
 
 		it("still creates root folders in an organization the user belongs to", async () => {

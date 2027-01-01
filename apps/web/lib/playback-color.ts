@@ -63,6 +63,7 @@ export async function applyPlaybackColor(
 	signal.throwIfAborted();
 	const space = await playbackColor(file, signal).catch(() => undefined);
 	signal.throwIfAborted();
+	if (["pq", "hlg"].includes(space?.transfer ?? "")) return "hdr";
 	if (!space || !isSdr(space) || space.fullRange == null) return;
 	const config = await track.getDecoderConfig();
 	signal.throwIfAborted();
