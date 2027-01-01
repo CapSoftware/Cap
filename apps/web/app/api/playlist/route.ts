@@ -58,6 +58,7 @@ import {
 export const dynamic = "force-dynamic";
 
 const MAX_LEGACY_PLAYLIST_URIS = 10_000;
+const MAX_LEGACY_PLAYLIST_PAGES = 100;
 
 const GetPlaylistParams = Schema.Struct({
 	videoId: Video.VideoId,
@@ -847,22 +848,48 @@ const getPlaylistResponse = (
 				return yield* Effect.fail(new HttpApiError.NotFound());
 			}
 
+			const isMalformedPage = (
+				candidate: {
+					Contents?: { Key?: string }[];
+					IsTruncated?: boolean;
+					NextContinuationToken?: string;
+				},
+				tokenUsed: string | undefined,
+			) =>
+				candidate.Contents?.some(
+					(object) => !(object.Key ?? "").startsWith(prefix),
+				) ||
+				(candidate.IsTruncated &&
+					(!candidate.NextContinuationToken ||
+						candidate.NextContinuationToken === tokenUsed ||
+						(candidate.Contents?.length ?? 0) === 0));
+
 			let page = yield* bucket.listObjects({
 				prefix,
 				maxKeys: 1000,
 			});
 			const contents = [...(page.Contents ?? [])];
-			if (contents.length > MAX_LEGACY_PLAYLIST_URIS) {
+			let pagesFetched = 1;
+			if (
+				isMalformedPage(page, undefined) ||
+				contents.length > MAX_LEGACY_PLAYLIST_URIS
+			) {
 				return yield* Effect.fail(new HttpApiError.BadRequest());
 			}
 			while (page.IsTruncated && page.NextContinuationToken) {
+				const tokenUsed = page.NextContinuationToken;
+				pagesFetched += 1;
 				page = yield* bucket.listObjects({
 					prefix,
 					maxKeys: 1000,
-					continuationToken: page.NextContinuationToken,
+					continuationToken: tokenUsed,
 				});
 				contents.push(...(page.Contents ?? []));
-				if (contents.length > MAX_LEGACY_PLAYLIST_URIS) {
+				if (
+					isMalformedPage(page, tokenUsed) ||
+					contents.length > MAX_LEGACY_PLAYLIST_URIS ||
+					(pagesFetched >= MAX_LEGACY_PLAYLIST_PAGES && page.IsTruncated)
+				) {
 					return yield* Effect.fail(new HttpApiError.BadRequest());
 				}
 			}

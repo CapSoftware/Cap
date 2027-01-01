@@ -13,6 +13,12 @@ const mocks = vi.hoisted(() => ({
 		outputKey?: string;
 	},
 	headFails: false,
+	listMode: "stored" as
+		| "stored"
+		| "emptyTruncated"
+		| "repeatedToken"
+		| "outsidePrefix"
+		| "singleKeyPages",
 	head: vi.fn(),
 	sign: vi.fn(),
 	list: vi.fn(),
@@ -88,6 +94,38 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 								{ Key: prefix, LastModified: mocks.manifestModifiedAt },
 							],
 							IsTruncated: false,
+							KeyCount: 1,
+						};
+					}
+					if (mocks.listMode === "emptyTruncated") {
+						return {
+							Contents: [],
+							IsTruncated: true,
+							NextContinuationToken: "next",
+							KeyCount: 0,
+						};
+					}
+					if (mocks.listMode === "repeatedToken") {
+						return {
+							Contents: [{ Key: `${prefix ?? ""}seg-0.ts`, Size: 100 }],
+							IsTruncated: true,
+							NextContinuationToken: "repeat",
+							KeyCount: 1,
+						};
+					}
+					if (mocks.listMode === "outsidePrefix") {
+						return {
+							Contents: [{ Key: "owner/recording/audio/seg-0.ts", Size: 100 }],
+							IsTruncated: false,
+							KeyCount: 1,
+						};
+					}
+					if (mocks.listMode === "singleKeyPages") {
+						const index = continuationToken ? Number(continuationToken) + 1 : 0;
+						return {
+							Contents: [{ Key: `${prefix ?? ""}seg-${index}.ts`, Size: 100 }],
+							IsTruncated: true,
+							NextContinuationToken: String(index + 1),
 							KeyCount: 1,
 						};
 					}
@@ -218,6 +256,7 @@ describe("legacy playlist pagination", () => {
 		mocks.storedPlaylist = "";
 		mocks.customBucket = true;
 		mocks.source = { type: "desktopSegments" };
+		mocks.listMode = "stored";
 		mocks.headFails = false;
 		mocks.head.mockClear();
 		mocks.sign.mockClear();
@@ -252,6 +291,42 @@ describe("legacy playlist pagination", () => {
 		expect(mocks.sign).not.toHaveBeenCalled();
 	});
 
+	it("fails a legacy listing that returns empty truncated pages", async () => {
+		mocks.listMode = "emptyTruncated";
+		const response = await request("video");
+		expect(response.status).toBe(400);
+		expect(mocks.list.mock.calls.length).toBe(1);
+		expect(mocks.head).not.toHaveBeenCalled();
+		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+
+	it("fails a legacy listing that repeats a continuation token", async () => {
+		mocks.listMode = "repeatedToken";
+		const response = await request("video");
+		expect(response.status).toBe(400);
+		expect(mocks.list.mock.calls.length).toBe(2);
+		expect(mocks.head).not.toHaveBeenCalled();
+		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+
+	it("fails a legacy listing containing a key outside the prefix", async () => {
+		mocks.listMode = "outsidePrefix";
+		const response = await request("video");
+		expect(response.status).toBe(400);
+		expect(mocks.list.mock.calls.length).toBe(1);
+		expect(mocks.head).not.toHaveBeenCalled();
+		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+
+	it("fails a legacy listing that needs more than 100 pages", async () => {
+		mocks.listMode = "singleKeyPages";
+		const response = await request("video");
+		expect(response.status).toBe(400);
+		expect(mocks.list.mock.calls.length).toBe(100);
+		expect(mocks.head).not.toHaveBeenCalled();
+		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+
 	it("propagates a HEAD failure and recovers on the next request", async () => {
 		freshLegacyKeys(3);
 		mocks.headFails = true;
@@ -278,6 +353,7 @@ describe("playlist no-store headers", () => {
 		mocks.storedPlaylist = "";
 		mocks.customBucket = true;
 		mocks.source = { type: "desktopSegments" };
+		mocks.listMode = "stored";
 		mocks.headFails = false;
 		mocks.head.mockClear();
 		mocks.sign.mockClear();
