@@ -94,7 +94,7 @@ import {
 	SOCIAL_REFERRER_DOMAINS,
 } from "@/lib/social-crawlers";
 import { getSpaceUpNext } from "@/lib/space-up-next";
-import { transcribeVideo } from "@/lib/transcribe";
+import { reopenSkippedTranscription, transcribeVideo } from "@/lib/transcribe";
 import {
 	areViewerDownloadsEnabled,
 	canUserDownloadVideo,
@@ -1056,10 +1056,17 @@ async function AuthorizedContent({
 
 	if (
 		transcriptionGenerationAvailable &&
+		video.transcriptionStatus === "SKIPPED"
+	) {
+		await reopenSkippedTranscription(videoId);
+		video.transcriptionStatus = null;
+	}
+
+	if (
+		transcriptionGenerationAvailable &&
 		!hasActiveUpload &&
 		video.transcriptionStatus !== "COMPLETE" &&
 		video.transcriptionStatus !== "PROCESSING" &&
-		video.transcriptionStatus !== "SKIPPED" &&
 		video.transcriptionStatus !== "NO_AUDIO" &&
 		video.transcriptionStatus !== "ERROR"
 	) {

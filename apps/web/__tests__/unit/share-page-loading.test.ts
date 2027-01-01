@@ -27,6 +27,10 @@ const mocks = vi.hoisted(() => ({
 		name: string;
 		organizationId: string;
 	}[],
+	assemblyApiKey: undefined as string | undefined,
+	rules: {} as { disableTranscript?: boolean },
+	reopenSkipped: vi.fn(async () => {}),
+	transcribe: vi.fn(async () => ({ success: true, message: "" })),
 	organizationDomains: {} as Record<
 		string,
 		{ customDomain: string; domainVerified: Date }
@@ -37,7 +41,10 @@ vi.mock("@cap/database", () => ({ db: () => ({ select: mocks.select }) }));
 vi.mock("@cap/database/auth/session", () => ({ getCurrentUser: mocks.user }));
 vi.mock("@cap/env", () => ({
 	buildEnv: mocks.buildEnv,
-	serverEnv: () => ({ CAP_AWS_BUCKET_URL: "https://media.example.com" }),
+	serverEnv: () => ({
+		CAP_AWS_BUCKET_URL: "https://media.example.com",
+		ASSEMBLY_API_KEY: mocks.assemblyApiKey,
+	}),
 }));
 vi.mock("@cap/ui", () => ({ Logo: () => null }));
 vi.mock("@cap/utils", () => ({ userIsPro: () => mocks.ownerIsPro }));
@@ -52,7 +59,7 @@ vi.mock("@cap/web-backend", () => ({
 				})(effect)
 			: effect,
 	resolveEffectiveVideoRules: () => ({
-		settings: {},
+		settings: mocks.rules,
 		hasInheritedPassword: false,
 		inheritedPasswordSources: [],
 		inheritedSettings: {},
@@ -123,7 +130,10 @@ vi.mock("@/lib/share-web-url", () => ({
 	resolveRestrictedShareRedirect: mocks.restrictedRedirect,
 	resolveForeignShareRedirect: mocks.foreignRedirect,
 }));
-vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
+vi.mock("@/lib/transcribe", () => ({
+	reopenSkippedTranscription: mocks.reopenSkipped,
+	transcribeVideo: mocks.transcribe,
+}));
 vi.mock("@/lib/video-download-permissions", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("@/lib/video-download-permissions")
@@ -230,6 +240,7 @@ async function renderAuthorizedContent() {
 				callToActionSource: string | null;
 				workspaceCallToAction: { label: string; url: string } | null;
 				orgSettings: Record<string, unknown> | null;
+				transcriptionStatus: string | null;
 			};
 		}>;
 	}>;
@@ -253,6 +264,8 @@ describe("share page loading", () => {
 		mocks.ownerIsPro = false;
 		mocks.sharedOrganizations = [];
 		mocks.organizationDomains = {};
+		mocks.assemblyApiKey = undefined;
+		mocks.rules = {};
 		arrangeRows([createVideo()]);
 	});
 
@@ -491,6 +504,23 @@ describe("share page loading", () => {
 			{ id: "shared", name: "Shared team" },
 		]);
 		expect(mocks.select).toHaveBeenCalledTimes(3);
+	});
+
+	it("transcribes a skipped Cap once transcripts are back on, not before", async () => {
+		mocks.assemblyApiKey = "synthetic";
+		mocks.rules = { disableTranscript: true };
+		arrangeRows([{ ...createVideo(), transcriptionStatus: "SKIPPED" }]);
+		const off = await renderAuthorizedContent();
+		expect(off.props.children.props.data.transcriptionStatus).toBe("SKIPPED");
+		expect(mocks.reopenSkipped).not.toHaveBeenCalled();
+		expect(mocks.transcribe).not.toHaveBeenCalled();
+
+		mocks.rules = {};
+		arrangeRows([{ ...createVideo(), transcriptionStatus: "SKIPPED" }]);
+		const on = await renderAuthorizedContent();
+		expect(on.props.children.props.data.transcriptionStatus).toBeNull();
+		expect(mocks.reopenSkipped).toHaveBeenCalledOnce();
+		expect(mocks.transcribe).toHaveBeenCalledOnce();
 	});
 
 	it("does not expose videos belonging to a deleted organization", async () => {

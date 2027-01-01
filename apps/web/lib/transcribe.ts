@@ -41,6 +41,17 @@ const getAffectedRows = (result: unknown) => {
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 };
 
+/** Skipped only records that transcripts were off at the time, so it is
+ * cleared once they are on again. */
+export async function reopenSkippedTranscription(videoId: Video.VideoId) {
+	await db()
+		.update(videos)
+		.set({ transcriptionStatus: null })
+		.where(
+			and(eq(videos.id, videoId), eq(videos.transcriptionStatus, "SKIPPED")),
+		);
+}
+
 export async function transcribeVideo(
 	videoId: Video.VideoId,
 	userId: string,

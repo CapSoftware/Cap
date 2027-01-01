@@ -55,7 +55,7 @@ import {
 } from "@/lib/share-playback";
 import { buildShareVideoMetadata } from "@/lib/share-video-metadata";
 import { isVideoOverShareableLinkLimit } from "@/lib/shareable-link-quota";
-import { transcribeVideo } from "@/lib/transcribe";
+import { reopenSkippedTranscription, transcribeVideo } from "@/lib/transcribe";
 import { withoutCreatorClient } from "@/lib/viewer-video-metadata";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import { EmbedVideo } from "./_components/EmbedVideo";
@@ -339,7 +339,6 @@ async function EmbedContent({
 		!rules.settings.disableTranscript &&
 		video.transcriptionStatus !== "COMPLETE" &&
 		video.transcriptionStatus !== "PROCESSING" &&
-		video.transcriptionStatus !== "SKIPPED" &&
 		video.transcriptionStatus !== "NO_AUDIO" &&
 		video.transcriptionStatus !== "ERROR";
 	if (shouldTranscribe) {
@@ -348,6 +347,8 @@ async function EmbedContent({
 				const enabled = videoOwner
 					? await isAiGenerationEnabled(videoOwner)
 					: false;
+				if (video.transcriptionStatus === "SKIPPED")
+					await reopenSkippedTranscription(video.id);
 				await transcribeVideo(video.id, video.ownerId, enabled);
 			} catch (error) {
 				console.error(
