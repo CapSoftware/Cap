@@ -417,10 +417,7 @@ fn recording_item(path: PathBuf, meta: RecordingMeta, sort_time_millis: f64) -> 
 /// Recordings only: `list_screenshots` is a separate command behind a separate
 /// settings page.
 pub fn list_recordings_in(dirs: &[PathBuf]) -> Vec<RecordingItem> {
-    scanned_recordings_full_in(dirs, &|_| true)
-        .into_iter()
-        .map(ScannedRecording::into_item)
-        .collect()
+    scanned_parallel_in(dirs, |recording| Some(recording.into_item()))
 }
 
 fn recording_items_in(dirs: &[PathBuf]) -> impl Iterator<Item = RecordingItem> {
@@ -513,6 +510,16 @@ fn scanned_recordings_full_in(
     dirs: &[PathBuf],
     keep: &(dyn Fn(&ScannedRecording) -> bool + Sync),
 ) -> Vec<ScannedRecording> {
+    scanned_parallel_in(dirs, |recording| keep(&recording).then_some(recording))
+}
+
+fn scanned_parallel_in<T>(
+    dirs: &[PathBuf],
+    map: impl Fn(ScannedRecording) -> Option<T> + Sync,
+) -> Vec<T>
+where
+    T: Send,
+{
     let paths = scanned_paths_in(dirs);
     if paths.is_empty() {
         return Vec::new();
@@ -526,12 +533,11 @@ fn scanned_recordings_full_in(
             .into_iter()
             .filter_map(|(path, sort_time_millis)| {
                 let meta = RecordingMeta::load_for_project(&path).ok()?;
-                let recording = ScannedRecording {
+                map(ScannedRecording {
                     path,
                     meta,
                     sort_time_millis,
-                };
-                keep(&recording).then_some(recording)
+                })
             })
             .collect();
     }
@@ -540,17 +546,16 @@ fn scanned_recordings_full_in(
             .iter()
             .filter_map(|(path, sort_time_millis)| {
                 let meta = RecordingMeta::load_for_project(path).ok()?;
-                let recording = ScannedRecording {
+                map(ScannedRecording {
                     path: path.clone(),
                     meta,
                     sort_time_millis: *sort_time_millis,
-                };
-                keep(&recording).then_some(recording)
+                })
             })
             .collect::<Vec<_>>()
     };
     let chunk_size = paths.len().div_ceil(threads);
-    let mut chunks: Vec<Vec<ScannedRecording>> = (0..paths.len().div_ceil(chunk_size))
+    let mut chunks: Vec<Vec<T>> = (0..paths.len().div_ceil(chunk_size))
         .map(|_| Vec::new())
         .collect();
     let mut failed: Vec<usize> = Vec::new();
@@ -602,7 +607,11 @@ pub fn find_incomplete_recordings_in(
     dirs: &[PathBuf],
     active_recording: Option<&Path>,
 ) -> Vec<IncompleteRecordingItem> {
+    let keep_lock = std::sync::Mutex::new(());
     scanned_recordings_full_in(dirs, &|recording| {
+        let _guard = keep_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let status = recording.status();
         (matches!(
             status,
@@ -4168,6 +4177,8 @@ mod tests {
         active_recording: Option<&Path>,
     ) -> Vec<IncompleteRecordingItem> {
         recording_items_in(dirs)
+            .collect::<Vec<_>>()
+            .into_iter()
             .filter(|item| {
                 matches!(
                     item.status,
@@ -4246,6 +4257,26 @@ mod tests {
 
         let all = scanned_recordings_full_in(dirs, &|_| true);
         assert_eq!(all.len(), 2);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn full_listing_matches_serial_listing() {
+        let root = temp_dir("full-listing-parity");
+        let recordings = root.join("recordings");
+        std::fs::create_dir_all(&recordings).unwrap();
+        write_studio_bundle(&recordings, "older", 1);
+        next_timestamp();
+        write_studio_bundle(&recordings, "newer", 2);
+        next_timestamp();
+        write_bundle(&recordings, "corrupt-meta", "{ not json ");
+
+        let dirs = std::slice::from_ref(&recordings);
+        let parallel = list_recordings_in(dirs);
+        let serial: Vec<_> = recording_items_in(dirs).collect();
+        assert_eq!(parallel, serial);
+        assert_eq!(parallel.len(), 2);
 
         std::fs::remove_dir_all(&root).ok();
     }
