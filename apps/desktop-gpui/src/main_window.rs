@@ -2527,6 +2527,11 @@ impl MainWindow {
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     this.install_target_lists(list, window, cx);
                     if !target_thumbnails_allowed(&this.session.read(cx).phase) {
+                        if kind == TargetType::Window
+                            && this.thumbnails.windows_stale(&this.devices.windows)
+                        {
+                            this.thumbnails.forget_window_signature();
+                        }
                         return;
                     }
 
