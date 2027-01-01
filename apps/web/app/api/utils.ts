@@ -1,6 +1,6 @@
 import { db } from "@cap/database";
 import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
-import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
+import { isAccountAccessRefused } from "@cap/database/auth/creator-access";
 import { isCrossSiteCookieWrite } from "@cap/database/auth/request-site";
 import type { getCurrentUser } from "@cap/database/auth/session";
 import {
@@ -357,7 +357,7 @@ async function findDeveloperSecretKey(
 			),
 		)
 		.limit(1);
-	if (!row || isBlockedAccountEmail(row.ownerEmail)) return null;
+	if (!row || isAccountAccessRefused(row.ownerEmail)) return null;
 	// The prefix and the stored mode must agree, so a key can never act in
 	// the other mode whatever its row says.
 	const mode = row.mode === "test" ? "test" : "live";
@@ -496,7 +496,10 @@ function debouncedLastUsedUpdate(keyId: string) {
 		.catch((err) => console.error("Failed to update lastUsedAt:", err));
 }
 
-export async function getAuth(c: Context) {
+export async function getAuth(
+	c: Context,
+	{ viewer = false }: { viewer?: boolean } = {},
+) {
 	const authHeader = c.req.header("authorization")?.split(" ")[1];
 
 	let user: Awaited<ReturnType<typeof getCurrentUser>> | undefined;
@@ -508,10 +511,12 @@ export async function getAuth(c: Context) {
 			.leftJoin(authApiKeys, eq(users.id, authApiKeys.userId))
 			.where(authApiKeyRowFor(authHeader));
 		user = res[0]?.users;
-		if (user && isBlockedAccountEmail(user.email)) user = undefined;
+		if (user && isAccountAccessRefused(user.email)) user = undefined;
 	} else if (!isCrossSiteCookieWrite(c.req.raw)) {
-		const { getCurrentUser } = await import("@cap/database/auth/session");
-		user = await getCurrentUser();
+		const session = await import("@cap/database/auth/session");
+		user = await (viewer
+			? session.getCurrentUser("viewer")
+			: session.getCurrentUser());
 	}
 
 	if (!user) return;
@@ -530,18 +535,24 @@ export const withOptionalAuth = createMiddleware<{
 	await next();
 });
 
-export const withAuth = createMiddleware<{
-	Variables: {
-		user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
-	};
-}>(async (c, next) => {
-	const auth = await getAuth(c);
-	if (!auth) return c.text("User not authenticated", 401);
+const requireAuth = (options: { viewer: boolean }) =>
+	createMiddleware<{
+		Variables: {
+			user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
+		};
+	}>(async (c, next) => {
+		const auth = await getAuth(c, options);
+		if (!auth) return c.text("User not authenticated", 401);
 
-	c.set("user", auth.user);
+		c.set("user", auth.user);
 
-	await next();
-});
+		await next();
+	});
+
+export const withAuth = requireAuth({ viewer: false });
+
+/** For commenting only: see getCurrentUser. */
+export const withViewerAuth = requireAuth({ viewer: true });
 
 export const allowedOrigins = [
 	buildEnv.NEXT_PUBLIC_WEB_URL,
@@ -659,7 +670,7 @@ export const withDeveloperUploadToken = createMiddleware<{
 		);
 	}
 
-	if (isBlockedAccountEmail(video.ownerEmail)) {
+	if (isAccountAccessRefused(video.ownerEmail)) {
 		return c.json(uploadTokenRefusal("invalid"), 401);
 	}
 

@@ -28,7 +28,7 @@ export async function newComment(data: {
 	parentCommentId: Comment.CommentId;
 	timestamp: number | null;
 }) {
-	const user = await getCurrentUser();
+	const user = await getCurrentUser("viewer");
 
 	if (!user) {
 		throw new Error("User not authenticated");

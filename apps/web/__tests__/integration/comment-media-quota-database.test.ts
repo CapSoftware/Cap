@@ -32,7 +32,7 @@ vi.mock("@cap/database", () => ({
 	},
 }));
 vi.mock("@/app/api/utils", () => ({
-	withAuth: async (
+	withViewerAuth: async (
 		c: {
 			req: { header: (name: string) => string | undefined };
 			set: (key: string, value: unknown) => void;
@@ -42,6 +42,9 @@ vi.mock("@/app/api/utils", () => ({
 		c.set("user", { id: c.req.header("x-test-user") });
 		await next();
 	},
+}));
+vi.mock("@cap/database/auth/creator-access", () => ({
+	isCreatorEmail: () => true,
 }));
 vi.mock("@cap/web-domain", () => ({
 	Comment: { CommentId: { make: (value: string) => value } },

@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	head: vi.fn(),
+	creator: true,
+	size: 4096,
+	deleteObject: vi.fn(),
 	insert: vi.fn(),
 }));
 
@@ -16,6 +19,12 @@ vi.mock("@cap/database", () => ({
 	}),
 }));
 vi.mock("@cap/database/schema", () => ({ comments: {} }));
+vi.mock("@cap/database/auth/creator-access", () => ({
+	isCreatorEmail: () => mocks.creator,
+}));
+vi.mock("@/lib/comment-media-quota", () => ({
+	MAX_VIEWER_MEDIA_COMMENT_BYTES: 5_000,
+}));
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: async () => ({ id: "user-1", name: "User" }),
 }));
@@ -44,7 +53,8 @@ vi.mock("@cap/web-backend", () => ({
 					headObject: (key: string) =>
 						key === thumbnailKey
 							? mocks.head()
-							: Effect.succeed({ ContentLength: 4096 }),
+							: Effect.succeed({ ContentLength: mocks.size }),
+					deleteObject: mocks.deleteObject,
 				},
 			]),
 	},
@@ -92,6 +102,9 @@ describe("newMediaComment thumbnail check", () => {
 	beforeEach(() => {
 		mocks.head.mockReset();
 		mocks.insert.mockReset().mockResolvedValue(undefined);
+		mocks.deleteObject.mockReset().mockReturnValue(Effect.void);
+		mocks.creator = true;
+		mocks.size = 4096;
 	});
 
 	it("keeps the thumbnail when its HEAD request fails transiently", async () => {
@@ -148,5 +161,22 @@ describe("newMediaComment thumbnail check", () => {
 		await postComment();
 
 		expect(savedThumbnailKey()).toBe(thumbnailKey);
+	});
+
+	it("removes a stored file that is too large for an account that may only comment", async () => {
+		mocks.head.mockReturnValue(Effect.succeed({}));
+		mocks.creator = false;
+		mocks.size = 5_001;
+		await expect(postComment()).rejects.toThrow("Recording is too large");
+		expect(mocks.deleteObject).toHaveBeenCalledExactlyOnceWith(mediaKey);
+		expect(mocks.insert).not.toHaveBeenCalled();
+
+		mocks.size = 5_000;
+		await postComment();
+		mocks.creator = true;
+		mocks.size = 5_001;
+		await postComment();
+		expect(mocks.insert).toHaveBeenCalledTimes(2);
+		expect(mocks.deleteObject).toHaveBeenCalledOnce();
 	});
 });

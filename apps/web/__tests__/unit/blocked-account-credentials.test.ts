@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => {
 	const state = {
 		email: "owner@open.example",
 		blocked: "",
+		creators: undefined as string | undefined,
 		source: "desktop",
 	};
 	const userRow = () => ({
@@ -88,6 +89,7 @@ vi.mock("@cap/env", () => ({
 	serverEnv: () => ({
 		WEB_URL: "https://cap.so",
 		CAP_BLOCKED_SIGNUP_DOMAINS: mocks.state.blocked,
+		CAP_CREATOR_EMAILS: mocks.state.creators,
 	}),
 	buildEnv: {
 		NEXT_PUBLIC_WEB_URL: "https://cap.so",
@@ -195,6 +197,7 @@ const statuses = async () => ({
 beforeEach(() => {
 	mocks.state.email = "owner@open.example";
 	mocks.state.blocked = "";
+	mocks.state.creators = undefined;
 	mocks.state.source = "desktop";
 	mocks.minted.length = 0;
 });
@@ -218,6 +221,36 @@ describe("credentials of a blocked account", () => {
 		["its address", "owner@open.example"],
 	])("stop working once %s is blocked", async (_label, entry) => {
 		mocks.state.blocked = entry;
+		expect(await statuses()).toEqual({
+			appKeyEffect: 401,
+			appKeyHono: 401,
+			cliKey: 401,
+			legacyAgentKey: 401,
+			mcpToken: false,
+			cliCodeExchange: false,
+		});
+		expect(mocks.minted).toHaveLength(0);
+	});
+});
+
+describe("credentials with CAP_CREATOR_EMAILS", () => {
+	it.each([
+		["its domain", "open.example"],
+		["its address", "someone@else.example, Owner@Open.example"],
+	])("work for an account listed by %s", async (_label, creators) => {
+		mocks.state.creators = creators;
+		expect(await statuses()).toEqual({
+			appKeyEffect: 200,
+			appKeyHono: 200,
+			cliKey: 200,
+			legacyAgentKey: 200,
+			mcpToken: true,
+			cliCodeExchange: true,
+		});
+	});
+
+	it("are refused and never minted for any other account", async () => {
+		mocks.state.creators = "creator.example";
 		expect(await statuses()).toEqual({
 			appKeyEffect: 401,
 			appKeyHono: 401,

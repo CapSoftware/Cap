@@ -2,7 +2,10 @@ import { Effect, Layer, Option } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+	creator: true,
 	reserve: vi.fn(),
+	reserveBytes: vi.fn(),
+	createMultipart: vi.fn(),
 	rateLimited: vi.fn(),
 	listObjects: vi.fn(),
 	createUploadTarget: vi.fn(),
@@ -11,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 const video = { id: "video-1", ownerId: "owner-1" };
 
 vi.mock("@/app/api/utils", () => ({
-	withAuth: async (
+	withViewerAuth: async (
 		c: { set: (key: string, value: unknown) => void },
 		next: () => Promise<void>,
 	) => {
@@ -25,6 +28,9 @@ vi.mock("@cap/database", () => ({
 			from: () => ({ where: () => ({ limit: async () => [] }) }),
 		}),
 	}),
+}));
+vi.mock("@cap/database/auth/creator-access", () => ({
+	isCreatorEmail: () => mocks.creator,
 }));
 vi.mock("@cap/database/helpers", () => ({ nanoId: () => "comment-1" }));
 vi.mock("@cap/database/schema", () => ({ comments: {} }));
@@ -58,6 +64,7 @@ vi.mock("@cap/web-backend", () => ({
 					provider: "aws",
 					listObjects: mocks.listObjects,
 					createUploadTarget: mocks.createUploadTarget,
+					multipart: { create: mocks.createMultipart },
 				},
 			]),
 	},
@@ -67,7 +74,10 @@ vi.mock("@/lib/media-comments", () => ({
 }));
 vi.mock("@/lib/comment-media-quota", () => ({
 	MAX_MEDIA_OBJECTS_PER_VIDEO: 400,
+	MAX_VIEWER_MEDIA_COMMENT_BYTES: 1_000,
+	MAX_VIEWER_THUMBNAIL_BYTES: 100,
 	reserveCommentMediaObjects: mocks.reserve,
+	reserveViewerMediaBytes: mocks.reserveBytes,
 }));
 vi.mock("@/lib/rate-limit", () => ({
 	RATE_LIMIT_IDS: { COMMENT_MEDIA_UPLOAD: "rl_comment_media_upload" },
@@ -93,8 +103,11 @@ const initiate = (body: Record<string, unknown> = {}) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.creator = true;
 	mocks.rateLimited.mockResolvedValue(false);
 	mocks.reserve.mockResolvedValue(true);
+	mocks.reserveBytes.mockResolvedValue(true);
+	mocks.createMultipart.mockReturnValue(Effect.succeed({ UploadId: "u-1" }));
 	mocks.listObjects.mockReturnValue(Effect.succeed({ Contents: [{}, {}, {}] }));
 	mocks.createUploadTarget.mockImplementation((key: string) =>
 		Effect.succeed({ url: `https://upload.test/${key}` }),
@@ -162,5 +175,70 @@ describe("comment media initiate limits", () => {
 
 		expect(response.status).toBe(415);
 		expect(mocks.reserve).not.toHaveBeenCalled();
+	});
+
+	it("leaves the size of a creator's recording open, as before", async () => {
+		expect((await initiate()).status).toBe(200);
+		expect((await initiate({ mode: "multipart" })).status).toBe(200);
+		expect(mocks.reserveBytes).not.toHaveBeenCalled();
+		expect(mocks.createMultipart).toHaveBeenCalledOnce();
+		for (const [, input] of mocks.createUploadTarget.mock.calls) {
+			expect(input).not.toHaveProperty("contentLength");
+		}
+	});
+
+	describe("for an account that may only comment", () => {
+		beforeEach(() => {
+			mocks.creator = false;
+		});
+		const sizes = { contentLength: 1_000, thumbnailContentLength: 100 };
+
+		it.each(["single", "multipart"])(
+			"answers a %s request with addresses bound to the declared sizes",
+			async (mode) => {
+				const response = await initiate({ mode, ...sizes });
+				expect(response.status).toBe(200);
+				const body = (await response.json()) as Record<string, unknown>;
+				expect(body.upload).toBeDefined();
+				expect(body.uploadId).toBeUndefined();
+				expect(mocks.createMultipart).not.toHaveBeenCalled();
+				expect(mocks.reserveBytes).toHaveBeenCalledExactlyOnceWith({
+					userId: "viewer-1",
+					bytes: 1_100,
+				});
+				expect(
+					mocks.createUploadTarget.mock.calls.map(([key, input]) => [
+						key.split("/").at(-1),
+						input.contentLength,
+						input.exactContentLength,
+					]),
+				).toEqual([
+					["thumbnail.jpg", 100, true],
+					["media.webm", 1_000, true],
+				]);
+			},
+		);
+
+		it.each([
+			["no size", {}, 400],
+			["no thumbnail size", { contentLength: 1 }, 400],
+			["a recording over the limit", { ...sizes, contentLength: 1_001 }, 413],
+			[
+				"a thumbnail over the limit",
+				{ ...sizes, thumbnailContentLength: 101 },
+				413,
+			],
+		])("refuses %s", async (_name, body, status) => {
+			expect((await initiate(body)).status).toBe(status);
+			expect(mocks.reserveBytes).not.toHaveBeenCalled();
+			expect(mocks.createUploadTarget).not.toHaveBeenCalled();
+		});
+
+		it("refuses more than the daily limit without using the video's space", async () => {
+			mocks.reserveBytes.mockResolvedValue(false);
+			expect((await initiate(sizes)).status).toBe(429);
+			expect(mocks.reserve).not.toHaveBeenCalled();
+			expect(mocks.createUploadTarget).not.toHaveBeenCalled();
+		});
 	});
 });

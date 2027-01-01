@@ -6,7 +6,7 @@ import { Effect } from "effect";
 export const resolveCurrentUser = Effect.gen(function* () {
 	const imageUploads = yield* ImageUploads;
 
-	return yield* Effect.promise(() => getCurrentUser()).pipe(
+	return yield* Effect.promise(() => getCurrentUser("viewer")).pipe(
 		Effect.flatMap(
 			Effect.fn(function* (u) {
 				if (!u) return null;

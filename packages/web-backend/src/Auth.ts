@@ -1,5 +1,8 @@
 import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
-import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
+import {
+	isAccountAccessRefused,
+	isCreatorEmail,
+} from "@cap/database/auth/creator-access";
 import { isCrossSiteCookieWrite } from "@cap/database/auth/request-site";
 import * as Db from "@cap/database/schema";
 import {
@@ -14,7 +17,8 @@ import { type Cause, Effect, Layer, Option, Schema } from "effect";
 
 import { Database } from "./Database.ts";
 
-export const getCurrentUser = Effect.gen(function* () {
+/** Anyone signed in, including an account outside CAP_CREATOR_EMAILS. */
+const getCurrentViewer = Effect.gen(function* () {
 	const db = yield* Database;
 	const request = yield* Effect.serviceOption(
 		HttpServerRequest.HttpServerRequest,
@@ -59,7 +63,13 @@ export const getCurrentUser = Effect.gen(function* () {
 		Effect.transposeOption,
 		Effect.map(Option.flatten),
 	);
-}).pipe(Effect.withSpan("getCurrentUser"));
+}).pipe(Effect.withSpan("getCurrentViewer"));
+
+/** Like getCurrentUser in @cap/database: creators only. */
+export const getCurrentUser = getCurrentViewer.pipe(
+	Effect.map(Option.filter((user) => isCreatorEmail(user.email))),
+	Effect.withSpan("getCurrentUser"),
+);
 
 export const makeCurrentUser = (
 	user: Option.Option.Value<Effect.Effect.Success<typeof getCurrentUser>>,
@@ -104,7 +114,7 @@ export const HttpAuthMiddlewareLive = Layer.effect(
 						.pipe(
 							Effect.map(([entry]) =>
 								Option.fromNullable(entry?.users).pipe(
-									Option.filter((user) => !isBlockedAccountEmail(user.email)),
+									Option.filter((user) => !isAccountAccessRefused(user.email)),
 								),
 							),
 						);
@@ -132,11 +142,16 @@ export const HttpAuthMiddlewareLive = Layer.effect(
 	}),
 );
 
+/**
+ * For what a signed-out viewer may do as well, such as watching a video. It
+ * also accepts an account outside CAP_CREATOR_EMAILS, so never create content
+ * behind it.
+ */
 export const provideOptionalAuth = <A, E, R>(
 	app: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E | DatabaseError | Cause.UnknownException, R | Database> =>
 	Effect.gen(function* () {
-		const user = yield* getCurrentUser;
+		const user = yield* getCurrentViewer;
 
 		return yield* user.pipe(
 			Option.match({

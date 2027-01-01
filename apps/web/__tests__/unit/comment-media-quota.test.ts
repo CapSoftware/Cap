@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	COMMENT_MEDIA_RESERVATION_WINDOW_MS,
 	MAX_MEDIA_OBJECTS_PER_VIDEO,
+	MAX_VIEWER_MEDIA_BYTES_PER_DAY,
+	MAX_VIEWER_MEDIA_COMMENT_BYTES,
 	reserveCommentMediaObjects,
+	reserveViewerMediaBytes,
 } from "@/lib/comment-media-quota";
 
 type Row = {
@@ -182,5 +185,52 @@ describe("comment media object quota", () => {
 			Array.from({ length: MAX_MEDIA_OBJECTS_PER_VIDEO }, () => reserve()),
 		);
 		await expect(reserve({ videoId: "video-2" })).resolves.toBe(true);
+	});
+});
+
+describe("daily bytes of an account that may only comment", () => {
+	const HOUR = 60 * 60 * 1000;
+	const start = now.getTime();
+	const reserveBytes = (
+		bytes: number,
+		{ at = start, userId = "viewer-1" } = {},
+	) => reserveViewerMediaBytes({ userId, bytes, now: new Date(at) });
+
+	it("allows 200 MB for one comment and 1 GB for a day", () => {
+		expect(MAX_VIEWER_MEDIA_COMMENT_BYTES).toBe(200 * 1024 * 1024);
+		expect(MAX_VIEWER_MEDIA_BYTES_PER_DAY).toBe(1024 * 1024 * 1024);
+	});
+
+	it("refuses the byte over the limit, also for concurrent uploads", async () => {
+		const results = await Promise.all(
+			Array.from({ length: 20 }, () =>
+				reserveBytes(MAX_VIEWER_MEDIA_COMMENT_BYTES),
+			),
+		);
+		expect(results.filter(Boolean)).toHaveLength(5);
+		const left =
+			MAX_VIEWER_MEDIA_BYTES_PER_DAY - 5 * MAX_VIEWER_MEDIA_COMMENT_BYTES;
+		await expect(reserveBytes(left + 1)).resolves.toBe(false);
+		await expect(reserveBytes(left)).resolves.toBe(true);
+		await expect(reserveBytes(1)).resolves.toBe(false);
+	});
+
+	it.each([0, 1, 3, 5.9])(
+		"holds the limit for 24 hours from hour %d of a window",
+		async (hour) => {
+			const windowStart = start - (start % COMMENT_MEDIA_RESERVATION_WINDOW_MS);
+			const at = windowStart + hour * HOUR;
+			await reserveBytes(MAX_VIEWER_MEDIA_BYTES_PER_DAY, { at });
+			await expect(reserveBytes(1, { at: at + 24 * HOUR - 1 })).resolves.toBe(
+				false,
+			);
+			await expect(reserveBytes(1, { at: at + 31 * HOUR })).resolves.toBe(true);
+		},
+	);
+
+	it("keeps accounts apart, and apart from the space of a video", async () => {
+		await reserveBytes(MAX_VIEWER_MEDIA_BYTES_PER_DAY);
+		await expect(reserveBytes(1, { userId: "viewer-2" })).resolves.toBe(true);
+		await expect(reserve({ videoId: "viewer-1" })).resolves.toBe(true);
 	});
 });

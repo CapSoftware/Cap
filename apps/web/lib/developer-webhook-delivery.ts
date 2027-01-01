@@ -1,5 +1,5 @@
 import { db } from "@cap/database";
-import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
+import { isAccountAccessRefused } from "@cap/database/auth/creator-access";
 import { decrypt } from "@cap/database/crypto";
 import {
 	developerApps,
@@ -280,7 +280,7 @@ async function findDeliverableEndpoint(endpointId: string) {
 			),
 		)
 		.limit(1);
-	if (!endpoint || isBlockedAccountEmail(endpoint.ownerEmail)) return null;
+	if (!endpoint || isAccountAccessRefused(endpoint.ownerEmail)) return null;
 	return endpoint;
 }
 

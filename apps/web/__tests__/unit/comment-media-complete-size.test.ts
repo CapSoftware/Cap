@@ -14,7 +14,7 @@ const video = { id: "video-1", ownerId: "owner-1" };
 const key = "owner-1/video-1/comments/comment-1/media.webm";
 
 vi.mock("@/app/api/utils", () => ({
-	withAuth: async (
+	withViewerAuth: async (
 		c: { set: (key: string, value: unknown) => void },
 		next: () => Promise<void>,
 	) => {
@@ -28,6 +28,9 @@ vi.mock("@cap/database", () => ({
 			from: () => ({ where: () => ({ limit: async () => [] }) }),
 		}),
 	}),
+}));
+vi.mock("@cap/database/auth/creator-access", () => ({
+	isCreatorEmail: () => true,
 }));
 vi.mock("@cap/database/helpers", () => ({ nanoId: () => "comment-1" }));
 vi.mock("@cap/database/schema", () => ({ comments: {} }));
@@ -76,7 +79,10 @@ vi.mock("@/lib/media-comments", () => ({
 }));
 vi.mock("@/lib/comment-media-quota", () => ({
 	MAX_MEDIA_OBJECTS_PER_VIDEO: 400,
+	MAX_VIEWER_MEDIA_COMMENT_BYTES: 1_000,
+	MAX_VIEWER_THUMBNAIL_BYTES: 100,
 	reserveCommentMediaObjects: vi.fn(),
+	reserveViewerMediaBytes: vi.fn(),
 }));
 vi.mock("@/lib/rate-limit", () => ({
 	RATE_LIMIT_IDS: { COMMENT_MEDIA_UPLOAD: "rl_comment_media_upload" },

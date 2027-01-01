@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { isCreatorEmail } from "@cap/database/auth/creator-access";
 import { nanoId } from "@cap/database/helpers";
 import * as Db from "@cap/database/schema";
 import {
@@ -15,11 +16,14 @@ import { and, eq, gt, inArray } from "drizzle-orm";
 import { Effect, Option, Schedule } from "effect";
 import { Hono } from "hono";
 import { z } from "zod";
-import { withAuth } from "@/app/api/utils";
+import { withViewerAuth } from "@/app/api/utils";
 import { commentMediaKeys } from "@/lib/comment-media";
 import {
 	MAX_MEDIA_OBJECTS_PER_VIDEO,
+	MAX_VIEWER_MEDIA_COMMENT_BYTES,
+	MAX_VIEWER_THUMBNAIL_BYTES,
 	reserveCommentMediaObjects,
+	reserveViewerMediaBytes,
 } from "@/lib/comment-media-quota";
 import { canUseMediaComments } from "@/lib/media-comments";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
@@ -27,7 +31,7 @@ import { runPromise } from "@/lib/server";
 import { stringOrNumberOptional } from "@/utils/zod";
 import { zValidator } from "@/utils/zod-validator";
 
-export const app = new Hono().use(withAuth);
+export const app = new Hono().use(withViewerAuth);
 
 const runPromiseAnyEnv = runPromise as <A, E>(
 	effect: Effect.Effect<A, E, unknown>,
@@ -50,6 +54,9 @@ app.post(
 			contentType: z.string(),
 			mode: z.enum(["single", "multipart"]),
 			withThumbnail: z.boolean().optional(),
+			// Required from an account outside CAP_CREATOR_EMAILS.
+			contentLength: z.number().int().positive().optional(),
+			thumbnailContentLength: z.number().int().positive().optional(),
 		}),
 	),
 	async (c) => {
@@ -58,6 +65,8 @@ app.post(
 			kind,
 			mode,
 			withThumbnail,
+			contentLength,
+			thumbnailContentLength,
 		} = c.req.valid("json");
 		const user = c.get("user");
 		const videoId = Video.VideoId.make(videoIdRaw);
@@ -128,6 +137,37 @@ app.post(
 			}
 			const { contentType, key, thumbnailKey } = keys;
 
+			const isViewer = !isCreatorEmail(user.email);
+			if (isViewer) {
+				if (!contentLength || (thumbnailKey && !thumbnailContentLength)) {
+					c.status(400);
+					return c.json({ error: "The size of the recording is required" });
+				}
+				if (
+					contentLength > MAX_VIEWER_MEDIA_COMMENT_BYTES ||
+					(thumbnailContentLength ?? 0) > MAX_VIEWER_THUMBNAIL_BYTES
+				) {
+					c.status(413);
+					return c.json({ error: "Recording is too large" });
+				}
+				// Before the video's own reservation, so an account over its limit
+				// cannot use up the space of other viewers.
+				const withinDay = yield* Effect.tryPromise(() =>
+					reserveViewerMediaBytes({
+						userId: user.id,
+						bytes:
+							contentLength +
+							(thumbnailKey ? (thumbnailContentLength ?? 0) : 0),
+					}),
+				);
+				if (!withinDay) {
+					c.status(429);
+					return c.json({
+						error: "You have reached your daily limit for recorded comments",
+					});
+				}
+			}
+
 			// The comment-row throttle above only counts finished comments; an
 			// initiate-and-PUT loop that never creates rows would bypass it. The
 			// object count under the comments prefix is the ground truth for bytes
@@ -158,6 +198,12 @@ app.post(
 				? yield* bucket.createUploadTarget(thumbnailKey, {
 						contentType: "image/jpeg",
 						method: "put",
+						...(isViewer
+							? {
+									contentLength: thumbnailContentLength,
+									exactContentLength: true,
+								}
+							: {}),
 					})
 				: null;
 
@@ -173,10 +219,15 @@ app.post(
 
 			// Deliberately no Db.videoUploads row: that table drives the parent
 			// video's "uploading" UI state and the stale-upload cron.
-			if (mode === "single") {
+			//
+			// A viewer's recording is always one PUT: its address is signed for the
+			// declared size, while the parts of a multipart upload have no bound
+			// until they are completed.
+			if (mode === "single" || isViewer) {
 				const upload = yield* bucket.createUploadTarget(key, {
 					contentType,
 					method: "put",
+					...(isViewer ? { contentLength, exactContentLength: true } : {}),
 				});
 				return c.json({ commentId, key, uploadToken, upload, thumbnailUpload });
 			}

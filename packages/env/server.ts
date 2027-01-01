@@ -139,6 +139,12 @@ function createServerEnv() {
 				),
 
 			/// Settings
+			CAP_CREATOR_EMAILS: z
+				.string()
+				.optional()
+				.describe(
+					"Comma-separated emails or email domains that may create content and use the dashboard and the API. Every other account can only watch and comment. Unset means every account",
+				),
 			CAP_VIDEOS_DEFAULT_PUBLIC: boolString(true).describe(
 				"Should videos be public or private by default",
 			),
