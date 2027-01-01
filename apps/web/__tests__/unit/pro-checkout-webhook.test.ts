@@ -698,6 +698,51 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			});
 		});
 
+		it("saves an update when the account can be looked up again", async () => {
+			vi.useFakeTimers();
+			const updated = fakeSubscription("sub_own", "cus_own", 7);
+			stripeSubscriptions([updated]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_own",
+				email: "owner@example.com",
+				metadata: { userId: "user-own" },
+			});
+			state.lookupError = new Error("connection lost");
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.updated", updated),
+			);
+
+			const pending = POST(request());
+			await vi.runAllTimersAsync();
+			const failed = await pending;
+			vi.useRealTimers();
+
+			expect(failed.status).toBe(400);
+			expect(state.updates).toEqual([]);
+
+			state.lookupError = null;
+			expect((await POST(request())).status).toBe(200);
+			expect(state.users[0]).toMatchObject({ inviteQuota: 7 });
+		});
+
+		it("acknowledges an update for a customer without an account", async () => {
+			vi.useFakeTimers();
+			state.users = [];
+			const updated = fakeSubscription("sub_own", "cus_own", 7);
+			stripeSubscriptions([updated]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.updated", updated),
+			);
+
+			const pending = POST(request());
+			await vi.runAllTimersAsync();
+			const response = await pending;
+			vi.useRealTimers();
+
+			expect(response.status).toBe(202);
+			expect(state.updates).toEqual([]);
+		});
+
 		describe("an update that arrives out of order", () => {
 			const ownCustomer = {
 				id: "cus_own",

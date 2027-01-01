@@ -442,7 +442,7 @@ async function findInvoiceUser(customerId: string) {
 		customerEmail = customer.email;
 	}
 
-	return findUserWithRetry(customerEmail as string, foundUserId);
+	return findUserWithRetry(customerEmail as string, foundUserId, 3, "throw");
 }
 
 async function findUserWithRetry(
@@ -985,6 +985,8 @@ export const POST = async (req: Request) => {
 				const dbUser = await findUserWithRetry(
 					customerEmail as string,
 					foundUserId,
+					3,
+					"throw",
 				);
 
 				const subscriptions = await stripe().subscriptions.list({
