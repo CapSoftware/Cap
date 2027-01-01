@@ -1,0 +1,211 @@
+package so.cap.mobile
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import so.cap.kit.AspectRatio
+import so.cap.kit.EditRange
+import so.cap.kit.StudioProject
+import so.cap.kit.StudioRecording
+import so.cap.kit.StudioTrack
+import so.cap.mobile.features.studio.StudioEditorModel
+import so.cap.mobile.features.studio.StudioEditorScreen
+import so.cap.mobile.features.studio.StudioExportContent
+import so.cap.mobile.features.studio.StudioExportModel
+
+fun sampleStudioProject(): StudioProject =
+    StudioProject(
+        id = "sample",
+        title = "Studio Recording",
+        createdAt = 0,
+        recording =
+            StudioRecording(
+                duration = 42.0,
+                screen = StudioTrack(1080, 2340),
+                camera = StudioTrack(720, 1280),
+                microphone = true,
+            ),
+        clips = listOf(EditRange(0.0, 18.0), EditRange(18.0, 32.0), EditRange(32.0, 42.0)),
+        aspectRatio = AspectRatio.VERTICAL,
+    )
+
+@Composable
+fun StudioEditorSample(
+    tool: StudioEditorModel.Tool?,
+    prepare: (StudioEditorModel) -> Unit = {},
+    prepareExport: (StudioExportModel) -> Unit = {},
+) {
+    val scope = rememberCoroutineScope()
+    val model =
+        remember(tool) {
+            StudioEditorModel(sampleStudioProject(), scope) {}
+                .also {
+                    if (tool != null) it.choose(tool)
+                    prepare(it)
+                }
+        }
+    val exports = remember(model) { StudioExportModel(model).also(prepareExport) }
+    StudioEditorScreen(
+        model = model,
+        onClose = {},
+        onSuggestZooms = {},
+        onExport = exports::open,
+        export = exports,
+        exportContent = { modifier ->
+            StudioExportContent(
+                exports = exports,
+                duration = "0:42",
+                onExport = {},
+                onUpload = {},
+                onShare = {},
+                onSave = {},
+                modifier = modifier,
+            )
+        },
+        camera = { SampleCamera(it) },
+        screen = { SampleScreen(it) },
+    )
+}
+
+@Composable
+fun SampleCamera(modifier: Modifier) {
+    Box(
+        modifier.background(
+            Brush.linearGradient(listOf(Color(0xFFF6C28B), Color(0xFFD9825B), Color(0xFF7A4B3A)))
+        ),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_person),
+            contentDescription = null,
+            tint = Color(0xFF3B2A22),
+            modifier = Modifier.fillMaxSize(0.9f),
+        )
+    }
+}
+
+@Composable
+fun SampleScreen(modifier: Modifier) {
+    BoxWithConstraints(modifier.background(Color(0xFFF7F7FA)).clipToBounds()) {
+        val scale = maxWidth / SAMPLE_WIDTH
+        SampleApp(
+            Modifier.requiredSize(SAMPLE_WIDTH, SAMPLE_WIDTH * 2340f / 1080f).graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+        )
+    }
+}
+
+private val SAMPLE_WIDTH = 360.dp
+
+@Composable
+private fun SampleApp(modifier: Modifier) {
+    Column(
+        modifier.background(Color(0xFFF7F7FA)).padding(horizontal = 16.dp, vertical = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF4785FF)))
+            Spacer(Modifier.size(8.dp))
+            Text("Launch plan", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.Black)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatCard("Sign-ups", "2,481", Color(0xFF34C759), Modifier.weight(1f))
+            StatCard("Churn", "1.2%", Color(0xFFFF9500), Modifier.weight(1f))
+        }
+        Box(
+            Modifier.fillMaxWidth()
+                .height(90.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White)
+                .padding(10.dp)
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val points = listOf(0.7f, 0.62f, 0.66f, 0.45f, 0.5f, 0.3f, 0.34f, 0.18f)
+                val path = Path()
+                points.forEachIndexed { index, y ->
+                    val offset = Offset(size.width * index / (points.size - 1), size.height * y)
+                    if (index == 0) path.moveTo(offset.x, offset.y)
+                    else path.lineTo(offset.x, offset.y)
+                }
+                drawPath(path, Color(0xFF4785FF), style = Stroke(3.dp.toPx()))
+            }
+        }
+        repeat(8) { index ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            listOf(Color(0xFFADC9FF), Color(0xFFFFD60A), Color(0xFFBF5AF2))[
+                                index % 3]
+                        )
+                )
+                Column(Modifier.padding(start = 10.dp)) {
+                    Box(
+                        Modifier.size(width = (90 + index * 14).dp, height = 8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1C1C1E))
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Box(
+                        Modifier.size(width = 64.dp, height = 6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFC6C6C8))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatCard(title: String, value: String, accent: Color, modifier: Modifier) {
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(title, fontSize = 11.sp, color = Color(0xFF6C6C70))
+        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.Black)
+        Box(Modifier.size(width = 36.dp, height = 4.dp).clip(CircleShape).background(accent))
+    }
+}
