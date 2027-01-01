@@ -245,7 +245,7 @@ fn virtual_clock_lead() -> chrono::Duration {
     }
 }
 
-fn regular_file(path: &Path) -> Result<std::fs::Metadata, String> {
+pub(crate) fn regular_file(path: &Path) -> Result<std::fs::Metadata, String> {
     let metadata = path.symlink_metadata().map_err(|error| error.to_string())?;
     #[cfg(windows)]
     {

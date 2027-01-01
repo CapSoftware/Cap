@@ -1148,10 +1148,8 @@ fn start_confirmed_link_recording(
 /// must be a regular file of a size a project ever writes.
 fn project_meta_is_readable(project_path: &std::path::Path) -> bool {
     const MAX_PROJECT_META_BYTES: u64 = 16 * 1024 * 1024;
-    project_path
-        .join("recording-meta.json")
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_PROJECT_META_BYTES)
+    crate::upload::queue::regular_file(&project_path.join("recording-meta.json"))
+        .is_ok_and(|metadata| metadata.len() <= MAX_PROJECT_META_BYTES)
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
