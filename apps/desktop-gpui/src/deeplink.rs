@@ -1145,11 +1145,14 @@ fn start_confirmed_link_recording(
 }
 
 /// An opened project's `recording-meta.json` is read on the UI thread, so it
-/// must be a regular file of a size a project ever writes.
+/// must be a regular file (a cloud placeholder counts, a link does not) with
+/// a size far above anything a project writes.
 fn project_meta_is_readable(project_path: &std::path::Path) -> bool {
-    const MAX_PROJECT_META_BYTES: u64 = 16 * 1024 * 1024;
-    crate::upload::queue::regular_file(&project_path.join("recording-meta.json"))
-        .is_ok_and(|metadata| metadata.len() <= MAX_PROJECT_META_BYTES)
+    const MAX_PROJECT_META_BYTES: u64 = 256 * 1024 * 1024;
+    project_path
+        .join("recording-meta.json")
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_PROJECT_META_BYTES)
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -1412,7 +1415,7 @@ mod tests {
         std::fs::remove_file(&meta).unwrap();
         std::fs::File::create(&meta)
             .unwrap()
-            .set_len(16 * 1024 * 1024 + 1)
+            .set_len(256 * 1024 * 1024 + 1)
             .unwrap();
         assert!(!project_meta_is_readable(&project));
 
