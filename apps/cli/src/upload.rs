@@ -6,6 +6,7 @@ use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     OutputFormat, caps::AgentClient, credentials, export, instant_integrity, resolve_format,
@@ -436,9 +437,9 @@ fn default_title(project_name: &str) -> Option<String> {
     let mut length = 0;
     let title: String = project_name
         .trim()
-        .chars()
-        .take_while(|c| {
-            length += c.len_utf16();
+        .graphemes(true)
+        .take_while(|grapheme| {
+            length += grapheme.encode_utf16().count();
             length <= MAX_TITLE_LENGTH
         })
         .collect();
@@ -663,6 +664,11 @@ mod tests {
         assert_eq!(default_title(" Demo "), Some("Demo".to_string()));
         assert_eq!(default_title("  "), None);
         assert_eq!(default_title(&"a".repeat(300)), Some("a".repeat(255)));
+        let prefix = "a".repeat(253);
+        assert_eq!(
+            default_title(&format!("{prefix}\u{1F1E8}\u{1F1E6}")),
+            Some(prefix)
+        );
         assert_eq!(
             default_title(&"\u{1D11E}".repeat(200)),
             Some("\u{1D11E}".repeat(127))
