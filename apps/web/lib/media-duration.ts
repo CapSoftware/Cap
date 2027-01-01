@@ -13,9 +13,8 @@ const unreadable = () => new Error("Could not read the video's duration");
  * Infinity until playback reaches the end. Seeking past the end makes the
  * browser find the real duration, then this seeks back to the start.
  *
- * Safari reports NaN instead until it has read the whole file, so this waits
- * for that without seeking. Load the media with preload="auto", because with
- * "metadata" Safari can stop reading before it finds the duration.
+ * Safari can report NaN until it reads the whole file. Only ask it to load
+ * more than the metadata in that case.
  */
 export function resolveMediaDuration(
 	media: HTMLMediaElement,
@@ -96,7 +95,9 @@ export function resolveMediaDuration(
 		media.addEventListener("error", onFailure);
 		media.addEventListener("emptied", onFailure);
 		signal?.addEventListener("abort", onAbort);
-		if (!waitingForDuration) {
+		if (waitingForDuration) {
+			media.preload = "auto";
+		} else {
 			media.currentTime = Number.MAX_SAFE_INTEGER;
 			waitingForRange = !media.seeking && media.seekable.length === 0;
 		}

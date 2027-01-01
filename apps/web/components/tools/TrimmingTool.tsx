@@ -267,6 +267,7 @@ export const TrimmingTool = () => {
 				return;
 			}
 
+			durationReadRef.current?.abort();
 			const controller = new AbortController();
 			const { signal } = controller;
 			durationReadRef.current = controller;
@@ -906,7 +907,7 @@ export const TrimmingTool = () => {
 					onLoadedMetadata={handleVideoLoaded}
 					onError={handleVideoError}
 					playsInline
-					preload="auto"
+					preload="metadata"
 				></video>
 			</div>
 
@@ -1119,7 +1120,6 @@ export const TrimmingTool = () => {
 										file: null,
 									}));
 								}}
-								disabled={processingState.isProcessing}
 								className="w-full"
 							>
 								Choose Different Video

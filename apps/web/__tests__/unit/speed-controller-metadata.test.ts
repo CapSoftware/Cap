@@ -62,7 +62,9 @@ async function select(name: string) {
 	await act(async () =>
 		input.dispatchEvent(new Event("change", { bubbles: true })),
 	);
-	const probe = probes.slice(count).find((video) => video.preload === "auto");
+	const probe = probes
+		.slice(count)
+		.find((video) => video.preload === "metadata");
 	if (!probe) throw new Error("Missing metadata probe");
 	return probe;
 }
