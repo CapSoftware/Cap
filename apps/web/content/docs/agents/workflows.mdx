@@ -109,7 +109,7 @@ After confirmation:
 cap upload demo.mp4 --name "July product demo" --json
 ```
 
-For a `.cap` project without an export, the agent can propose `cap upload <path.cap> --export --json`.
+For a `.cap` project without an export, the agent can propose `cap upload <path.cap> --export --json`. The upload takes the project's title unless you pass `--name`.
 
 **Success check:** The agent checks the command's JSON result for the returned ID and link instead of inventing or reconstructing a URL.
 

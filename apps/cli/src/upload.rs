@@ -16,7 +16,7 @@ use crate::{
 pub struct UploadArgs {
     /// Path to a video file (.mp4) or a '.cap' project directory to upload
     file: PathBuf,
-    /// Title for the uploaded video
+    /// Title for the uploaded video; a '.cap' project uses its own title by default
     #[arg(long)]
     name: Option<String>,
     /// Reuse an existing video id instead of creating a new one
@@ -107,7 +107,8 @@ impl UploadArgs {
     }
 
     async fn run_inner(self, format: OutputFormat) -> Result<(), String> {
-        let file_path = self.resolve_upload_file().await?;
+        let (file_path, project_name) = self.resolve_upload_file().await?;
+        let name = self.name.or(project_name);
         let meta = probe_video_meta(&file_path)?;
         let use_agent = prefer_agent_upload()?;
         // The agent upload API always creates a new Cap, so honoring --video-id there would
@@ -120,7 +121,7 @@ impl UploadArgs {
             );
         }
         let (video_id, link) = if use_agent {
-            upload_file_with_agent(&file_path, self.name.as_deref(), &meta, None)
+            upload_file_with_agent(&file_path, name.as_deref(), &meta, None)
                 .await
                 .map_err(|error| {
                     format!(
@@ -134,16 +135,9 @@ impl UploadArgs {
                     let http = Client::new();
                     let auth = format!("Bearer {}", creds.api_key);
                     instant_integrity::require_uploadable_file(&file_path)?;
-                    let video_id = create_video(
-                        &http,
-                        &server,
-                        &auth,
-                        &self.name,
-                        self.video_id,
-                        &meta,
-                        None,
-                    )
-                    .await?;
+                    let video_id =
+                        create_video(&http, &server, &auth, &name, self.video_id, &meta, None)
+                            .await?;
                     let put_url = presign_put(&http, &server, &auth, &video_id, &meta).await?;
                     upload_file(&http, &put_url, &file_path).await?;
                     let link = format!("{server}/s/{video_id}");
@@ -155,7 +149,7 @@ impl UploadArgs {
                             "{legacy_error} --video-id currently requires Cap Desktop login or a legacy desktop CAP_API_KEY"
                         ));
                     }
-                    upload_file_with_agent(&file_path, self.name.as_deref(), &meta, None)
+                    upload_file_with_agent(&file_path, name.as_deref(), &meta, None)
                         .await
                         .map_err(|error| {
                             format!(
@@ -188,7 +182,7 @@ impl UploadArgs {
         Ok(())
     }
 
-    async fn resolve_upload_file(&self) -> Result<PathBuf, String> {
+    async fn resolve_upload_file(&self) -> Result<(PathBuf, Option<String>), String> {
         let input = &self.file;
         let is_project = input.is_dir()
             || input
@@ -204,12 +198,12 @@ impl UploadArgs {
             let output = meta.output_path();
             if output.exists() {
                 instant_integrity::require_uploadable_file(&output)?;
-                return Ok(output);
+                return Ok((output, Some(meta.pretty_name)));
             }
             if self.export {
                 let exported = export::export_project_default(input.clone()).await?;
                 instant_integrity::require_uploadable_file(&exported)?;
-                return Ok(exported);
+                return Ok((exported, Some(meta.pretty_name)));
             }
             Err(format!(
                 "Project has no exported video at {}; run `cap export {}` first, or pass --export to export it automatically",
@@ -229,7 +223,7 @@ impl UploadArgs {
                 ));
             }
             instant_integrity::require_uploadable_file(input)?;
-            Ok(input.clone())
+            Ok((input.clone(), None))
         } else {
             Err(format!("File not found: {}", input.display()))
         }
@@ -609,7 +603,14 @@ mod tests {
                 .resolve_upload_file()
                 .await
                 .unwrap(),
-            output
+            (output.clone(), Some("Test".to_string()))
+        );
+        assert_eq!(
+            args(output.clone(), false)
+                .resolve_upload_file()
+                .await
+                .unwrap(),
+            (output.clone(), None)
         );
         assert!(crate::project::validate_project(&project).is_ok());
         fs::write(content.join(".instant-video-incomplete"), []).unwrap();
