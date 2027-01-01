@@ -735,6 +735,23 @@ fn caller_supplied_names_are_single_safe_components() {
 }
 
 #[test]
+fn search_keeps_an_accented_title_prefix_among_newer_folded_prefixes() {
+    let (_dir, library) = lib();
+    let mut accented = library.create(DocKind::Note, t(1, 9), 1).unwrap();
+    accented.title = "Bản planning".into();
+    library.save(&accented).unwrap();
+    let mut folded = library.create(DocKind::Note, t(2, 9), 2).unwrap();
+    folded.title = "Ban drafting".into();
+    library.save(&folded).unwrap();
+    let options = SearchOptions {
+        limit: 1,
+        ..SearchOptions::default()
+    };
+    assert_eq!(library.search("bản", &options).unwrap()[0].id, accented.id);
+    assert_eq!(library.search("ban", &options).unwrap()[0].id, folded.id);
+}
+
+#[test]
 fn search_ranks_every_hit_before_truncating() {
     let (_dir, library) = lib();
     let mut titled = library.create(DocKind::Note, t(1, 9), 1).unwrap();
