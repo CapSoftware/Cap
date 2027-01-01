@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 		name: string;
 		organizationId: string;
 	}[],
+	sharedSpaces: [] as Record<string, unknown>[],
 	organizationDomains: {} as Record<
 		string,
 		{ customDomain: string; domainVerified: Date }
@@ -41,7 +42,7 @@ vi.mock("@cap/env", () => ({
 }));
 vi.mock("@cap/ui", () => ({ Logo: () => null }));
 vi.mock("@cap/utils", () => ({ userIsPro: () => mocks.ownerIsPro }));
-vi.mock("@cap/web-backend", () => ({
+vi.mock("@cap/web-backend", async () => ({
 	Database: Context.GenericTag("ShareTestDatabase"),
 	ImageUploads: Context.GenericTag("ShareTestImages"),
 	Videos: Context.GenericTag("ShareTestVideos"),
@@ -51,12 +52,9 @@ vi.mock("@cap/web-backend", () => ({
 					id: "owner",
 				})(effect)
 			: effect,
-	resolveEffectiveVideoRules: () => ({
-		settings: {},
-		hasInheritedPassword: false,
-		inheritedPasswordSources: [],
-		inheritedSettings: {},
-	}),
+	resolveEffectiveVideoRules: (
+		await import("@cap/web-backend/src/Videos/EffectiveVideoRules")
+	).resolveEffectiveVideoRules,
 }));
 vi.mock("@cap/web-backend/src/Videos/VideosPolicy", () => ({
 	VideosPolicy: Context.GenericTag("ShareTestPolicy"),
@@ -183,6 +181,8 @@ function arrangeRows(rows: ReturnType<typeof createVideo>[]) {
 				const domain = mocks.organizationDomains[String(organizationId)];
 				return domain ? [domain] : [];
 			}
+			if ("hasPassword" in selection && !("ownerId" in selection))
+				return mocks.sharedSpaces;
 			return "ownerId" in selection
 				? rows
 				: "organizationId" in selection && !("settings" in selection)
@@ -236,6 +236,8 @@ async function renderAuthorizedContent() {
 				callToActionSource: string | null;
 				workspaceCallToAction: { label: string; url: string } | null;
 				orgSettings: Record<string, unknown> | null;
+				settings: { disableComments: boolean };
+				hasInheritedPassword: boolean;
 			};
 		}>;
 	}>;
@@ -258,6 +260,7 @@ describe("share page loading", () => {
 		mocks.authenticated = false;
 		mocks.ownerIsPro = false;
 		mocks.sharedOrganizations = [];
+		mocks.sharedSpaces = [];
 		mocks.organizationDomains = {};
 		arrangeRows([createVideo()]);
 	});
@@ -503,11 +506,56 @@ describe("share page loading", () => {
 		mocks.sharedOrganizations = [
 			{ id: "shared", organizationId: "shared", name: "Shared team" },
 		];
+		mocks.user.mockResolvedValue({ id: "owner" });
 		const content = await renderAuthorizedContent();
 		expect(content.props.children.props.data.sharedOrganizations).toEqual([
 			{ id: "shared", name: "Shared team" },
 		]);
-		expect(mocks.select).toHaveBeenCalledTimes(3);
+		const sharingQueries = mocks.select.mock.calls.filter(
+			([selection]) =>
+				"organizationId" in selection && !("settings" in selection),
+		);
+		expect(sharingQueries).toHaveLength(1);
+	});
+
+	it.each([
+		["the owner", "owner", true],
+		["a member", "member", false],
+		["another viewer", "viewer", false],
+		["a signed out viewer", null, false],
+	])("loads sharing details only for the owner: %s", async (_, id, shown) => {
+		mocks.user.mockResolvedValue(
+			id ? { id, activeOrganizationId: "organization" } : null,
+		);
+		mocks.sharedOrganizations = [
+			{ id: "org-id", organizationId: "org-id", name: "Org name" },
+		];
+		mocks.sharedSpaces = [
+			{
+				id: "space-id",
+				name: "Space name",
+				organizationId: "space-org-id",
+				settings: { disableComments: true },
+				hasPassword: true,
+			},
+		];
+		const { header, data } = (await renderAuthorizedContent()).props.children
+			.props;
+		// A member's own way back to the library has its own membership check.
+		const received = JSON.stringify([
+			{ ...header.props, dashboardDestination: null },
+			data,
+		]);
+		for (const detail of [
+			"org-id",
+			"Org name",
+			"space-id",
+			"Space name",
+			"space-org-id",
+		])
+			expect(received.includes(detail), detail).toBe(shown);
+		expect(data.settings.disableComments).toBe(true);
+		expect(data.hasInheritedPassword).toBe(true);
 	});
 
 	it("does not expose videos belonging to a deleted organization", async () => {
