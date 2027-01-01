@@ -470,18 +470,22 @@ export function groupEditTranscriptWords(
 	return groups;
 }
 
+function normalizeSearchText(text: string) {
+	return text.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+
 export function findTranscriptMatches(
 	words: readonly EditTranscriptWord[],
 	query: string,
 ) {
-	const needle = query.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+	const needle = normalizeSearchText(query);
 	if (!needle) return [];
 
 	const wordOffsets: number[] = [];
 	let text = "";
 	for (const word of words) {
 		wordOffsets.push(text.length);
-		text += `${word.text.toLocaleLowerCase()} `;
+		text += `${normalizeSearchText(word.text)} `;
 	}
 
 	let wordIndex = 0;
