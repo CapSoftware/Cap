@@ -5,6 +5,7 @@ mod rule;
 mod time;
 mod vtimezone;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -117,7 +118,7 @@ pub(crate) enum Exclusion {
 pub(crate) struct RawPerson {
     pub name: Option<String>,
     pub email: Option<String>,
-    pub response: Response,
+    pub response: Option<Response>,
 }
 
 #[derive(Clone, Debug)]
@@ -351,29 +352,101 @@ fn first_time(prop: &Property) -> Option<IcsTime> {
     parse_property(prop).into_iter().next()
 }
 
-fn parse_person(prop: &Property) -> RawPerson {
-    let value = prop.value.trim();
-    let email = prop
-        .param("EMAIL")
-        .map(str::to_string)
-        .or_else(|| {
-            let lower = value.to_ascii_lowercase();
-            lower
-                .starts_with("mailto:")
-                .then(|| value["mailto:".len()..].to_string())
-                .or_else(|| {
-                    (value.contains('@') && !value.contains(':')).then(|| value.to_string())
-                })
-        })
-        .map(|e| e.trim().to_string())
-        .filter(|e| e.contains('@'));
-    RawPerson {
-        name: non_empty(prop.param("CN")),
-        email,
-        response: prop
-            .param("PARTSTAT")
-            .map_or(Response::Unknown, response_from_partstat),
+fn person_parameter<'a>(prop: &'a Property, key: &str) -> Option<Cow<'a, str>> {
+    let value = prop.param(key)?;
+    if !value.contains('^') {
+        return Some(Cow::Borrowed(value));
     }
+    let mut output = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '^' {
+            output.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') if key == "CN" => output.push('\n'),
+            Some('^') => output.push('^'),
+            Some('\'') => output.push('"'),
+            Some(other) => {
+                output.push('^');
+                output.push(other);
+            }
+            None => output.push('^'),
+        }
+    }
+    Some(Cow::Owned(output))
+}
+
+fn mailbox(value: &str) -> Option<&str> {
+    match value.split_once(':') {
+        Some((scheme, address)) if scheme.eq_ignore_ascii_case("mailto") => Some(address.trim()),
+        None if value.contains('@') => Some(value),
+        _ => None,
+    }
+}
+
+fn same_calendar_address(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    let (Some((scheme, rest)), Some((other_scheme, other_rest))) =
+        (left.split_once(':'), right.split_once(':'))
+    else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        && scheme.eq_ignore_ascii_case(other_scheme)
+        && rest == other_rest
+}
+
+fn parse_person(prop: &Property) -> RawPerson {
+    let email = person_parameter(prop, "EMAIL")
+        .as_deref()
+        .or_else(|| mailbox(prop.value.trim()))
+        .map(str::trim)
+        .filter(|e| e.contains('@'))
+        .map(str::to_owned);
+    RawPerson {
+        name: non_empty(person_parameter(prop, "CN").as_deref()),
+        email,
+        response: prop.param("PARTSTAT").map(response_from_partstat),
+    }
+}
+
+fn parse_attendees(comp: &Component) -> Vec<RawPerson> {
+    let mut attendees: Vec<RawPerson> = Vec::new();
+    let mut by_email = HashMap::new();
+    for prop in comp.props_named("ATTENDEE").filter(|p| !is_resource(p)) {
+        let person = parse_person(prop);
+        let Some(email) = &person.email else {
+            attendees.push(person);
+            continue;
+        };
+        let address = prop.value.trim();
+        let identity = mailbox(address)
+            .is_none_or(|m| !m.eq_ignore_ascii_case(email))
+            .then_some(address);
+        let (index, known_identity) = by_email
+            .entry(email.to_ascii_lowercase())
+            .or_insert((attendees.len(), identity));
+        if let Some(existing) = attendees.get_mut(*index) {
+            if let Some(id) = identity
+                && !same_calendar_address(known_identity.get_or_insert(id), id)
+            {
+                continue;
+            }
+            existing.response = existing.response.or(person.response);
+            if existing.name.is_none() {
+                existing.name = person.name;
+            }
+        } else {
+            attendees.push(person);
+        }
+    }
+    attendees
 }
 
 fn is_resource(prop: &Property) -> bool {
@@ -545,11 +618,7 @@ fn parse_event(
         });
 
     let organizer = comp.prop("ORGANIZER").map(parse_person);
-    let attendees = comp
-        .props_named("ATTENDEE")
-        .filter(|p| !is_resource(p))
-        .map(parse_person)
-        .collect();
+    let attendees = parse_attendees(comp);
 
     Ok(RawEvent {
         uid,

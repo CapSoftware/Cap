@@ -221,7 +221,7 @@ impl Builder<'_> {
             name: raw.name.clone(),
             email: raw.email.clone(),
             is_self: is_self_email(raw.email.as_deref(), self.self_emails),
-            response: raw.response,
+            response: raw.response.unwrap_or_default(),
         }
     }
 
@@ -229,17 +229,7 @@ impl Builder<'_> {
     /// event limits, with the series uid as its id. Built once per series.
     fn template(&self, raw: &RawEvent) -> CalendarEvent {
         let organizer = raw.organizer.as_ref().map(|o| self.person(o));
-        let mut attendees: Vec<Person> = Vec::with_capacity(raw.attendees.len());
-        let mut emails: HashSet<String> = HashSet::with_capacity(raw.attendees.len());
-        for person in raw.attendees.iter().map(|a| self.person(a)) {
-            let duplicate = person
-                .email
-                .as_deref()
-                .is_some_and(|email| !emails.insert(email.to_ascii_lowercase()));
-            if !duplicate {
-                attendees.push(person);
-            }
-        }
+        let attendees: Vec<Person> = raw.attendees.iter().map(|a| self.person(a)).collect();
         let self_response = derive_self_response(organizer.as_ref(), &attendees, Response::Unknown);
         let link = event_meeting_link(
             &raw.conference,
