@@ -2262,6 +2262,7 @@ pub struct EditorWindow {
     /// Imported audio waveforms are re-checked after a timeline rebuild, at
     /// most one load runs at a time, and each file's last requested source
     /// range is kept so a file that never decodes is not retried every frame.
+    recording_waveforms_ready: bool,
     imported_waveforms_stale: bool,
     imported_waveforms_loading: bool,
     imported_waveform_requests: HashMap<String, Vec<(usize, usize)>>,
@@ -3072,6 +3073,7 @@ impl EditorWindow {
             multiple_clips: false,
             recorded_cursor_family: None,
             save_task: None,
+            recording_waveforms_ready: false,
             imported_waveforms_stale: true,
             imported_waveforms_loading: false,
             imported_waveform_requests: HashMap::new(),
@@ -3376,6 +3378,7 @@ impl EditorWindow {
     ) {
         self.timeline.mic_waveforms = mic;
         self.timeline.system_waveforms = system;
+        self.recording_waveforms_ready = true;
         self.refresh_audio_levels();
         cx.notify();
         window.refresh();
@@ -5006,13 +5009,16 @@ impl EditorWindow {
     }
 
     pub(crate) fn has_imported_waveforms(&self) -> bool {
-        !self.timeline.imported_waveforms.is_empty()
+        self.timeline.has_imported_waveforms()
     }
 
     /// Every imported clip that can draw a waveform has its peak table, or its
     /// load finished without one (disabled, silent or undecodable files).
-    pub(crate) fn imported_waveforms_settled(&self) -> bool {
-        self.project_ready() && !self.imported_waveforms_stale && !self.imported_waveforms_loading
+    pub(crate) fn waveforms_settled(&self) -> bool {
+        self.project_ready()
+            && self.recording_waveforms_ready
+            && !self.imported_waveforms_stale
+            && !self.imported_waveforms_loading
     }
 
     pub(crate) fn waveform_cache_stats(&self) -> crate::editor_timeline::WaveformPathStats {
