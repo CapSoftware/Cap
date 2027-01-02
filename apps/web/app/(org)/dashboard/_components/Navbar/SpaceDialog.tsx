@@ -421,40 +421,41 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 								<FormField
 									control={form.control}
 									name="members"
-									render={({ field }) => (
-										<FormControl>
-											<MemberSelect
-												placeholder="Add member..."
-												showEmptyIfNoMembers={false}
-												disabled={isUploading}
-												canManageMembers={true}
-												selected={(activeOrganization?.members ?? [])
-													.filter((m) =>
-														(field.value ?? []).includes(m.user.id),
-													)
-													.map((m) => ({
-														value: m.user.id,
-														label: m.user.name || m.user.email,
-														image: m.user.image ?? undefined,
-													}))}
-												onSelect={(selected) => {
-													// Members outside the active organization are not
-													// listed here, so a change must not drop them.
-													const listed = new Set<string>(
-														(activeOrganization?.members ?? []).map(
-															(m) => m.user.id,
-														),
-													);
-													field.onChange([
-														...(field.value ?? []).filter(
-															(id) => !listed.has(id),
-														),
-														...selected.map((opt) => opt.value),
-													]);
-												}}
-											/>
-										</FormControl>
-									)}
+									render={({ field }) => {
+										const selectedIds = new Set<string>(field.value);
+										return (
+											<FormControl>
+												<MemberSelect
+													placeholder="Add member..."
+													showEmptyIfNoMembers={false}
+													disabled={isUploading}
+													canManageMembers={true}
+													selected={(activeOrganization?.members ?? [])
+														.filter((m) => selectedIds.has(m.user.id))
+														.map((m) => ({
+															value: m.user.id,
+															label: m.user.name || m.user.email,
+															image: m.user.image ?? undefined,
+														}))}
+													onSelect={(selected) => {
+														// Members outside the active organization are not
+														// listed here, so a change must not drop them.
+														const listed = new Set<string>(
+															(activeOrganization?.members ?? []).map(
+																(m) => m.user.id,
+															),
+														);
+														field.onChange([
+															...(field.value ?? []).filter(
+																(id) => !listed.has(id),
+															),
+															...selected.map((opt) => opt.value),
+														]);
+													}}
+												/>
+											</FormControl>
+										);
+									}}
 								/>
 							</div>
 						</div>

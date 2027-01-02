@@ -65,8 +65,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 		const [isOpen, setIsOpen] = useState(false);
 
 		const containerRef = useRef<HTMLDivElement>(null);
-		const triggerWidth = useRef<number>(0);
-		const triggerRef = useRef<HTMLDivElement>(null);
+		const triggerRef = useRef<HTMLButtonElement>(null);
 		const { activeOrganization } = useDashboardContext();
 
 		// Generate options from organization members if no external options provided
@@ -77,9 +76,10 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 		);
 
 		// Only show members that can be added (not already selected and not the current user)
+		const selectedIds = new Set(selected.map((tag) => tag.value));
 		const orgMemberOptions =
 			trueActiveOrgMembers
-				?.filter((m) => !selected.some((s) => s.value === m.user?.id))
+				?.filter((m) => m.user && !selectedIds.has(m.user.id))
 				.map((m) => {
 					// Cast to our known type for proper type safety
 					const member = m as unknown as OrganizationMember;
@@ -92,15 +92,12 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				}) || [];
 
 		useEffect(() => {
-			if (triggerRef.current) {
-				triggerWidth.current = triggerRef.current.offsetWidth;
-			}
-		}, []);
+			if (disabled) setIsOpen(false);
+		}, [disabled]);
 
 		const handleSelect = (option: TagOption) => {
-			if (!(selected ?? []).some((tag) => tag.value === option.value)) {
+			if (!disabled && !selectedIds.has(option.value)) {
 				onSelect([...(selected ?? []), option]);
-				setIsOpen(true);
 			}
 		};
 
@@ -158,17 +155,23 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 							selected.length >= 1 && "mb-2",
 						)}
 					>
-						<DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
-							<DropdownMenuTrigger asChild>
-								<div
+						<DropdownMenu open={!disabled && isOpen} onOpenChange={setIsOpen}>
+							<DropdownMenuTrigger
+								asChild
+								disabled={disabled}
+								onClick={(event) => {
+									if (!disabled && event.detail === 0) setIsOpen(true);
+								}}
+							>
+								<button
+									type="button"
 									ref={triggerRef}
 									className="flex flex-1 items-center px-2 h-full rounded-xl border transition-colors cursor-pointer bg-gray-3 border-gray-4 hover:bg-gray-5 group hover:border-gray-6"
 								>
-									<div
-										onClick={() => setIsOpen(true)}
-										className="flex flex-1 justify-between items-center p-0 h-full bg-transparent border-0 placeholder:text-gray-10 w-fit group-hover:placeholder:text-gray-12"
-									>
-										<p className="text-[13px] text-gray-12">{placeholder}</p>
+									<span className="flex flex-1 justify-between items-center p-0 h-full bg-transparent border-0 placeholder:text-gray-10 w-fit group-hover:placeholder:text-gray-12">
+										<span className="text-[13px] text-gray-12">
+											{placeholder}
+										</span>
 										<ChevronDown
 											className={clsx(
 												"ml-1 transition-transform duration-150 text-gray-9",
@@ -177,8 +180,8 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 											size={18}
 											tabIndex={-1}
 										/>
-									</div>
-								</div>
+									</span>
+								</button>
 							</DropdownMenuTrigger>
 							<DropdownMenuContent
 								style={{
@@ -235,6 +238,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 								{canManageMembers && tag.value !== user?.id && (
 									<button
 										type="button"
+										disabled={disabled}
 										onClick={() => handleRemove(tag)}
 										className="flex justify-center items-center rounded-full transition-colors cursor-pointer size-6 bg-gray-6 hover:bg-gray-7"
 										aria-label={`Remove ${tag.label}`}

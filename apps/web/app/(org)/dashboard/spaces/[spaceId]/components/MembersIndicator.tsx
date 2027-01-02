@@ -99,15 +99,14 @@ export const MembersIndicator = ({
 	const handleSaveMembers = async (selectedUserIds: User.UserId[]) => {
 		if (!canManageMembers) return;
 
-		const currentIds = members.map((m) => m.userId).sort();
-		const selectedIds = (selectedUserIds ?? []).slice().sort();
+		const selected = new Set<string>(selectedUserIds);
 		const noChange =
-			currentIds.length === selectedIds.length &&
-			currentIds.every((id, i) => id === selectedIds[i]) &&
-			currentIds.every(
-				(id) =>
-					(normalizeSpaceRole(members.find((m) => m.userId === id)?.role) ??
-						"member") === (memberRoles[id] ?? "member"),
+			members.length === selectedUserIds.length &&
+			members.every(
+				({ userId, role }) =>
+					selected.delete(userId) &&
+					(normalizeSpaceRole(role) ?? "member") ===
+						(memberRoles[userId] ?? "member"),
 			);
 
 		if (noChange) {
@@ -139,8 +138,9 @@ export const MembersIndicator = ({
 
 	const OrgMembers = useCallback(
 		(field: { value?: string[] }) => {
+			const selected = new Set(field.value);
 			return organizationMembers
-				.filter((m) => (field.value ?? []).includes(m.userId))
+				.filter((m) => selected.has(m.userId))
 				.map((m) => ({
 					value: m.userId,
 					label: m.name || m.email,

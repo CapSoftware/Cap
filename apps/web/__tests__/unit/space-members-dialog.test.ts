@@ -135,6 +135,20 @@ const listed = (name: string) =>
 	);
 
 describe("space members dialog", () => {
+	const bobRole = () =>
+		[
+			...document.querySelectorAll<HTMLButtonElement>("[data-role-picker]"),
+		].find((picker) => !picker.disabled);
+
+	it("skips an unchanged submission but saves a role-only change", async () => {
+		await click("2 members");
+		await click("Save");
+		expect(mocks.setSpaceMembers).not.toHaveBeenCalled();
+		await act(async () => bobRole()?.click());
+		await click("Save");
+		expect(mocks.setSpaceMembers).toHaveBeenCalledTimes(1);
+	});
+
 	it("drops edits that were closed without saving", async () => {
 		await click("2 members");
 		await click("Remove Bob");
@@ -146,10 +160,6 @@ describe("space members dialog", () => {
 	});
 
 	it("drops a role change that was closed without saving", async () => {
-		const bobRole = () =>
-			[
-				...document.querySelectorAll<HTMLButtonElement>("[data-role-picker]"),
-			].find((picker) => !picker.disabled);
 		await click("2 members");
 		expect(bobRole()?.textContent).toBe("role:member");
 		await act(async () => bobRole()?.click());
