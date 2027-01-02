@@ -190,7 +190,12 @@ fn create_session() -> anyhow::Result<Session> {
 
     #[cfg(target_os = "windows")]
     {
-        builder = try_register_directml(builder);
+        // The ONNX Runtime Cap ships on Windows has no DirectML, so this runs on
+        // the CPU. Its default of a thread per physical core uses more CPU on
+        // this small graph without a faster mask.
+        builder = try_register_directml(builder)
+            .with_intra_threads(2)
+            .map_err(|error| anyhow::anyhow!("Failed to limit segmentation threads: {error}"))?;
     }
 
     let session = builder
