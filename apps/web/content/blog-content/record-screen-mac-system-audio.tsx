@@ -237,6 +237,10 @@ export const recordScreenMacContent = {
 			url: "/screen-recorder-mac",
 		},
 		{
+			text: "How to screen record on a Mac",
+			url: "/blog/how-to-screen-record-on-mac",
+		},
+		{
 			text: "How to screen record (any device)",
 			url: "/how-to-screen-record",
 		},

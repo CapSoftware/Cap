@@ -83,7 +83,7 @@ beforeEach(() => {
 	intervals = new Map();
 	let nextInterval = 0;
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-	vi.spyOn(Date, "now").mockImplementation(() => now);
+	vi.spyOn(performance, "now").mockImplementation(() => now);
 	vi.stubGlobal("setInterval", (callback: () => void) => {
 		const id = ++nextInterval;
 		intervals.set(id, callback);

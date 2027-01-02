@@ -3190,9 +3190,31 @@ impl EditorWindow {
         }
         self.history.pause();
         self.field_editing = Some(key);
+        self.caption_text_base =
+            matches!(key, FieldKey::CaptionText(_)).then(|| Box::new(self.project.clone()));
+    }
+
+    /// Refinements that landed since the edit began are included.
+    fn caption_text_base_of(&self, index: usize) -> Option<cap_project::CaptionSegment> {
+        let item = self
+            .project
+            .timeline
+            .as_ref()?
+            .caption_segments
+            .get(index)?;
+        let source_id = crate::transcription::source_caption_id(&item.id);
+        self.caption_text_base
+            .as_ref()?
+            .captions
+            .as_ref()?
+            .segments
+            .iter()
+            .find(|segment| segment.id == source_id)
+            .cloned()
     }
 
     pub(crate) fn end_field_edit(&mut self, cx: &mut Context<Self>) {
+        self.caption_text_base = None;
         if self.field_editing.take().is_some() {
             let config = self.project.clone();
             self.history.resume(&config);
@@ -3302,13 +3324,28 @@ impl EditorWindow {
                 });
             }
             FieldKey::CaptionText(index) => {
-                self.edit_caption_segment("caption-text", index, window, cx, move |segment| {
-                    if segment.text == text {
-                        return false;
-                    }
-                    segment.text = text;
-                    true
-                });
+                let base = self.caption_text_base_of(index);
+                self.edit_caption_segment(
+                    "caption-text",
+                    index,
+                    window,
+                    cx,
+                    move |project, index, durations| {
+                        crate::transcription::write_caption_text_edit_to_source(
+                            project,
+                            index,
+                            durations,
+                            base.as_ref(),
+                        );
+                    },
+                    move |segment| {
+                        if segment.text == text {
+                            return false;
+                        }
+                        segment.text = text;
+                        true
+                    },
+                );
             }
             FieldKey::AudioName(index) => {
                 self.edit_audio_segment("audio-name", index, window, cx, move |segment| {
@@ -3396,9 +3433,14 @@ impl EditorWindow {
                     return;
                 };
                 let start = matches!(key, FieldKey::CaptionStart(_));
-                self.edit_caption_segment("caption-timing", index, window, cx, move |segment| {
-                    commit_segment_timing(segment, start, &text, value)
-                });
+                self.edit_caption_segment(
+                    "caption-timing",
+                    index,
+                    window,
+                    cx,
+                    crate::transcription::write_caption_edit_to_source,
+                    move |segment| commit_segment_timing(segment, start, &text, value),
+                );
             }
             FieldKey::KeyboardStart(index) | FieldKey::KeyboardEnd(index) => {
                 if !final_commit {
@@ -3496,7 +3538,7 @@ fn commit_segment_timing(
     } else {
         segment.end()
     };
-    if text.trim() == format!("{current:.2}") || current == value {
+    if text.trim().replace(',', ".") == format!("{current:.2}") || current == value {
         return false;
     }
     if start {
@@ -3561,6 +3603,7 @@ impl EditorWindow {
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
+        write: impl FnOnce(&mut cap_project::ProjectConfiguration, usize, &[f64]),
         change: impl FnOnce(&mut CaptionTrackSegment) -> bool,
     ) {
         let recording_durations = self
@@ -3577,11 +3620,7 @@ impl EditorWindow {
             if !change(segment) {
                 return false;
             }
-            crate::transcription::write_caption_edit_to_source(
-                project,
-                index,
-                &recording_durations,
-            );
+            write(project, index, &recording_durations);
             true
         });
     }
@@ -9020,7 +9059,7 @@ fn format_transition_duration(duration: f64) -> String {
 /// text that still reads as the current length is not an edit, even when a
 /// drag left the stored length between two hundredths.
 fn edited_transition_duration(text: &str, current: f64) -> Option<f64> {
-    if text.trim() == format_transition_duration(current) {
+    if text.trim().replace(',', ".") == format_transition_duration(current) {
         return None;
     }
     ui::parse_number(text).filter(|value| value.is_finite())
@@ -9035,6 +9074,7 @@ mod tests {
         assert_eq!(shown, "0.61");
         assert_eq!(super::edited_transition_duration(&shown, dragged), None);
         assert_eq!(super::edited_transition_duration(" 0.61 ", dragged), None);
+        assert_eq!(super::edited_transition_duration("0,61", dragged), None);
         assert_eq!(
             super::edited_transition_duration("0.75", dragged),
             Some(0.75)
@@ -9083,6 +9123,8 @@ mod tests {
         assert!(commit_segment_timing(&mut segment, false, "7.00", 7.0));
         assert_eq!(segment.keys[0].time_offset, -1000.0);
         assert_eq!(segment.keys[1].time_offset, 1000.0);
+        assert!(commit_segment_timing(&mut segment, false, "7.004", 7.004));
+        assert!(!commit_segment_timing(&mut segment, false, "7,00", 7.0));
     }
 
     #[test]

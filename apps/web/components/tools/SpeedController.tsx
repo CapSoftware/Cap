@@ -1,12 +1,13 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import { resolveMediaDuration } from "@/lib/media-duration";
 import { formatClock } from "@/lib/player-time";
 import {
 	audioCaptureError,
+	canRecordAudioOnly,
 	needsAudioTrack,
 	startToolAudio,
 } from "@/lib/tool-audio";
@@ -15,6 +16,14 @@ import {
 	recordingError,
 	selectToolRecorderConfig,
 } from "@/lib/tool-recorder-mime";
+import {
+	type FileRead,
+	isAndroid,
+	isUnreadable,
+	readFileStart,
+	readFileStartSoon,
+	unreadableFileMessage,
+} from "@/lib/unreadable-file";
 
 const SPEED_OPTIONS = [
 	{ value: 0.25, label: "0.25x (Very Slow)" },
@@ -46,6 +55,8 @@ function recorderErrorName(event: Event) {
 }
 
 type RecordingStage =
+	| "hidden"
+	| "resume"
 	| "no_type"
 	| "record"
 	| "ended"
@@ -66,25 +77,63 @@ class RecordingFailure extends Error {
 			videoHeight: number;
 			progressPercent: number;
 		},
+		readonly mimeType = details.recorderType,
 	) {
-		super(recordingError);
+		super(
+			details.stage === "hidden"
+				? "The video stopped because you left this tab. Keep it open and try again."
+				: details.stage === "resume"
+					? "This browser couldn't resume the video. Keep this tab visible and try again."
+					: recordingError,
+		);
 	}
 }
 
-class EmptyFinalChunk extends RecordingFailure {}
+function recordingRetry({ details, mimeType }: RecordingFailure) {
+	if (document.hidden) return;
+	let { recorderType } = details;
+	if (details.stage !== "empty_tail") {
+		const emptyMp4 = details.stage === "no_chunks" && mimeType === "video/mp4";
+		if (
+			(!emptyMp4 && !mimeType.includes("avc1")) ||
+			(!details.recorderErrorName && details.stage !== "no_chunks")
+		)
+			return;
+		const audio = details.hasAudio ? ",opus" : "";
+		const alternative = [
+			`video/mp4;codecs=vp9${audio}`,
+			`video/webm;codecs=vp9${audio}`,
+			`video/webm;codecs=vp8${audio}`,
+		].find((type) => MediaRecorder.isTypeSupported(type));
+		if (!alternative) return;
+		recorderType = alternative;
+	}
+	return {
+		firstStage: details.stage,
+		firstRecorderType: details.recorderType,
+		firstRecorderErrorName: details.recorderErrorName,
+		firstChunkCount: details.chunkCount,
+		firstProgressPercent: details.progressPercent,
+		recorderType,
+	};
+}
 
 class VideoLoadError extends Error {
 	readonly details;
-	constructor(video: HTMLVideoElement) {
+	constructor(video: HTMLVideoElement, stage?: "no_picture") {
 		super("Error loading video");
 		this.details = {
 			mediaErrorCode: video.error?.code,
-			mediaErrorMessage: video.error?.message?.slice(0, 120),
+			stage,
+			mediaErrorMessage: stage
+				? undefined
+				: video.error?.message?.slice(0, 120),
 		};
 	}
 
 	get displayMessage() {
-		switch (this.details.mediaErrorCode) {
+		switch (this.details.stage ?? this.details.mediaErrorCode) {
+			case "no_picture":
 			case 4:
 				return "This browser can't open this video's format. Try the latest Chrome or Edge on a computer.";
 			case 3:
@@ -101,6 +150,7 @@ export const SpeedController = () => {
 	const [progress, setProgress] = useState(0);
 	const [outputUrl, setOutputUrl] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [offerFiles, setOfferFiles] = useState(false);
 	const [isDragging, setIsDragging] = useState(false);
 	const [selectedSpeed, setSelectedSpeed] = useState<number>(1.5);
 	const [videoInfo, setVideoInfo] = useState<{
@@ -112,6 +162,12 @@ export const SpeedController = () => {
 	const [selectedMimeType, setSelectedMimeType] = useState<string>("");
 
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const filesInputRef = useRef<HTMLInputElement>(null);
+	const choiceRef = useRef<{
+		picker?: "photos" | "files";
+		fileReadWhenChosen?: FileRead;
+		previewOpened?: boolean;
+	}>({});
 	const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
 	const videoRef = useRef<HTMLVideoElement | null>(null);
 	const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -121,14 +177,20 @@ export const SpeedController = () => {
 	const outputUrlRef = useRef<string | null>(null);
 	outputUrlRef.current = outputUrl;
 
-	const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+	const handleFileChange = (
+		e: React.ChangeEvent<HTMLInputElement>,
+		picker: "photos" | "files",
+	) => {
 		const selectedFile = e.target.files?.[0];
 		if (selectedFile) {
-			validateAndSetFile(selectedFile);
+			validateAndSetFile(selectedFile, isAndroid() ? picker : undefined);
 		}
 	};
 
-	const validateAndSetFile = (selectedFile: File) => {
+	const validateAndSetFile = (
+		selectedFile: File,
+		picker?: "photos" | "files",
+	) => {
 		if (isProcessing) return;
 
 		setError(null);
@@ -157,15 +219,28 @@ export const SpeedController = () => {
 			return;
 		}
 
+		choiceRef.current = { picker };
+		setOfferFiles(false);
 		setFile(selectedFile);
 		trackEvent("speed_controller_file_selected", {
 			fileSize: selectedFile.size,
 			fileType: selectedFile.type,
+			picker,
 		});
 	};
 
+	const discardUnreadableFile = useCallback(() => {
+		choiceRef.current = {};
+		setFile(null);
+		setError(unreadableFileMessage());
+		setOfferFiles(isAndroid());
+		// Lets the same file be chosen again.
+		if (fileInputRef.current) fileInputRef.current.value = "";
+	}, []);
+
 	useEffect(() => {
 		if (!file) return;
+		const choice = choiceRef.current;
 		const videoElement = document.createElement("video");
 		const url = URL.createObjectURL(file);
 		const controller = new AbortController();
@@ -181,6 +256,7 @@ export const SpeedController = () => {
 		};
 		videoElement.preload = "metadata";
 		videoElement.onloadedmetadata = async () => {
+			choice.previewOpened = true;
 			const dimensions = `${videoElement.videoWidth}x${videoElement.videoHeight}`;
 			setVideoInfo({ dimensions, duration: null });
 			const duration = await resolveMediaDuration(videoElement, {
@@ -195,10 +271,30 @@ export const SpeedController = () => {
 			}
 			dispose();
 		};
-		videoElement.onerror = dispose;
+		videoElement.onerror = () => {
+			choice.previewOpened = false;
+			dispose();
+		};
 		videoElement.src = url;
-		return dispose;
-	}, [file]);
+		const lastAttempt = durationReadRef.current;
+		let replaced = false;
+		void readFileStart(file).then((fileRead) => {
+			choice.fileReadWhenChosen = fileRead;
+			if (replaced || !isUnreadable(fileRead)) return;
+			// Once processing has started, its own failure shows the message.
+			if (durationReadRef.current !== lastAttempt) return;
+			trackEvent("speed_controller_file_unreadable", {
+				fileSize: file.size,
+				fileType: file.type,
+				...choice,
+			});
+			discardUnreadableFile();
+		});
+		return () => {
+			replaced = true;
+			dispose();
+		};
+	}, [file, discardUnreadableFile]);
 
 	useEffect(() => () => durationReadRef.current?.abort(), []);
 	useEffect(() => {
@@ -249,6 +345,9 @@ export const SpeedController = () => {
 			speedFactor: selectedSpeed,
 		});
 
+		const tab = { wasHidden: document.hidden };
+		let retry: ReturnType<typeof recordingRetry>;
+		let retryErrorName: string | undefined;
 		try {
 			console.log(`Starting video speed adjustment: ${selectedSpeed}x`);
 			console.log(`Input file: ${file.name}, size: ${file.size} bytes`);
@@ -269,12 +368,28 @@ export const SpeedController = () => {
 					: Promise.resolve(null);
 				try {
 					try {
-						await adjustVideoSpeed(fileUrl, signal, file, ready);
+						await adjustVideoSpeed(fileUrl, signal, file, ready, tab);
 					} catch (error) {
-						if (!(error instanceof EmptyFinalChunk) || signal.aborted)
+						if (!(error instanceof RecordingFailure) || signal.aborted)
 							throw error;
+						retry = recordingRetry(error);
+						if (!retry) throw error;
 						setProgress(0);
-						await adjustVideoSpeed(fileUrl, signal, file, ready);
+						try {
+							await adjustVideoSpeed(
+								fileUrl,
+								signal,
+								file,
+								ready,
+								tab,
+								retry.recorderType,
+							);
+						} catch (retryError) {
+							if (signal.aborted || !(retryError instanceof DOMException))
+								throw retryError;
+							retryErrorName = retryError.name;
+							throw error;
+						}
 					}
 				} finally {
 					controller.abort();
@@ -290,6 +405,12 @@ export const SpeedController = () => {
 			}
 			console.error("Detailed processing error:", err);
 
+			const choice = choiceRef.current;
+			const fileRead =
+				err instanceof VideoLoadError
+					? await readFileStartSoon(file)
+					: undefined;
+
 			let errorMessage = "Processing failed: ";
 			if (err instanceof VideoLoadError) {
 				errorMessage += err.displayMessage;
@@ -301,16 +422,23 @@ export const SpeedController = () => {
 				errorMessage += "Unknown error occurred during processing";
 			}
 
-			setError(errorMessage);
+			if (isUnreadable(fileRead)) discardUnreadableFile();
+			else setError(errorMessage);
 
 			trackEvent("speed_controller_action_failed", {
 				action,
 				fileSize: file.size,
 				error: err instanceof Error ? err.message : "Unknown error",
+				retried: !!retry,
+				wasHidden: tab.wasHidden,
 				...(err instanceof VideoLoadError || err instanceof RecordingFailure
 					? err.details
 					: {}),
+				...retry,
+				retryErrorName,
 				speedFactor: selectedSpeed,
+				...choice,
+				fileRead,
 			});
 		} finally {
 			setIsProcessing(false);
@@ -322,13 +450,19 @@ export const SpeedController = () => {
 		signal: AbortSignal,
 		inputFile: File,
 		audioReady: Promise<AudioContext | null>,
+		tab: { wasHidden: boolean },
+		retryType?: string,
 	): Promise<void> => {
 		return new Promise((resolve, reject) => {
 			const video = document.createElement("video");
 			videoRef.current = video;
 			let wasHidden = document.hidden;
+			tab.wasHidden ||= wasHidden;
+			let onVisibilityChange: (() => void) | undefined;
 			const rememberHidden = () => {
 				wasHidden ||= document.hidden;
+				tab.wasHidden ||= document.hidden;
+				onVisibilityChange?.();
 			};
 			document.addEventListener("visibilitychange", rememberHidden);
 			video.src = videoUrl;
@@ -372,7 +506,13 @@ export const SpeedController = () => {
 					const start = video.currentTime;
 					const span = duration - start;
 					recordedChunksRef.current = [];
-					const hasAudio = await needsAudioTrack(inputFile);
+					const hasPicture = video.videoWidth > 0 && video.videoHeight > 0;
+					const hasAudio = hasPicture
+						? await needsAudioTrack(inputFile)
+						: await canRecordAudioOnly(inputFile);
+					if (settled) return;
+					if (!hasPicture && !hasAudio)
+						throw new VideoLoadError(video, "no_picture");
 					const audioContext = hasAudio ? await audioReady : null;
 					if (settled) return;
 					const canvas = document.createElement("canvas");
@@ -385,10 +525,9 @@ export const SpeedController = () => {
 					}
 
 					const inputFormat = detectVideoInputMimeType(file);
-					const { selectedMimeType, includeAudio } = selectToolRecorderConfig(
-						inputFormat,
-						hasAudio,
-					);
+					const { selectedMimeType, includeAudio } = retryType
+						? { selectedMimeType: retryType, includeAudio: hasAudio }
+						: selectToolRecorderConfig(inputFormat, hasAudio);
 
 					const progressPercent = () => {
 						if (!Number.isFinite(span) || span <= 0) return 0;
@@ -439,11 +578,23 @@ export const SpeedController = () => {
 						}
 					}
 
-					const recorder = new MediaRecorder(stream, {
-						mimeType: selectedMimeType,
-						videoBitsPerSecond: 5000000,
-					});
-					mediaRecorderRef.current = recorder;
+					const createRecorder = () =>
+						new MediaRecorder(stream, {
+							mimeType: selectedMimeType,
+							videoBitsPerSecond: 5000000,
+						});
+					let recorder = createRecorder();
+					let recorderStarted = false;
+					let activeMimeType = "";
+					const onStart = () => {
+						recorderStarted = true;
+						activeMimeType = recorder.mimeType;
+					};
+					const recordingFailure = (stage: RecordingStage, event?: Event) =>
+						new RecordingFailure(
+							recordingDetails(stage, event),
+							activeMimeType || recorder.mimeType || selectedMimeType,
+						);
 
 					let animationFrameId: number | undefined;
 					let endDelayTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -459,9 +610,9 @@ export const SpeedController = () => {
 						if (animationFrameId !== undefined)
 							cancelAnimationFrame(animationFrameId);
 						if (endDelayTimeout !== undefined) clearTimeout(endDelayTimeout);
-						if (recorder.state === "recording") recorder.stop();
+						if (recorder.state !== "inactive") recorder.stop();
 					};
-					recorder.ondataavailable = (e) => {
+					const onData = (e: BlobEvent) => {
 						if (settled) return;
 						if (e.data.size > 0) {
 							recordedChunksRef.current.push(e.data);
@@ -471,25 +622,32 @@ export const SpeedController = () => {
 						else if (flushing) stopAfterChunk();
 					};
 
-					recorder.onstop = () => {
+					const onStop = () => {
 						if (settled) return;
+						if (
+							!stopping &&
+							recorder.state === "inactive" &&
+							!video.ended &&
+							wasHidden &&
+							!flushing
+						) {
+							discardRecording(recordingFailure("resume"));
+							return;
+						}
 						recorder.onerror = null;
 						if (
 							emptyFinalChunk &&
 							flushedBytes === 0 &&
 							isSafari &&
-							!wasHidden &&
 							!document.hidden
 						) {
 							discardRecording(
-								new EmptyFinalChunk(recordingDetails("empty_tail")),
+								new RecordingFailure(recordingDetails("empty_tail")),
 							);
 							return;
 						}
 						if (recordedChunksRef.current.length === 0) {
-							discardRecording(
-								new RecordingFailure(recordingDetails("no_chunks")),
-							);
+							discardRecording(recordingFailure("no_chunks"));
 							return;
 						}
 						if (safetyTimeout !== undefined) {
@@ -523,7 +681,11 @@ export const SpeedController = () => {
 							action: selectedSpeed < 1 ? "slowing_down" : "speeding_up",
 							fileSize: file?.size,
 							outputSize: blob.size,
+							retried: !!retryType,
+							wasHidden: tab.wasHidden,
+							recorderType: selectedMimeType,
 							speedFactor: selectedSpeed,
+							picker: choiceRef.current.picker,
 						});
 
 						videoRef.current = null;
@@ -535,6 +697,14 @@ export const SpeedController = () => {
 
 					const finishProcessing = () => {
 						if (settled || flushing) return;
+						if (recorder.state === "paused") {
+							try {
+								recorder.resume();
+							} catch {
+								resumeFailed();
+								return;
+							}
+						}
 						flushing = true;
 						video.onended = null;
 						if (safetyTimeout !== undefined) clearTimeout(safetyTimeout);
@@ -559,13 +729,11 @@ export const SpeedController = () => {
 					};
 
 					const totalDuration = duration / selectedSpeed;
-					let lastProgress = 0;
 					let stuckCounter = 0;
-					let isFrameStuck = false;
 					let lastFrameTime = 0;
 
 					const renderFrame = () => {
-						if (settled || flushing) return;
+						if (settled || flushing || recorder.state === "paused") return;
 						if (video.readyState >= 2) {
 							const currentTime = video.currentTime;
 							const currentProgress = (currentTime / duration) * 100;
@@ -573,12 +741,8 @@ export const SpeedController = () => {
 							if (currentTime !== lastFrameTime) {
 								ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 								lastFrameTime = currentTime;
-								isFrameStuck = false;
+								stuckCounter = 0;
 							} else {
-								isFrameStuck = true;
-							}
-
-							if (Math.abs(currentProgress - lastProgress) < 0.1) {
 								stuckCounter++;
 								if (stuckCounter > 180 && currentProgress > 95) {
 									console.log(
@@ -587,21 +751,25 @@ export const SpeedController = () => {
 									finishProcessing();
 									return;
 								}
-							} else {
-								stuckCounter = 0;
-								lastProgress = currentProgress;
 							}
 
 							setProgress(Math.min(Math.round(currentProgress), 99));
 						}
 
-						if (video.ended || (isFrameStuck && stuckCounter > 300)) {
+						if (video.ended || stuckCounter > 300) {
 							finishProcessing();
 						} else {
 							animationFrameId = requestAnimationFrame(renderFrame);
 						}
 					};
 
+					const stopRecorder = () => {
+						recorder.onstart = null;
+						recorder.onerror = null;
+						recorder.ondataavailable = null;
+						recorder.onstop = null;
+						if (recorder.state !== "inactive") recorder.stop();
+					};
 					const discardRecording = (err: unknown) => {
 						if (settled) return;
 						if (safetyTimeout !== undefined) {
@@ -613,10 +781,7 @@ export const SpeedController = () => {
 						if (animationFrameId !== undefined) {
 							cancelAnimationFrame(animationFrameId);
 						}
-						recorder.onerror = null;
-						recorder.ondataavailable = null;
-						recorder.onstop = null;
-						if (recorder.state === "recording") recorder.stop();
+						stopRecorder();
 						for (const track of stream.getTracks?.() ?? []) {
 							track.stop?.();
 						}
@@ -629,7 +794,7 @@ export const SpeedController = () => {
 						discardRecording(
 							new DOMException("Processing cancelled", "AbortError"),
 						);
-					recorder.onerror = (event) => {
+					const onError = (event: Event) => {
 						const stage = stopping
 							? "stop"
 							: flushing
@@ -637,43 +802,115 @@ export const SpeedController = () => {
 								: video.ended
 									? "ended"
 									: "record";
-						discardRecording(
-							new RecordingFailure(recordingDetails(stage, event)),
-						);
+						discardRecording(recordingFailure(stage, event));
 					};
 					video.onerror = () => discardRecording(new VideoLoadError(video));
 
-					recorder.start(1000);
-					video
-						.play()
-						.then(() => {
-							if (!settled && !flushing) {
-								animationFrameId = requestAnimationFrame(renderFrame);
-							}
-						})
-						.catch((err) => {
-							console.error("Error playing video:", err);
-							discardRecording(err);
-						});
-
-					safetyTimeout = setTimeout(
-						() => {
-							if (recorder.state === "recording") {
-								console.log("Safety timeout reached, forcing completion");
-								finishProcessing();
-							}
-						},
-						totalDuration * 1000 + 5000,
-					);
-
-					video.onended = () => {
-						if (safetyTimeout !== undefined) {
-							clearTimeout(safetyTimeout);
-						}
-						endDelayTimeout = setTimeout(() => {
-							finishProcessing();
-						}, 500);
+					let remaining = totalDuration * 1000 + 5000;
+					let deadline = 0;
+					let generation = 0;
+					const resumeFailed = () =>
+						discardRecording(recordingFailure("resume"));
+					const onEnded = () => {
+						if (settled || flushing || endDelayTimeout !== undefined) return;
+						generation++;
+						clearTimeout(safetyTimeout);
+						endDelayTimeout = setTimeout(finishProcessing, 500);
 					};
+					video.onended = onEnded;
+					const runTimer = () => {
+						deadline = performance.now() + remaining;
+						safetyTimeout = setTimeout(() => {
+							if (recorder.state === "recording") finishProcessing();
+						}, remaining);
+					};
+
+					const startRecording = () => {
+						mediaRecorderRef.current = recorder;
+						recorder.onstart = onStart;
+						recorder.ondataavailable = onData;
+						recorder.onstop = onStop;
+						recorder.onerror = onError;
+						recorder.start(1000);
+					};
+					const play = async (resuming: boolean) => {
+						const current = ++generation;
+						const stale = () => settled || flushing || current !== generation;
+						try {
+							if (resuming) {
+								clearTimeout(safetyTimeout);
+								safetyTimeout = setTimeout(resumeFailed, 4000);
+								if (audioContext && audioContext.state !== "running")
+									await startToolAudio(audioContext, signal);
+								if (stale()) return;
+							}
+							if (recorder.state === "paused") {
+								if (video.readyState >= 2)
+									ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+								recorder.resume();
+							} else {
+								startRecording();
+							}
+							await video.play();
+							if (stale()) return;
+							if (resuming) {
+								clearTimeout(safetyTimeout);
+								runTimer();
+							}
+							animationFrameId = requestAnimationFrame(renderFrame);
+						} catch (error) {
+							if (stale()) return;
+							if (resuming) resumeFailed();
+							else discardRecording(error);
+						}
+					};
+
+					onVisibilityChange = () => {
+						if (
+							settled ||
+							flushing ||
+							(recorder.state === "inactive" && recorderStarted)
+						)
+							return;
+						if (video.ended) {
+							if (!document.hidden) onEnded();
+							return;
+						}
+						if (!document.hidden) {
+							if (recorder.state !== "recording") void play(true);
+							return;
+						}
+						if (isSafari && hasAudio) {
+							discardRecording(recordingFailure("hidden"));
+							return;
+						}
+						generation++;
+						clearTimeout(safetyTimeout);
+						if (deadline) remaining = Math.max(0, deadline - performance.now());
+						deadline = 0;
+						if (animationFrameId !== undefined)
+							cancelAnimationFrame(animationFrameId);
+						try {
+							if (recorder.state === "recording") {
+								if (recorderStarted) {
+									recorder.pause();
+								} else {
+									// Pausing before the start event can produce a corrupt MP4 in Chrome.
+									stopRecorder();
+									recorder = createRecorder();
+									video.currentTime = start;
+								}
+							}
+							video.pause();
+						} catch {
+							resumeFailed();
+						}
+					};
+					if (document.hidden) onVisibilityChange();
+					else {
+						runTimer();
+						void play(false);
+					}
 				} catch (err) {
 					if (settled) return;
 					const recorder = mediaRecorderRef.current;
@@ -681,7 +918,7 @@ export const SpeedController = () => {
 						recorder.ondataavailable = null;
 						recorder.onstop = null;
 						recorder.onerror = null;
-						if (recorder.state === "recording") recorder.stop();
+						if (recorder.state !== "inactive") recorder.stop();
 						mediaRecorderRef.current = null;
 					}
 					if (activeStream) {
@@ -850,7 +1087,7 @@ export const SpeedController = () => {
 					type="file"
 					accept="video/*"
 					className="hidden"
-					onChange={handleFileChange}
+					onChange={(e) => handleFileChange(e, "photos")}
 					disabled={isProcessing}
 					ref={fileInputRef}
 				/>
@@ -918,6 +1155,28 @@ export const SpeedController = () => {
 			{error && (
 				<div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg text-red-600">
 					{error}
+					{offerFiles && (
+						<>
+							<input
+								type="file"
+								className="hidden"
+								onChange={(e) => handleFileChange(e, "files")}
+								ref={filesInputRef}
+							/>
+							<Button
+								variant="white"
+								onClick={() => {
+									const input = filesInputRef.current;
+									if (!input) return;
+									input.value = "";
+									input.click();
+								}}
+								className="mt-3 w-full"
+							>
+								Choose from files
+							</Button>
+						</>
+					)}
 				</div>
 			)}
 
@@ -932,6 +1191,9 @@ export const SpeedController = () => {
 							style={{ width: `${progress}%` }}
 						></div>
 					</div>
+					<p className="mt-2 text-center text-sm text-gray-500">
+						Keep this tab open until it's done.
+					</p>
 				</div>
 			)}
 

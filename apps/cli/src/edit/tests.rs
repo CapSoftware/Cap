@@ -831,6 +831,29 @@ fn exact_aspect_ratios_survive_compatible_saves_and_further_edits() {
 }
 
 #[test]
+fn config_set_keeps_the_exact_aspect_ratio_of_a_saved_file() {
+    let dir = project();
+    let project = dir.path();
+    for exact in ["fiveByFour", "threeByTwo", "fourByFive"] {
+        change(&config(), json!({"set":{"aspectRatio":exact}}))
+            .write(project)
+            .unwrap();
+        let saved = fs::read_to_string(project.join(CONFIG)).unwrap();
+        crate::project::config_set(project.to_owned(), &saved, OutputFormat::Text).unwrap();
+        assert_eq!(fs::read_to_string(project.join(CONFIG)).unwrap(), saved);
+
+        let mut changed: Value = serde_json::from_str(&saved).unwrap();
+        changed["aspectRatio"] = json!("square");
+        crate::project::config_set(project.to_owned(), &changed.to_string(), OutputFormat::Text)
+            .unwrap();
+        let disk: Value =
+            serde_json::from_str(&fs::read_to_string(project.join(CONFIG)).unwrap()).unwrap();
+        assert_eq!(disk["aspectRatio"], "square");
+        assert!(disk.get("aspectRatioExact").is_none());
+    }
+}
+
+#[test]
 fn voice_presets_set_the_bands_and_preserve_independent_declick() {
     let initial = change(
         &config(),

@@ -669,13 +669,7 @@ fn run_video_import(source_path: &Path, tx: &flume::Sender<ImportProgress>) {
         tr::import::progress::metadata(),
     );
 
-    // `import.rs:1490-1504`: an Opus file this small is headers with no
-    // samples, so the meta must not point playback at it.
-    const MIN_VALID_AUDIO_SIZE: u64 = 1000;
-    let audio_file_size = std::fs::metadata(&output_audio_path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    let has_audio = sample_rate.is_some() && audio_file_size > MIN_VALID_AUDIO_SIZE;
+    let has_audio = sample_rate.is_some();
 
     if let Err(error) = imported_video_meta(
         &project_path,
@@ -1228,6 +1222,9 @@ fn transcode_video_attempt(
     }
 
     let mut audio = ImportAudio::open_decoder(&input, strict)?;
+    if let Some(start) = SoundStart::find(&input, video_stream_index, audio.stream_index) {
+        audio.placement = Placement::First(start);
+    }
 
     prepare_output_directory(output_path, project_path, cancelled)?;
 
@@ -1270,6 +1267,7 @@ fn transcode_video_attempt(
         .map_err(|e| format!("Failed to write header: {e}"))?;
 
     let mut video_frame = ffmpeg::frame::Video::empty();
+    let mut frame_times = FrameTimes::new(video_time_base, fps);
     let mut copied_shape = None;
     let mut scaler: Option<ImportScaler> = None;
     let mut frames_processed = 0u64;
@@ -1285,6 +1283,9 @@ fn transcode_video_attempt(
             return Err("Imported media contains a corrupt packet".to_string());
         }
         if stream_index == video_stream_index {
+            if let Placement::First(start) = &mut audio.placement {
+                start.see_video(&packet);
+            }
             let video_encoder = match &mut video_output {
                 ImportVideoOutput::Copy(copy) => {
                     if packet.is_corrupt() {
@@ -1325,7 +1326,7 @@ fn transcode_video_attempt(
                 if strict && video_frame.is_corrupt() {
                     return Err("Imported video contains a corrupt frame".to_string());
                 }
-                let timestamp = frame_timestamp(&video_frame, video_time_base);
+                let timestamp = frame_times.next(&video_frame, false);
                 let frame = convert_for_encode(
                     &video_frame,
                     &mut scaler,
@@ -1375,7 +1376,7 @@ fn transcode_video_attempt(
                 return Err("Imported video contains a corrupt frame".to_string());
             }
             frames_processed += 1;
-            let timestamp = frame_timestamp(&video_frame, video_time_base);
+            let timestamp = frame_times.next(&video_frame, true);
             let frame = convert_for_encode(
                 &video_frame,
                 &mut scaler,
@@ -1399,7 +1400,7 @@ fn transcode_video_attempt(
         video_encoder.flush(&mut output)?;
     }
 
-    let sample_rate = audio.finish()?;
+    let sample_rate = audio.finish(audio_output_path)?;
 
     check_editor_import_cancelled(project_path, cancelled)?;
     output
@@ -1475,6 +1476,105 @@ struct ImportAudio {
     sample_rate: Option<u32>,
     frame: ffmpeg::frame::Audio,
     samples: u64,
+    held: std::collections::VecDeque<ffmpeg::frame::Audio>,
+    placement: Placement,
+    was_cut: bool,
+}
+
+/// The imported video starts at its first picture, so the sound has to start
+/// there too. The first decoded sound tells how far apart the two are: packets
+/// may still begin with an encoder's run-up.
+struct SoundStart {
+    video_start: Option<f64>,
+    video_time_base: f64,
+    audio_time_base: f64,
+    longest: f64,
+    picture_length: f64,
+}
+
+impl SoundStart {
+    /// A sound that starts this much after the picture gets silence in front.
+    /// Left alone it would play too early, which is heard soon. Phones and
+    /// encoders are off by less, and their sounds are kept as they are.
+    const LATE: f64 = 0.03;
+    /// A sound that starts this much before the picture is cut. Left alone it
+    /// plays too late, which is heard much later, and a lead below this is
+    /// mostly not meant: an encoder's run-up, or B-frames in a file without an
+    /// edit list.
+    const EARLY: f64 = 0.1;
+    /// The longest distance believed, and the longest sound held back until the
+    /// first picture's time is known. Anything beyond is a broken file.
+    const LONGEST: f64 = 3600.;
+    const LONGEST_HELD: f64 = 60.;
+    /// A distance that is exactly a limit can come out a hair below it.
+    const ROUNDING: f64 = 1e-6;
+
+    fn find(
+        input: &avformat::context::Input,
+        video_stream: usize,
+        audio_stream: Option<usize>,
+    ) -> Option<Self> {
+        let video = input.stream(video_stream)?;
+        let audio = input.stream(audio_stream?)?;
+        let video_time_base = f64::from(video.time_base());
+        // WMV stores only decode times, and the start reported for it can be
+        // the time of a later picture. Its first packet knows better.
+        let start = Some(video.start_time()).filter(|start| {
+            *start != ffmpeg::ffi::AV_NOPTS_VALUE && input.format().name() != "asf"
+        });
+        let longest = if input.duration() > 0 {
+            (input.duration() as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE)).min(Self::LONGEST)
+        } else {
+            Self::LONGEST
+        };
+        Some(Self {
+            video_start: start.map(|start| start as f64 * video_time_base),
+            video_time_base,
+            audio_time_base: f64::from(audio.time_base()),
+            longest,
+            // The length of the file holds a late sound already, so it says
+            // nothing about one that starts after the last picture.
+            picture_length: if video.duration() > 0 {
+                (video.duration() as f64 * video_time_base).min(longest)
+            } else {
+                longest
+            },
+        })
+    }
+
+    fn see_video(&mut self, packet: &ffmpeg::Packet) {
+        if self.video_start.is_none() {
+            self.video_start = packet
+                .pts()
+                .or(packet.dts())
+                .map(|start| start as f64 * self.video_time_base);
+        }
+    }
+
+    fn distance(&self, sound: &ffmpeg::frame::Audio) -> Option<f64> {
+        Some(sound.timestamp()? as f64 * self.audio_time_base - self.video_start?)
+    }
+
+    fn is_gap(seconds: f64) -> bool {
+        seconds >= Self::LATE - Self::ROUNDING
+    }
+
+    /// A sound said to start after the last picture has a broken time and
+    /// stays as it is.
+    fn is_late(&self, distance: f64) -> bool {
+        Self::is_gap(distance) && distance < self.picture_length
+    }
+
+    fn is_early(&self, distance: f64) -> bool {
+        distance <= Self::ROUNDING - Self::EARLY && -distance < self.longest
+    }
+}
+
+enum Placement {
+    First(SoundStart),
+    /// Where the last sound ended, for the next one without a time of its own.
+    Cutting(SoundStart, f64),
+    Done,
 }
 
 impl ImportAudio {
@@ -1524,6 +1624,9 @@ impl ImportAudio {
             sample_rate: None,
             frame: ffmpeg::frame::Audio::empty(),
             samples: 0,
+            held: std::collections::VecDeque::new(),
+            placement: Placement::Done,
+            was_cut: false,
         })
     }
 
@@ -1580,7 +1683,85 @@ impl ImportAudio {
                 return Err("Imported audio contains a corrupt frame".to_string());
             }
             self.samples += self.frame.samples() as u64;
-            opus.queue_frame(&self.frame, audio_output)?;
+            self.held.push_back(std::mem::replace(
+                &mut self.frame,
+                ffmpeg::frame::Audio::empty(),
+            ));
+        }
+        self.place_held(false, project_path, cancelled)
+    }
+
+    fn place_held(
+        &mut self,
+        ended: bool,
+        project_path: &Path,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<(), String> {
+        let Some((audio_output, opus)) = self.output.as_mut() else {
+            self.held.clear();
+            return Ok(());
+        };
+        // The second sound tells whether there is a hole behind the first one.
+        if let Placement::First(start) = &self.placement
+            && (start.video_start.is_none() || self.held.len() < 2)
+            && !ended
+            && self.held.iter().map(sound_seconds).sum::<f64>() < SoundStart::LONGEST_HELD
+        {
+            return Ok(());
+        }
+        // A library import is cancelled by deleting its project.
+        let check_cancelled = || {
+            check_editor_import_cancelled(project_path, cancelled)?;
+            if check_project_exists(project_path) {
+                Ok(())
+            } else {
+                Err(IMPORT_CANCELLED.to_string())
+            }
+        };
+        while let Some(frame) = self.held.pop_front() {
+            let mut silence_behind = 0.;
+            if matches!(self.placement, Placement::First(_))
+                && let Placement::First(start) =
+                    std::mem::replace(&mut self.placement, Placement::Done)
+                && let Some(distance) = start.distance(&frame)
+            {
+                // FFmpeg writes some files with one packet of sound at zero and
+                // the rest where it really starts.
+                let length = sound_seconds(&frame);
+                let end = distance + length;
+                let goes_on = self
+                    .held
+                    .front()
+                    .and_then(|next| start.distance(next))
+                    .filter(|next| start.is_late(*next) && SoundStart::is_gap(next - end));
+                if start.is_early(distance) || goes_on.is_some() && end <= 0. {
+                    self.was_cut = true;
+                    self.placement = Placement::Cutting(start, distance);
+                } else {
+                    let late = if start.is_late(distance) {
+                        distance
+                    } else {
+                        0.
+                    };
+                    opus.add_silence(late, audio_output, check_cancelled)?;
+                    silence_behind = goes_on.map_or(0., |next| (next - late - length).max(0.));
+                }
+            }
+            if let Placement::Cutting(start, last_end) = &mut self.placement {
+                let distance = start.distance(&frame).unwrap_or(*last_end);
+                *last_end = distance + sound_seconds(&frame);
+                if *last_end <= 0. || distance >= start.picture_length {
+                    continue;
+                }
+                if distance < 0. {
+                    opus.cut_front(-distance);
+                } else {
+                    opus.add_silence(distance, audio_output, check_cancelled)?;
+                }
+                self.placement = Placement::Done;
+            }
+            opus.queue_frame(&frame, audio_output)?;
+            opus.add_silence(silence_behind, audio_output, check_cancelled)?;
         }
         Ok(())
     }
@@ -1606,26 +1787,50 @@ impl ImportAudio {
                 return Err("Imported audio contains a corrupt frame".to_string());
             }
             self.samples += self.frame.samples() as u64;
-            if let Some((audio_output, opus)) = self.output.as_mut() {
-                opus.queue_frame(&self.frame, audio_output)?;
-            }
+            self.held.push_back(std::mem::replace(
+                &mut self.frame,
+                ffmpeg::frame::Audio::empty(),
+            ));
         }
-        Ok(())
+        self.place_held(true, project_path, cancelled)
     }
 
     fn decoded_nothing(&self) -> bool {
         self.stream_index.is_some() && self.samples == 0
     }
 
-    fn finish(mut self) -> Result<Option<u32>, String> {
-        if let Some((mut audio_output, mut opus)) = self.output.take() {
-            opus.flush(&mut audio_output)?;
-            audio_output
-                .write_trailer()
-                .map_err(|e| format!("Failed to write audio trailer: {e}"))?;
+    fn finish(mut self, audio_output_path: Option<&Path>) -> Result<Option<u32>, String> {
+        let Some((mut audio_output, mut opus)) = self.output.take() else {
+            return Ok(self.sample_rate);
+        };
+        opus.flush(&mut audio_output)?;
+        audio_output
+            .write_trailer()
+            .map_err(|e| format!("Failed to write audio trailer: {e}"))?;
+        drop(audio_output);
+        // All of the sound lay before the first picture.
+        if self.was_cut && opus.next_pts == 0 {
+            if let Some(path) = audio_output_path {
+                let _ = std::fs::remove_file(path);
+            }
+            return Ok(None);
+        }
+        // `import.rs:1490-1504`: an Opus file this small is headers with no
+        // samples, so the meta must not point playback at it. A cut sound may
+        // be this short and still be heard.
+        const MIN_VALID_AUDIO_SIZE: u64 = 1000;
+        let size = audio_output_path
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map_or(0, |metadata| metadata.len());
+        if !self.strict && !self.was_cut && size <= MIN_VALID_AUDIO_SIZE {
+            return Ok(None);
         }
         Ok(self.sample_rate)
     }
+}
+
+fn sound_seconds(frame: &ffmpeg::frame::Audio) -> f64 {
+    frame.samples() as f64 / f64::from(frame.rate().max(1))
 }
 
 // ---------------------------------------------------------------------------
@@ -2148,11 +2353,51 @@ fn kept_color_reads_back(
         && frame.color_range() != ffmpeg::color::Range::JPEG)
 }
 
-fn frame_timestamp(frame: &ffmpeg::frame::Video, time_base: ffmpeg::Rational) -> Duration {
-    let timestamp = frame.pts().unwrap_or(0);
-    let seconds = timestamp as f64 * f64::from(time_base.numerator())
-        / f64::from(time_base.denominator().max(1));
-    Duration::from_secs_f64(seconds.max(0.0))
+/// WMV files store only decode times, so a stream that may reorder its frames
+/// decodes to frames without a presentation time. Those take the decoder's best
+/// effort time. The ones it holds back until the end have neither and follow at
+/// the distance of the last two times, at most one frame.
+struct FrameTimes {
+    time_base: ffmpeg::Rational,
+    frame: i64,
+    step: i64,
+    given: Option<i64>,
+    last: Option<i64>,
+}
+
+impl FrameTimes {
+    fn new(time_base: ffmpeg::Rational, fps: u32) -> Self {
+        let frame = frame_duration_ticks(time_base, fps);
+        Self {
+            time_base,
+            frame,
+            step: frame,
+            given: None,
+            last: None,
+        }
+    }
+
+    fn next(&mut self, frame: &ffmpeg::frame::Video, draining: bool) -> Duration {
+        let timestamp = match frame.pts().or(frame.timestamp()) {
+            Some(timestamp) => {
+                if let Some(given) = self.given
+                    && timestamp > given
+                {
+                    self.step = timestamp.saturating_sub(given).min(self.frame);
+                }
+                self.given = Some(timestamp);
+                timestamp
+            }
+            None => {
+                let step = if draining { self.step } else { 0 };
+                self.last.map_or(0, |last| last.saturating_add(step))
+            }
+        };
+        self.last = Some(timestamp);
+        let seconds = timestamp as f64 * f64::from(self.time_base.numerator())
+            / f64::from(self.time_base.denominator().max(1));
+        Duration::from_secs_f64(seconds.max(0.0))
+    }
 }
 
 /// The Y'CbCr matrix an imported display.mp4 is written and tagged with. The
@@ -3196,6 +3441,7 @@ struct OpusOutput {
     channel_layout: ChannelLayout,
     sample_rate: u32,
     next_pts: i64,
+    cut: usize,
     packet: ffmpeg::Packet,
     last_written_dts: Option<i64>,
 }
@@ -3285,12 +3531,43 @@ fn open_opus_encoder(
         channel_layout: output_layout,
         sample_rate: rate as u32,
         next_pts: 0,
+        cut: 0,
         packet: ffmpeg::Packet::empty(),
         last_written_dts: None,
     })
 }
 
 impl OpusOutput {
+    fn samples_in(&self, seconds: f64) -> usize {
+        (seconds * f64::from(self.sample_rate)).round() as usize
+    }
+
+    fn cut_front(&mut self, seconds: f64) {
+        self.cut = self.samples_in(seconds) * self.bytes_per_sample;
+    }
+
+    fn add_silence(
+        &mut self,
+        seconds: f64,
+        output: &mut avformat::context::Output,
+        check_cancelled: impl Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut samples = self.samples_in(seconds);
+        let mut blocks = 0;
+        while samples > 0 {
+            if blocks % 100 == 0 {
+                check_cancelled()?;
+            }
+            blocks += 1;
+            let block = samples.min(self.frame_size);
+            samples -= block;
+            self.pending
+                .resize(self.pending.len() + block * self.bytes_per_sample, 0);
+            self.encode_buffered(false, output)?;
+        }
+        Ok(())
+    }
+
     fn queue_frame(
         &mut self,
         frame: &ffmpeg::frame::Audio,
@@ -3307,8 +3584,11 @@ impl OpusOutput {
 
     fn buffer_resampled(&mut self, resampled: &ffmpeg::frame::Audio) {
         let bytes = resampled.samples() * self.bytes_per_sample;
-        if bytes > 0 {
-            self.pending.extend_from_slice(&resampled.data(0)[..bytes]);
+        let cut = self.cut.min(bytes);
+        self.cut -= cut;
+        if bytes > cut {
+            self.pending
+                .extend_from_slice(&resampled.data(0)[cut..bytes]);
         }
     }
 
@@ -4277,6 +4557,322 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn write_shifted_copy(source: &Path, path: &Path, video_late: f64, audio_late: f64) {
+        write_shifted_copy_without(source, path, video_late, audio_late, 0.0..0.0, 1);
+    }
+
+    fn write_shifted_copy_without(
+        source: &Path,
+        path: &Path,
+        video_late: f64,
+        audio_late: f64,
+        hole: std::ops::Range<f64>,
+        video_stretch: i64,
+    ) {
+        let mut input = avformat::input(source).unwrap();
+        let mut output = avformat::output(path).unwrap();
+        let mut mapping = Vec::new();
+        for (medium, late) in [
+            (ffmpeg::media::Type::Video, video_late),
+            (ffmpeg::media::Type::Audio, audio_late),
+        ] {
+            let stream = input.streams().best(medium).unwrap();
+            let mut copy = output
+                .add_stream(ffmpeg::encoder::find(avcodec::Id::None))
+                .unwrap();
+            copy.set_parameters(stream.parameters());
+            unsafe { (*(*copy.as_mut_ptr()).codecpar).codec_tag = 0 };
+            let time_base = stream.time_base();
+            let shift = (late / f64::from(time_base)).round() as i64;
+            let hole = (medium == ffmpeg::media::Type::Audio).then(|| hole.clone());
+            let stretch = if hole.is_some() { 1 } else { video_stretch };
+            mapping.push((
+                stream.index(),
+                time_base,
+                shift,
+                copy.index(),
+                hole,
+                stretch,
+            ));
+        }
+        output.write_header().unwrap();
+        for (stream, mut packet) in input.packets() {
+            let Some((_, time_base, shift, target, hole, stretch)) =
+                mapping.iter().find(|(index, ..)| *index == stream.index())
+            else {
+                continue;
+            };
+            let (time_base, shift, target) = (*time_base, *shift, *target);
+            let time = packet.pts().unwrap_or(0) as f64 * f64::from(time_base);
+            if hole.as_ref().is_some_and(|hole| hole.contains(&time)) {
+                continue;
+            }
+            packet.set_pts(packet.pts().map(|pts| pts * stretch));
+            packet.set_dts(packet.dts().map(|dts| dts * stretch));
+            packet.set_duration(packet.duration() * stretch);
+            packet.set_pts(packet.pts().map(|pts| pts + shift));
+            packet.set_dts(packet.dts().map(|dts| dts + shift));
+            packet.set_stream(target);
+            packet.set_position(-1);
+            packet.rescale_ts(time_base, output.stream(target).unwrap().time_base());
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    fn silence_in_front(path: &Path) -> f64 {
+        let mut input = avformat::input(path).unwrap();
+        let parameters = input.streams().next().unwrap().parameters();
+        let mut decoder = avcodec::Context::from_parameters(parameters)
+            .unwrap()
+            .decoder()
+            .audio()
+            .unwrap();
+        let mut frame = ffmpeg::frame::Audio::empty();
+        let mut silent = 0;
+        for (_, packet) in input.packets() {
+            decoder.send_packet(&packet).unwrap();
+            while decoder.receive_frame(&mut frame).is_ok() {
+                let samples = &frame.plane::<f32>(0)[..frame.samples()];
+                if let Some(at) = samples.iter().position(|sample| sample.abs() > 0.01) {
+                    return (silent + at) as f64 / f64::from(decoder.rate());
+                }
+                silent += samples.len();
+            }
+        }
+        panic!("nothing but silence");
+    }
+
+    fn shifted_sound_root(tag: &str) -> (PathBuf, PathBuf) {
+        ffmpeg::init().unwrap();
+        let root = temp_dir(tag);
+        let source = root.join("source.mp4");
+        std::fs::write(
+            &source,
+            include_bytes!("../../media-server/src/__tests__/fixtures/test-with-audio.mp4"),
+        )
+        .unwrap();
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        (root, source)
+    }
+
+    fn import_sound(root: &Path, source: &Path, cancelled: Option<&AtomicBool>) -> Option<u32> {
+        import_video(
+            source,
+            &root.join("display.mp4"),
+            Some(&root.join("audio.ogg")),
+            root,
+            &|_| {},
+            cancelled,
+        )
+        .unwrap()
+        .1
+    }
+
+    #[test]
+    fn a_hole_in_the_sound_across_the_first_picture_cuts_nothing_after_it() {
+        let (root, source) = shifted_sound_root("sound-hole");
+        let (shifted, audio) = (root.join("shifted.mp4"), root.join("audio.ogg"));
+        for (video_late, hole, silence, seconds) in [
+            (0.5, 0.1..0.6, 0.1, 0.5),
+            // FFmpeg writes this without an edit list: one packet of sound at
+            // zero, and the rest where the reordered picture starts.
+            (0.2, 0.01..0.2, 0., 0.8),
+            // The same with a shorter delay stays as it is.
+            (0.08, 0.01..0.08, 0., 0.93),
+        ] {
+            write_shifted_copy_without(&source, &shifted, video_late, 0., hole, 1);
+            assert!(import_sound(&root, &shifted, Some(&AtomicBool::new(false))).is_some());
+            let found = (silence_in_front(&audio), decoded_audio_seconds(&audio));
+            assert!(
+                (found.0 - silence).abs() < 0.04 && (found.1 - seconds).abs() < 0.04,
+                "video {video_late} s late: {found:?}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_late_sound_with_one_packet_at_zero_goes_on_where_the_film_has_it() {
+        let (root, source) = shifted_sound_root("sound-one-packet");
+        let (shifted, audio) = (root.join("shifted.mp4"), root.join("audio.ogg"));
+        write_shifted_copy_without(&source, &shifted, 0., 0., 0.01..0.5, 1);
+        assert!(import_sound(&root, &shifted, None).is_some());
+        let seconds = decoded_audio_seconds(&audio);
+        assert!((seconds - 1.).abs() < 0.04, "{seconds} s long");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_sound_that_ends_before_the_first_picture_is_no_sound() {
+        let (root, source) = shifted_sound_root("sound-before-picture");
+        let shifted = root.join("shifted.mp4");
+        write_shifted_copy(&source, &shifted, 1.5, 0.);
+        for cancelled in [Some(&AtomicBool::new(false)), None] {
+            assert_eq!(import_sound(&root, &shifted, cancelled), None);
+            assert!(!root.join("audio.ogg").exists());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_sound_that_starts_after_the_last_picture_gets_no_silence() {
+        let (root, source) = shifted_sound_root("sound-after-picture");
+        let audio = root.join("audio.ogg");
+        assert!(import_sound(&root, &source, None).is_some());
+        let before = (silence_in_front(&audio), decoded_audio_seconds(&audio));
+        let shifted = root.join("shifted.mp4");
+        write_shifted_copy(&source, &shifted, 0., 1000.);
+        assert!(import_sound(&root, &shifted, None).is_some());
+        let after = (silence_in_front(&audio), decoded_audio_seconds(&audio));
+        assert!(
+            (after.0 - before.0).abs() < 0.03 && (after.1 - before.1).abs() < 0.03,
+            "{before:?}, then {after:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_short_rest_of_a_cut_sound_is_kept() {
+        let (root, source) = shifted_sound_root("short-rest");
+        let shifted = root.join("shifted.mp4");
+        write_shifted_copy(&source, &shifted, 1.01, 0.);
+        assert!(import_sound(&root, &shifted, None).is_some());
+        let audio = root.join("audio.ogg");
+        assert!(std::fs::metadata(&audio).unwrap().len() <= 1000);
+        assert!(decoded_audio_seconds(&audio) > 0.);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_wmv_whose_sound_comes_before_its_first_picture_is_cut() {
+        let (root, source) = shifted_sound_root("wmv-sound-first");
+        let plain = root.join("plain.wmv");
+        write_shifted_copy(&source, &plain, 0., 0.);
+        assert!(import_sound(&root, &plain, None).is_some());
+        let before = decoded_audio_seconds(&root.join("audio.ogg"));
+        let shifted = root.join("shifted.wmv");
+        write_shifted_copy(&source, &shifted, 0.4, 0.);
+        assert!(import_sound(&root, &shifted, None).is_some());
+        let after = decoded_audio_seconds(&root.join("audio.ogg"));
+        assert!(
+            (before - after - 0.4).abs() < 0.04,
+            "{before} s, then {after} s"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn cancel_while_silence_is_written(tag: &str, editor: bool) {
+        let (root, source) = shifted_sound_root(tag);
+        let shifted = root.join("shifted.mp4");
+        write_shifted_copy_without(&source, &shifted, 0., 3000., 0.0..0.0, 3200);
+        let audio = root.join("audio.ogg");
+        let cancelled = AtomicBool::new(false);
+        let size = || std::fs::metadata(&audio).map_or(0, |metadata| metadata.len());
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let started = std::time::Instant::now();
+                while size() < 8_000 && started.elapsed() < Duration::from_secs(60) {
+                    std::thread::yield_now();
+                }
+                if editor {
+                    cancelled.store(true, Ordering::Release);
+                } else {
+                    std::fs::remove_file(root.join("recording-meta.json")).unwrap();
+                }
+            });
+            import_video(
+                &shifted,
+                &root.join("display.mp4"),
+                Some(&audio),
+                &root,
+                &|_| {},
+                editor.then_some(&cancelled),
+            )
+        });
+        assert!(result.unwrap_err().contains(IMPORT_CANCELLED));
+        // All of the silence takes about 680 kB, and the file grows by 256 kB.
+        assert!(size() < 600_000, "{} bytes written", size());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancelling_add_clip_stops_the_silence_in_front_of_a_late_sound() {
+        cancel_while_silence_is_written("cancel-silence-editor", true);
+    }
+
+    #[test]
+    fn deleting_the_project_stops_the_silence_in_front_of_a_late_sound() {
+        cancel_while_silence_is_written("cancel-silence-library", false);
+    }
+
+    #[test]
+    fn the_limits_of_a_misplaced_sound_hold_to_the_tick() {
+        let start = SoundStart {
+            video_start: Some(10000. / 1000.),
+            video_time_base: 1. / 1000.,
+            audio_time_base: 1. / 1000.,
+            longest: SoundStart::LONGEST,
+            picture_length: 90.,
+        };
+        let distance = |time| {
+            let mut frame = ffmpeg::frame::Audio::empty();
+            unsafe { (*frame.as_mut_ptr()).best_effort_timestamp = time };
+            start.distance(&frame).unwrap()
+        };
+        assert!(distance(10030) < SoundStart::LATE);
+        assert!(start.is_late(distance(10030)) && !start.is_late(distance(10029)));
+        assert!(SoundStart::is_gap(distance(10030)) && !SoundStart::is_gap(0.0295));
+        assert!(start.is_early(distance(9900)) && !start.is_early(distance(9901)));
+        assert!(start.is_late(distance(75_000)) && !start.is_late(distance(100_000)));
+    }
+
+    #[test]
+    fn a_sound_that_starts_apart_from_the_picture_keeps_its_place() {
+        ffmpeg::init().unwrap();
+        let root = temp_dir("shifted-sound");
+        let source = root.join("source.mp4");
+        std::fs::write(
+            &source,
+            include_bytes!("../../media-server/src/__tests__/fixtures/test-with-audio.mp4"),
+        )
+        .unwrap();
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        let import = |source: &Path| {
+            let audio = root.join("audio.ogg");
+            transcode_editor_video(
+                source,
+                &root.join("display.mp4"),
+                &audio,
+                &root,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            (silence_in_front(&audio), decoded_audio_seconds(&audio))
+        };
+        let (silence, seconds) = import(&source);
+        for (video_late, audio_late, moved) in [
+            (0., 0.5, 0.5),
+            (0.3, 0., -0.3),
+            (0., 0.02, 0.),
+            (0.08, 0., 0.),
+        ] {
+            let shifted = root.join("shifted.mp4");
+            write_shifted_copy(&source, &shifted, video_late, audio_late);
+            let (shifted_silence, shifted_seconds) = import(&shifted);
+            let case = format!("video {video_late} s late, audio {audio_late} s late");
+            assert!(
+                (shifted_silence - silence - f64::max(moved, 0.)).abs() < 0.03,
+                "{case}: sound after {shifted_silence} s, {silence} s before"
+            );
+            assert!(
+                (shifted_seconds - seconds - moved).abs() < 0.03,
+                "{case}: {shifted_seconds} s long, {seconds} s before"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn display_matrix_angles_map_to_the_clockwise_turn_ffmpeg_applies() {
         assert_eq!(
@@ -4976,6 +5572,58 @@ mod tests {
             )
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_wmv_whose_frames_have_no_presentation_time_keeps_its_pace() {
+        ffmpeg::init().unwrap();
+        let root = temp_dir("wmv-decode-times");
+        let source = root.join("source.wmv");
+        let film = X264Source {
+            b_frames: 2,
+            ..X264Source::new(avformat::Pixel::YUV420P)
+        };
+        if !film.write(&source) {
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        let output = root.join("display.mp4");
+        import_video(&source, &output, None, &root, &|_| {}, None).unwrap();
+        let times = decoded_frame_seconds(&output);
+        assert_eq!(times.len(), 45);
+        for (index, time) in times.iter().enumerate() {
+            let expected = times[0] + index as f64 / 30.0;
+            assert!(
+                (time - expected).abs() < 0.002,
+                "frame {index} at {time}, expected {expected}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_frames_held_until_the_end_are_spaced_without_a_time() {
+        let times = |reading: &[Option<i64>], draining: &[Option<i64>]| {
+            let mut times = FrameTimes::new(ffmpeg::Rational(1, 1000), 25);
+            let mut next = |pts: &Option<i64>, draining| {
+                let mut frame = ffmpeg::frame::Video::empty();
+                frame.set_pts(*pts);
+                times.next(&frame, draining).as_millis()
+            };
+            let mut found: Vec<_> = reading.iter().map(|pts| next(pts, false)).collect();
+            found.extend(draining.iter().map(|pts| next(pts, true)));
+            found
+        };
+        assert_eq!(times(&[Some(0), Some(33)], &[None, None]), [0, 33, 66, 99]);
+        assert_eq!(
+            times(&[Some(0), Some(40), None, Some(70)], &[Some(110), None]),
+            [0, 40, 40, 70, 110, 150]
+        );
+        assert_eq!(
+            times(&[Some(0), None, Some(81), Some(9000)], &[None, None]),
+            [0, 0, 81, 9000, 9040, 9080]
+        );
     }
 
     #[test]

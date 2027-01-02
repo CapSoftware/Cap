@@ -70,6 +70,7 @@ interface AddVideosDialogBaseProp<T> {
 		entityId: T,
 		videoIds: Video.VideoId[],
 	) => Promise<UpdateVideosResult>;
+	videosSourceId: string;
 	getVideos: () => Promise<VideosResult>;
 	getEntityVideoIds: () => Promise<VideoIdsResult>;
 }
@@ -86,6 +87,7 @@ function AddVideosDialogBase<T>({
 	onVideosAdded,
 	addVideos,
 	removeVideos,
+	videosSourceId,
 	getVideos,
 	getEntityVideoIds,
 }: AddVideosDialogBaseProp<T>) {
@@ -104,7 +106,7 @@ function AddVideosDialogBase<T>({
 	});
 
 	const { data: videosData, isLoading } = useQuery<VideoData[]>({
-		queryKey: ["user-videos"],
+		queryKey: ["user-videos", videosSourceId],
 		queryFn: async () => {
 			const result = await getVideos();
 			if (!result.success || !result.data) {

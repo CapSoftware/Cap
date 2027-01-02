@@ -9,7 +9,10 @@ import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
-import { assertUsersBelongToOrganization } from "@/actions/organization/organization-member-ids";
+import {
+	assertUsersBelongToOrganization,
+	filterUsersInOrganization,
+} from "@/actions/organization/organization-member-ids";
 import { requireSpaceManager } from "@/actions/organization/space-authorization";
 import { normalizeSpaceRole, type SpaceRole } from "@/lib/permissions/roles";
 
@@ -66,11 +69,14 @@ export async function setSpaceMembers(
 	const roleByUserId = new Map(
 		submittedMembers.map((member) => [member.userId, member.role]),
 	);
+	// The creator stays an admin only while they are still in the organization.
+	const creator = await filterUsersInOrganization(
+		access.organizationId,
+		access.organizationOwnerId,
+		[access.createdById],
+	);
 	const allMemberIds = Array.from(
-		new Set([
-			...submittedMembers.map((member) => member.userId),
-			access.createdById,
-		]),
+		new Set([...submittedMembers.map((member) => member.userId), ...creator]),
 	);
 	const now = new Date();
 	const values = allMemberIds.map((userId) => {
@@ -88,7 +94,7 @@ export async function setSpaceMembers(
 	});
 
 	await db().delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
-	await db().insert(spaceMembers).values(values);
+	if (values.length > 0) await db().insert(spaceMembers).values(values);
 
 	revalidatePath(`/dashboard/spaces/${spaceId}`);
 	return { success: true, count: allMemberIds.length };

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 		name: "Jane",
 		lastName: "Smith",
 		email: "jane@example.com",
+		defaultOrgId: undefined as string | null | undefined,
 	},
 	persist: vi.fn(),
 	refresh: vi.fn(),
@@ -93,18 +94,19 @@ const flush = () =>
 	act(async () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	});
-const editLastName = (value: string) =>
+const editField = (name: string, value: string) =>
 	act(async () => {
-		const input = host.querySelector<HTMLInputElement>(
-			'input[name="lastName"]',
-		);
-		if (!input) throw new Error("Expected last name input");
+		const input = host.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+		if (!input) throw new Error(`Expected ${name} input`);
 		Object.getOwnPropertyDescriptor(
 			HTMLInputElement.prototype,
 			"value",
 		)?.set?.call(input, value);
 		input.dispatchEvent(new Event("input", { bubbles: true }));
 	});
+const editLastName = (value: string) => editField("lastName", value);
+const saveDisabled = () =>
+	host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled;
 const save = () =>
 	act(async () => {
 		const button = host.querySelector<HTMLButtonElement>(
@@ -118,6 +120,7 @@ beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	mocks.user.name = "Jane";
 	mocks.user.lastName = "Smith";
+	mocks.user.defaultOrgId = undefined;
 	mocks.persist.mockReset().mockImplementation(async (values) => {
 		Object.assign(mocks.user, values);
 	});
@@ -182,5 +185,23 @@ describe("account last name updates", () => {
 		await save();
 		await flush();
 		expect(mocks.user.lastName).toBe("");
+	});
+});
+
+describe("account form unsaved changes", () => {
+	it("has nothing to save for a user without a default organization", async () => {
+		mocks.user.defaultOrgId = null;
+		await render();
+		expect(saveDisabled()).toBe(true);
+	});
+
+	it("has nothing to save after saving a first name typed with a space", async () => {
+		await render();
+		await editField("firstName", "Janet ");
+		await save();
+		await flush();
+		expect(mocks.user.name).toBe("Janet");
+		await render();
+		expect(saveDisabled()).toBe(true);
 	});
 });
