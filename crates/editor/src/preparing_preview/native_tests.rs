@@ -1623,6 +1623,27 @@ async fn native_rejected_audio_handoff_installation_joins_and_releases_the_candi
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() {
+    const HANDOFF_FRAME: u32 = 15;
+
+    #[derive(Default)]
+    struct FrameProgress {
+        latest: Option<u32>,
+        frames_before_handoff: u32,
+    }
+
+    impl FrameProgress {
+        fn record(&mut self, frame: u32) {
+            self.latest = Some(frame);
+            if frame < HANDOFF_FRAME {
+                self.frames_before_handoff += 1;
+            }
+        }
+
+        fn reached_handoff(&self) -> bool {
+            self.latest.is_some_and(|frame| frame >= HANDOFF_FRAME)
+        }
+    }
+
     for initially_enabled in [false, true] {
         let mut fixture = handoff_fixture();
         let cap_project::RecordingMetaInner::Studio(studio) = &mut fixture.metadata.inner else {
@@ -1636,7 +1657,15 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             segment.camera.as_mut().unwrap().path = "camera".into();
         }
         fixture.metadata.save_for_project().unwrap();
-        let output = Arc::new(crate::AudioOutput::new_headless(Box::new(|_, _| {})));
+        let (hold, requested) = flume::bounded(1);
+        let (held, blocked) = flume::bounded(1);
+        let (release, resume) = flume::bounded(1);
+        let output = Arc::new(crate::AudioOutput::new_headless(Box::new(move |_, _| {
+            if requested.try_recv().is_ok() {
+                held.send(()).unwrap();
+                let _ = resume.recv();
+            }
+        })));
         let session = crate::PreparingPlaybackSession::spawn(
             fixture.input(),
             (0..3)
@@ -1666,10 +1695,13 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             .await
             .unwrap()
             .unwrap();
-        let (frames, mut received) = tokio::sync::watch::channel(None);
+        let (frames, mut received) = tokio::sync::watch::channel(FrameProgress::default());
+        let (positions, mut playhead) = tokio::sync::watch::channel(FrameProgress::default());
         let candidate = crate::EditorInstance::new_with_startup_inputs(
             fixture.metadata.project_path.clone(),
-            |_| {},
+            move |state| {
+                positions.send_modify(|progress| progress.record(state.playhead_position));
+            },
             Box::new(move |output, _| {
                 let frame = match output {
                     crate::EditorFrameOutput::Rgba(frame) => frame.frame_number,
@@ -1677,7 +1709,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
                     #[cfg(target_os = "macos")]
                     crate::EditorFrameOutput::Surface(frame) => frame.frame_number,
                 };
-                frames.send_replace(Some(frame));
+                frames.send_modify(|progress| progress.record(frame));
             }),
             None,
             crate::EditorFrameFormat::Rgba,
@@ -1706,13 +1738,17 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             .send(Some((0, 30, XY::new(320, 240))))
             .unwrap();
         tokio::time::timeout(Duration::from_secs(30), async {
-            while received.borrow_and_update().is_none() {
+            while received.borrow_and_update().latest.is_none() {
                 received.changed().await.unwrap();
             }
         })
         .await
         .unwrap();
-        session.controller().seek(0.5).await.unwrap();
+        session
+            .controller()
+            .seek(f64::from(HANDOFF_FRAME) / 30.0)
+            .await
+            .unwrap();
         session.controller().set_playing(true).await.unwrap();
         candidate.install_preparing_handoff(&handoff).await.unwrap();
         assert!(
@@ -1725,6 +1761,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             loop {
                 if received
                     .borrow_and_update()
+                    .latest
                     .is_some_and(|frame| candidate.commit_preparing_frame(frame, 30))
                 {
                     break;
@@ -1735,24 +1772,75 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
         .await
         .expect("Prepared editor did not present a handoff frame");
         let external_handle = candidate.state.lock().await.playback_task.clone().unwrap();
-        candidate
-            .project_config
-            .0
-            .send_modify(|project| project.audio.improve = true);
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while candidate.preparing_adoption().is_some() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            while !external_handle.seek(18) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            while candidate.state.lock().await.playhead_position < 18 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
         let mut active = candidate.playback_watch();
+        assert!(*active.borrow_and_update());
+        let mut phase = "pausing the audio callback";
+        let verify_transport = async {
+            if !initially_enabled {
+                hold.send(()).unwrap();
+                blocked.recv_async().await.unwrap();
+            }
+            candidate
+                .project_config
+                .0
+                .send_modify(|project| project.audio.improve = true);
+            if !initially_enabled {
+                phase = "waiting for the slow audio callback";
+                let stopped = tokio::time::timeout(
+                    Duration::from_millis(2300),
+                    active.wait_for(|playing| !*playing),
+                )
+                .await;
+                release.send(()).unwrap();
+                assert!(
+                    stopped.is_err(),
+                    "Playback stopped before audio output acknowledged removal"
+                );
+            }
+            phase = "releasing the preparing audio";
+            let released = playhead.wait_for(|_| candidate.preparing_adoption().is_none());
+            tokio::select! {
+                _ = active.wait_for(|playing| !*playing) => {
+                    panic!("Playback stopped during Studio Sound handoff")
+                }
+                result = released => drop(result.unwrap()),
+            }
+            phase = "reaching the handoff position before seeking back";
+            let prior_positions = playhead
+                .wait_for(FrameProgress::reached_handoff)
+                .await
+                .unwrap()
+                .frames_before_handoff;
+            let prior_frames = received
+                .wait_for(FrameProgress::reached_handoff)
+                .await
+                .unwrap()
+                .frames_before_handoff;
+            assert!(
+                external_handle.seek(0),
+                "Playback rejected the seek after handoff"
+            );
+            phase = "presenting video after the backward seek";
+            let video_rewound = received.wait_for(|p| p.frames_before_handoff > prior_frames);
+            tokio::select! {
+                _ = active.wait_for(|playing| !*playing) => {
+                    panic!("Playback stopped after the seek")
+                }
+                result = video_rewound => drop(result.unwrap()),
+            }
+            phase = "moving the playhead back after the seek";
+            drop(
+                playhead
+                    .wait_for(|p| p.frames_before_handoff > prior_positions)
+                    .await
+                    .unwrap(),
+            );
+        };
+        let result = tokio::time::timeout(Duration::from_secs(10), verify_transport).await;
+        assert!(
+            result.is_ok(),
+            "Timed out {phase} (initially enabled: {initially_enabled})"
+        );
         assert!(*active.borrow_and_update());
         external_handle.stop();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -2168,4 +2256,294 @@ async fn the_settled_frame_reads_the_kept_source_after_a_seek_to_the_end() {
         );
     }
     editor.dispose().await;
+}
+
+fn pending_audio_project() -> (Fixture, PathBuf) {
+    let fixture = fixture(false);
+    let root = fixture.directory.path().join("pending-audio.cap");
+    std::fs::create_dir(&root).unwrap();
+    finalize_track(
+        &fixture.metadata.project_path,
+        &fixture.display,
+        &root.join("display.mp4"),
+    );
+    let mut metadata = fixture.metadata.clone();
+    metadata.project_path = root.clone();
+    let cap_project::RecordingMetaInner::Studio(studio) = &mut metadata.inner else {
+        panic!("Studio metadata expected");
+    };
+    let cap_project::StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+        panic!("Indexed metadata expected");
+    };
+    inner.segments[0].display.path = "display.mp4".into();
+    inner.segments[0].camera = None;
+    inner.segments[0].mic = None;
+    inner.status = Some(cap_project::StudioRecordingStatus::Complete);
+    metadata.save_for_project().unwrap();
+    let mut project = fixture.project.clone();
+    project.camera.hide = true;
+    project.write(&root).unwrap();
+    (fixture, root)
+}
+
+fn playback_with_mic(
+    editor: &crate::EditorInstance,
+    mic: crate::AudioLoader,
+    audio_output: Arc<crate::AudioOutput>,
+    telemetry: crate::PlaybackTelemetry,
+) -> crate::playback::Playback {
+    let source = &editor.segment_medias[0];
+    crate::playback::Playback {
+        segment_medias: Arc::new(vec![crate::SegmentMedia {
+            audio: mic,
+            system_audio: crate::AudioLoader::none(),
+            audio_timing_repair: source.audio_timing_repair,
+            cursor: source.cursor.clone(),
+            hover_changes: source.hover_changes.clone(),
+            cursor_timelines: source.cursor_timelines.clone(),
+            keyboard: source.keyboard.clone(),
+            keyboard_offset_secs: source.keyboard_offset_secs,
+            decoders: source.decoders.clone(),
+        }]),
+        music: Default::default(),
+        renderer: editor.renderer.clone(),
+        render_constants: editor.render_constants.clone(),
+        start_frame_number: 0,
+        project: editor.project_config.0.subscribe(),
+        audio_output,
+        telemetry: Some(telemetry),
+        preview_speed: crate::PreviewSpeedHandle::default(),
+    }
+}
+
+const MIC_BLOCK_FRAMES: usize = 32_768;
+
+fn mic_chunk(start: u64, frames: usize) -> cap_audio::AudioChunk {
+    cap_audio::AudioChunk {
+        source_start_sample: start,
+        channels: 1,
+        samples: (0..frames)
+            .map(|index| ((start as usize + index) as f32 * 0.05).sin() * 0.5)
+            .collect(),
+    }
+}
+
+struct PendingMicPlayback {
+    _fixture: Fixture,
+    editor: Arc<crate::EditorInstance>,
+    handle: crate::PlaybackHandle,
+    producer: cap_audio::ProgressiveAudioTestProducer,
+    telemetry: tokio::sync::mpsc::UnboundedReceiver<crate::PlaybackTelemetryEvent>,
+    heard: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// Opens an editor, holds its mic track mid-decode and presses play, which
+/// must return without waiting for the decode (#5909).
+async fn play_with_pending_mic() -> PendingMicPlayback {
+    let (fixture, root) = pending_audio_project();
+    let (heard_tx, heard) = tokio::sync::oneshot::channel();
+    let mut heard_tx = Some(heard_tx);
+    let audio_output = Arc::new(crate::AudioOutput::new_headless(Box::new(
+        move |samples, _| {
+            if samples.iter().any(|sample| *sample != 0.0)
+                && let Some(heard_tx) = heard_tx.take()
+            {
+                let _ = heard_tx.send(());
+            }
+        },
+    )));
+    let editor = crate::EditorInstance::new_with_audio_output(
+        root,
+        |_| {},
+        Box::new(|_, _| {}),
+        None,
+        audio_output.clone(),
+    )
+    .await
+    .unwrap();
+    let (mic, producer) = cap_audio::ProgressiveAudioTestProducer::new();
+    producer.append(mic_chunk(0, MIC_BLOCK_FRAMES)).unwrap();
+    let (telemetry, telemetry_rx) = crate::PlaybackTelemetry::channel();
+    let handle = tokio::time::timeout(
+        Duration::from_secs(5),
+        playback_with_mic(&editor, mic, audio_output, telemetry).start_inner(
+            30,
+            XY::new(160, 120),
+            None,
+            None,
+            true,
+            Arc::downgrade(&editor),
+        ),
+    )
+    .await
+    .expect("play must not wait for the decode to finish")
+    .unwrap();
+    PendingMicPlayback {
+        _fixture: fixture,
+        editor,
+        handle,
+        producer,
+        telemetry: telemetry_rx,
+        heard,
+    }
+}
+
+async fn waiting_for_recorded_audio(
+    telemetry: &mut tokio::sync::mpsc::UnboundedReceiver<crate::PlaybackTelemetryEvent>,
+) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match telemetry.recv().await {
+                Some(crate::PlaybackTelemetryEvent::WaitingForRecordedAudio { .. }) => return,
+                Some(crate::PlaybackTelemetryEvent::FrameSubmitted { .. }) => {
+                    panic!("a frame was submitted before the recorded audio was ready")
+                }
+                Some(_) => {}
+                None => panic!("playback ended before it waited for audio"),
+            }
+        }
+    })
+    .await
+    .expect("playback never reached the wait for recorded audio");
+}
+
+fn finish_mic(producer: cap_audio::ProgressiveAudioTestProducer) {
+    for block in 1..5 {
+        producer
+            .append(mic_chunk(
+                (block * MIC_BLOCK_FRAMES) as u64,
+                MIC_BLOCK_FRAMES,
+            ))
+            .unwrap();
+    }
+    producer.finish().unwrap();
+}
+
+async fn first_submitted_frame(
+    telemetry: &mut tokio::sync::mpsc::UnboundedReceiver<crate::PlaybackTelemetryEvent>,
+) -> (bool, u32) {
+    let mut audio_resolved = false;
+    loop {
+        match telemetry
+            .recv()
+            .await
+            .expect("playback ended before a frame")
+        {
+            crate::PlaybackTelemetryEvent::AudioSegmentsResolved { .. } => audio_resolved = true,
+            crate::PlaybackTelemetryEvent::FrameSubmitted { frame_number, .. } => {
+                return (audio_resolved, frame_number);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A stop ends a play that is still waiting for its recorded audio, and no
+/// frame is submitted before that audio is ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_ends_a_play_still_waiting_for_recorded_audio() {
+    let mut playback = play_with_pending_mic().await;
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    playback.handle.stop();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            *playback.handle.receive_event().await,
+            crate::playback::PlaybackEvent::Stop
+        ) {}
+    })
+    .await
+    .expect("a stop must end the wait for audio");
+    drop(playback.producer);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = playback.telemetry.recv().await {
+            assert!(
+                !matches!(
+                    event,
+                    crate::PlaybackTelemetryEvent::AudioSegmentsResolved { .. }
+                        | crate::PlaybackTelemetryEvent::FrameSubmitted { .. }
+                ),
+                "a stopped play must not resolve audio or submit frames"
+            );
+        }
+    })
+    .await
+    .expect("a stopped play must release its telemetry");
+    playback.editor.dispose().await;
+}
+
+/// Once the decode finishes, the play submits frames only after its recorded
+/// audio is resolved, and that audio reaches the output.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_during_audio_decode_starts_with_audio_once_the_decode_finishes() {
+    let mut playback = play_with_pending_mic().await;
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    finish_mic(playback.producer);
+    let (audio_resolved, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        first_submitted_frame(&mut playback.telemetry),
+    )
+    .await
+    .expect("playback must start once the decode finishes");
+    assert!(
+        audio_resolved,
+        "no frame may play before the recorded audio"
+    );
+    tokio::time::timeout(Duration::from_secs(10), playback.heard)
+        .await
+        .expect("the recorded audio must play once decoded")
+        .unwrap();
+    playback.handle.stop();
+    playback.editor.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_audio_allows_seeking_back_from_an_unavailable_frame_after_warmup() {
+    let mut playback = play_with_pending_mic().await;
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    assert!(playback.handle.seek(60 * 30));
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    assert!(playback.handle.seek(20));
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    finish_mic(playback.producer);
+    let (resolved, frame) = tokio::time::timeout(
+        Duration::from_secs(10),
+        first_submitted_frame(&mut playback.telemetry),
+    )
+    .await
+    .expect("the buffered seek must start after audio resolves");
+    assert!(resolved);
+    assert!(frame >= 20);
+    playback.handle.stop();
+    playback.editor.dispose().await;
+}
+
+/// A seek made while the play waits for its recorded audio is where playback
+/// starts once the audio is ready, not the frame pressed from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seek_while_waiting_for_audio_moves_where_playback_starts() {
+    let mut playback = play_with_pending_mic().await;
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    assert!(playback.handle.seek(20));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            *playback.handle.receive_event().await,
+            crate::playback::PlaybackEvent::Frame(20)
+        ) {}
+    })
+    .await
+    .expect("a seek during the wait must move the playhead at once");
+    finish_mic(playback.producer);
+    let (audio_resolved, frame_number) = tokio::time::timeout(
+        Duration::from_secs(10),
+        first_submitted_frame(&mut playback.telemetry),
+    )
+    .await
+    .expect("playback must start once the decode finishes");
+    assert!(audio_resolved);
+    assert!(
+        frame_number >= 20,
+        "playback started at frame {frame_number}, before the seek target"
+    );
+    playback.handle.stop();
+    playback.editor.dispose().await;
 }

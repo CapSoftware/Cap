@@ -276,6 +276,7 @@ impl BenchmarkSummary {
             PlaybackTelemetryEvent::RendererSendFailed { frame_number: _ } => {
                 self.send_failures += 1;
             }
+            PlaybackTelemetryEvent::WaitingForRecordedAudio { .. } => {}
         }
     }
 
