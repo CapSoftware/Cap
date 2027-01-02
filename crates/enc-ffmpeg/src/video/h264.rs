@@ -2145,7 +2145,6 @@ fn get_codec_and_options(
                     options.set("look_ahead_depth", "20");
                 } else {
                     options.set("preset", "faster");
-                    options.set("look_ahead", "1");
                 }
                 options.set("g", &keyframe_interval_str);
             }
