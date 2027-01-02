@@ -100,10 +100,24 @@ vi.mock("@/app/s/[videoId]/_components/ShareVideo", async () => {
 vi.mock("@/app/s/[videoId]/_components/Sidebar", async () => {
 	const { createElement } = await import("react");
 	return {
-		Sidebar: ({ onCollapse }: { onCollapse?: () => void }) =>
+		Sidebar: ({
+			onCollapse,
+			onSummaryEditingStateChange,
+		}: {
+			onCollapse?: () => void;
+			onSummaryEditingStateChange?: (state: "dirty") => void;
+		}) =>
 			createElement(
 				"div",
 				{ "data-sidebar": "" },
+				createElement(
+					"button",
+					{
+						type: "button",
+						onClick: () => onSummaryEditingStateChange?.("dirty"),
+					},
+					"Edit summary",
+				),
 				createElement(
 					"button",
 					{ type: "button", onClick: onCollapse },
@@ -351,6 +365,39 @@ describe("Share", () => {
 		await act(async () => {
 			root.unmount();
 		});
+	});
+
+	it("asks before switching to the timeline discards summary edits", async () => {
+		const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+
+		try {
+			await act(async () => {
+				root.render(createElement(Share, createProps()));
+			});
+			await act(async () => findButton(container, "Edit summary")?.click());
+
+			await act(async () => findButton(container, "Timeline")?.click());
+			await act(async () => {
+				for (const repeat of [false, true]) {
+					document.body.dispatchEvent(
+						new KeyboardEvent("keydown", { key: "t", bubbles: true, repeat }),
+					);
+				}
+			});
+			expect(confirm).toHaveBeenCalledTimes(2);
+			expect(container.querySelector("[data-sidebar]")).not.toBeNull();
+			expect(container.querySelector("[data-timeline-view]")).toBeNull();
+
+			confirm.mockReturnValue(true);
+			await act(async () => findButton(container, "Timeline")?.click());
+			expect(container.querySelector("[data-timeline-view]")).not.toBeNull();
+		} finally {
+			await act(async () => root.unmount());
+			confirm.mockRestore();
+		}
 	});
 
 	it("starts on the timeline when the server resolves ?view=timeline", async () => {

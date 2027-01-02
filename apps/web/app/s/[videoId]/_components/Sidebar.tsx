@@ -73,6 +73,9 @@ interface SidebarProps {
 	/** Owner is on Pro and the viewer is signed in; the composer's record
 	 * buttons ride on the same gate the timeline's do. */
 	canRecordMedia?: boolean;
+	/** False while the summary editor is saving or the viewer keeps their edits. */
+	canLeaveSummary: () => boolean;
+	onSummaryEditingStateChange: (state: SummaryEditingState) => void;
 	/** Supplied on desktop, where the rail can be folded away. */
 	onCollapse?: () => void;
 }
@@ -120,6 +123,8 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			isScreenshot = false,
 			recordingStopped = false,
 			canRecordMedia = false,
+			canLeaveSummary,
+			onSummaryEditingStateChange,
 			onCollapse,
 		},
 		ref,
@@ -150,13 +155,6 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 						: !transcriptDisabled
 							? "transcript"
 							: "activity";
-
-		const [summaryEditingState, setSummaryEditingState] =
-			useState<SummaryEditingState>("clean");
-		const canLeaveSummary = () =>
-			summaryEditingState !== "saving" &&
-			(summaryEditingState !== "dirty" ||
-				window.confirm("Discard your unsaved summary and chapter changes?"));
 
 		const [activeTab, setActiveTab] = useState<TabType>(defaultTab);
 		const [[page, direction], setPage] = useState([0, 0]);
@@ -234,7 +232,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 							isOwner={isOwner}
 							transcriptionStatus={data.transcriptionStatus}
 							duration={data.duration}
-							onEditingStateChange={setSummaryEditingState}
+							onEditingStateChange={onSummaryEditingStateChange}
 							onSeek={onSeek}
 							isSummaryDisabled={videoSettings?.disableSummary}
 							areChaptersDisabled={

@@ -180,6 +180,8 @@ describe("Summary tab chapter settings", () => {
 				handleCommentSuccess: vi.fn(),
 				setOptimisticComments: vi.fn(),
 				setCommentsData: vi.fn(),
+				canLeaveSummary: () => true,
+				onSummaryEditingStateChange: vi.fn(),
 				views: 0,
 			};
 			await act(async () => {
