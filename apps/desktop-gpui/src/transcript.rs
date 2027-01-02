@@ -429,9 +429,6 @@ impl TranscriptState {
             self.caret = None;
             self.active = None;
             self.hovered_cut = None;
-            // A filler the user chose to keep stays kept through edits
-            // elsewhere and retiming: it follows its row into the new
-            // transcript when every word of the row is still there.
             let ignored = self.doc.as_deref().map_or_else(HashSet::new, |old| {
                 let follow = unedited_words(old, &doc);
                 self.cleanup
@@ -638,21 +635,22 @@ pub(crate) fn has_words(project: &cap_project::ProjectConfiguration) -> bool {
 /// past it, only the ends that match word for word follow.
 const MAX_FOLLOWED_EDITS: usize = 256;
 
-/// Where each word of `old` is in `new`, when the word is still there with
-/// the same text: the longest run of equal words at each end, and a shortest
-/// word diff of the stretch between them.
+/// Where each word of `old` is in `new`, when it is still there. A word with
+/// the same text and start is the same word; between those, refined timings
+/// move words, so the same text within [`word_edit::LOCATE_WINDOW`] counts.
 fn unedited_words(old: &TranscriptDoc, new: &TranscriptDoc) -> impl Fn(usize) -> Option<usize> {
+    let exact =
+        |x: &model::Word, y: &model::Word| x.text == y.text && (x.start - y.start).abs() < 1e-6;
+    let near = |x: &model::Word, y: &model::Word| {
+        x.text == y.text && (x.start - y.start).abs() <= word_edit::LOCATE_WINDOW
+    };
     let (a, b) = (&old.words, &new.words);
-    let prefix = a
-        .iter()
-        .zip(b)
-        .take_while(|(x, y)| x.text == y.text)
-        .count();
+    let prefix = a.iter().zip(b).take_while(|&(x, y)| exact(x, y)).count();
     let suffix = a[prefix..]
         .iter()
         .rev()
         .zip(b[prefix..].iter().rev())
-        .take_while(|(x, y)| x.text == y.text)
+        .take_while(|&(x, y)| exact(x, y))
         .count();
     let mut map = vec![None; a.len()];
     for (word, slot) in map.iter_mut().enumerate().take(prefix) {
@@ -662,17 +660,35 @@ fn unedited_words(old: &TranscriptDoc, new: &TranscriptDoc) -> impl Fn(usize) ->
         *slot = Some(word + b.len() - a.len());
     }
     let (middle_a, middle_b) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
-    for (x, y) in matching_words(middle_a, middle_b, MAX_FOLLOWED_EDITS).unwrap_or_default() {
-        map[prefix + x] = Some(prefix + y);
+    let anchors = matching_words(middle_a, middle_b, exact, MAX_FOLLOWED_EDITS).unwrap_or_default();
+    let mut from = (0, 0);
+    for &(x, y) in anchors
+        .iter()
+        .chain(std::iter::once(&(middle_a.len(), middle_b.len())))
+    {
+        let gap = matching_words(
+            &middle_a[from.0..x],
+            &middle_b[from.1..y],
+            near,
+            MAX_FOLLOWED_EDITS,
+        );
+        for (gap_x, gap_y) in gap.unwrap_or_default() {
+            map[prefix + from.0 + gap_x] = Some(prefix + from.1 + gap_y);
+        }
+        if x < middle_a.len() {
+            map[prefix + x] = Some(prefix + y);
+        }
+        from = (x + 1, y + 1);
     }
     move |word| map.get(word).copied().flatten()
 }
 
-/// The pairs of equal words a shortest edit script keeps (Myers' diff), or
+/// The pairs of `same` words a shortest edit script keeps (Myers' diff), or
 /// `None` when the two need more than `max_edits` insertions and deletions.
 fn matching_words(
     a: &[model::Word],
     b: &[model::Word],
+    same: impl Fn(&model::Word, &model::Word) -> bool,
     max_edits: usize,
 ) -> Option<Vec<(usize, usize)>> {
     let (n, m) = (a.len() as isize, b.len() as isize);
@@ -690,7 +706,7 @@ fn matching_words(
                 v[at(k - 1)] + 1
             };
             let mut y = x - k;
-            while x < n && y < m && a[x as usize].text == b[y as usize].text {
+            while x < n && y < m && same(&a[x as usize], &b[y as usize]) {
                 x += 1;
                 y += 1;
             }

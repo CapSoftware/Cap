@@ -3484,3 +3484,65 @@ fn kept_fillers_stay_kept_through_other_edits(cx: &mut gpui::TestAppContext) {
     assert_eq!(live(&state), [("erm,".to_string(), 1.5), um(2.5)]);
     assert!(state.cleanup.ignored.is_empty());
 }
+
+#[test]
+fn transcript_words_follow_their_own_time_through_edits() {
+    let doc = |words: &[(&str, f64)]| {
+        let words: Vec<(&str, f64, f64)> = words
+            .iter()
+            .map(|&(text, start)| (text, start, start + 0.3))
+            .collect();
+        TranscriptDoc::build(&captions(&words))
+    };
+    let follow = |old: &[(&str, f64)], new: &[(&str, f64)], word: usize| {
+        super::unedited_words(&doc(old), &doc(new))(word)
+    };
+
+    // The first of two equal fillers deleted: the second keeps its place.
+    let old = [("We", 0.0), ("um,", 0.5), ("um,", 1.0), ("continue.", 1.5)];
+    let new = [("We", 0.0), ("um,", 1.0), ("continue.", 1.5)];
+    assert_eq!(follow(&old, &new, 2), Some(1));
+    assert_eq!(follow(&old, &new, 1), None);
+
+    // Words reordered around a filler that kept its time.
+    let old = [
+        ("we", 0.0),
+        ("should", 0.5),
+        ("um,", 1.0),
+        ("go", 1.5),
+        ("now", 2.0),
+    ];
+    let new = [
+        ("go", 0.0),
+        ("now", 0.5),
+        ("um,", 1.0),
+        ("we", 1.5),
+        ("should", 2.0),
+    ];
+    assert_eq!(follow(&old, &new, 2), Some(2));
+
+    // Regenerated captions minutes away share no words.
+    let old = [("we", 0.0), ("um,", 0.5), ("sorted.", 1.0)];
+    let new = [("click", 120.0), ("um,", 120.5), ("toggle.", 121.0)];
+    assert_eq!(follow(&old, &new, 1), None);
+
+    // A rewritten filler does not take over another one.
+    let old = [
+        ("We", 0.0),
+        ("um,", 0.5),
+        ("sorted", 1.0),
+        ("Click", 1.5),
+        ("um,", 2.0),
+        ("toggle.", 2.5),
+    ];
+    let new = [
+        ("We", 0.0),
+        ("erm,", 0.5),
+        ("X", 1.0),
+        ("Y", 1.5),
+        ("um,", 2.0),
+        ("Z.", 2.5),
+    ];
+    assert_eq!(follow(&old, &new, 1), None);
+    assert_eq!(follow(&old, &new, 4), Some(4));
+}
