@@ -325,36 +325,34 @@ export function subtractRanges(
 	deletedRanges: VideoEditRange[],
 	sourceDuration: number,
 ) {
-	let ranges = normalizeKeepRanges(baseRanges, sourceDuration).keepRanges;
+	const base = normalizeKeepRanges(baseRanges, sourceDuration).keepRanges;
 	const deleted = normalizeKeepRanges(deletedRanges, sourceDuration).keepRanges;
+	if (!deleted.length) return base;
 
-	for (const deletedRange of deleted) {
-		ranges = ranges.flatMap((range) => {
-			if (
-				deletedRange.end <= range.start + EPSILON ||
-				deletedRange.start >= range.end - EPSILON
-			) {
-				return [range];
+	const kept: VideoEditRange[] = [];
+	let index = 0;
+	for (const range of base) {
+		let start = range.start;
+		while (index < deleted.length) {
+			const cut = deleted[index];
+			if (!cut || cut.start >= range.end - EPSILON) break;
+			if (cut.end <= start + EPSILON) {
+				index++;
+				continue;
 			}
 
-			const nextRanges: VideoEditRange[] = [];
-			if (hasMinRangeDuration(range.start, deletedRange.start)) {
-				nextRanges.push({
-					start: range.start,
-					end: roundEditTime(deletedRange.start),
-				});
+			if (hasMinRangeDuration(start, cut.start)) {
+				kept.push({ start, end: cut.start });
 			}
-			if (hasMinRangeDuration(deletedRange.end, range.end)) {
-				nextRanges.push({
-					start: roundEditTime(deletedRange.end),
-					end: range.end,
-				});
-			}
-			return nextRanges;
-		});
+			start = cut.end;
+			if (!hasMinRangeDuration(start, range.end)) break;
+			index++;
+		}
+		if (hasMinRangeDuration(start, range.end)) {
+			kept.push({ start, end: range.end });
+		}
 	}
-
-	return normalizeKeepRanges(ranges, sourceDuration).keepRanges;
+	return kept;
 }
 
 export function createTimelineState(duration: number): VideoTimelineState {
@@ -389,28 +387,28 @@ export function normalizeTimelineState(
 				),
 		),
 	).sort((a, b) => a - b);
-	const deletedRanges = subtractRanges(
-		normalizeKeepRanges(state.deletedRanges, duration).keepRanges,
-		[],
+	const deletedRanges = normalizeKeepRanges(
+		state.deletedRanges,
 		duration,
-	).filter((range) => range.end > start && range.start < end);
-	const splitPoints = rawSplitPoints.filter(
-		(point) =>
-			!deletedRanges.some(
-				(range) => point > range.start + EPSILON && point < range.end - EPSILON,
-			),
-	);
-	const segments = getTimelineSegments({
-		...state,
-		duration,
-		trimStart: start,
-		trimEnd: end,
-		splitPoints,
-		deletedRanges,
+	).keepRanges.filter((range) => range.end > start && range.start < end);
+	let cutIndex = 0;
+	const splitPoints = rawSplitPoints.filter((point) => {
+		let cut = deletedRanges[cutIndex];
+		while (cut && point >= cut.end - EPSILON) {
+			cut = deletedRanges[++cutIndex];
+		}
+		return !cut || point <= cut.start + EPSILON;
 	});
 	const selectedSegmentId =
 		state.selectedSegmentId &&
-		segments.some((segment) => segment.id === state.selectedSegmentId)
+		getTimelineSegments({
+			...state,
+			duration,
+			trimStart: start,
+			trimEnd: end,
+			splitPoints,
+			deletedRanges,
+		}).some((segment) => segment.id === state.selectedSegmentId)
 			? state.selectedSegmentId
 			: null;
 
@@ -533,6 +531,7 @@ export function getTimelineDisplaySegments(
 	let deletedRangeIndex = 0;
 	let deletedBefore = 0;
 
+	let splitIndex = 0;
 	for (const range of keepRanges) {
 		let deletedRange = normalized.deletedRanges[deletedRangeIndex];
 		while (deletedRange && deletedRange.end <= range.start + EPSILON) {
@@ -541,13 +540,13 @@ export function getTimelineDisplaySegments(
 			deletedRange = normalized.deletedRanges[deletedRangeIndex];
 		}
 
-		const boundaries = [
-			range.start,
-			...normalized.splitPoints.filter(
-				(point) => point > range.start + EPSILON && point < range.end - EPSILON,
-			),
-			range.end,
-		].sort((a, b) => a - b);
+		const boundaries = [range.start];
+		let point = normalized.splitPoints[splitIndex];
+		while (point !== undefined && point < range.end - EPSILON) {
+			if (point > range.start + EPSILON) boundaries.push(point);
+			point = normalized.splitPoints[++splitIndex];
+		}
+		boundaries.push(range.end);
 
 		for (let index = 0; index < boundaries.length - 1; index++) {
 			const start = boundaries[index] ?? 0;
