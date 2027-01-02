@@ -90,11 +90,7 @@ impl FocusBorder {
                 let lookup = id.clone();
                 let found = cx
                     .background_executor()
-                    .spawn(async move {
-                        scap_targets::Window::from_id(&lookup)
-                            .as_ref()
-                            .and_then(HoveredWindow::from_window)
-                    })
+                    .spawn(async move { locate(&lookup) })
                     .await;
                 let updated = this.update(cx, |this, cx| {
                     if found
@@ -146,6 +142,25 @@ impl Render for FocusBorder {
             .children(self.bounds.map(|bounds| ring(bounds, &self.theme)))
             .into_any_element()
     }
+}
+
+#[cfg(target_os = "macos")]
+fn locate(id: &WindowId) -> Option<HoveredWindow> {
+    let (display, bounds, app_name) =
+        scap_targets::Window::from_id_direct(id)?.on_screen_placement()?;
+    Some(HoveredWindow::new(
+        id.clone(),
+        app_name,
+        display.id(),
+        &bounds,
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn locate(id: &WindowId) -> Option<HoveredWindow> {
+    scap_targets::Window::from_id(id)
+        .as_ref()
+        .and_then(HoveredWindow::from_window)
 }
 
 fn reopen(target: &WindowId, cx: &mut App) {
