@@ -83,6 +83,29 @@ describe("readFragmentDuration", () => {
 		expect(fetched).toBeLessThan(200 * 1024);
 	});
 
+	it("finishes a large fragment without refetching its prefix or another media window", async () => {
+		const bytes = segment(
+			moof({ durations: Array<number>(9000).fill(1) }),
+			mdat(200000, { large: true }),
+		);
+		const reader = rangeReader(bytes);
+		await expect(
+			readFragmentDuration(reader.read, bytes.length, { timescale: 1000 }),
+		).resolves.toBe(9);
+		expect(reader.reads).toEqual([
+			[0, 65536],
+			[65536, bytes.length - 200000],
+		]);
+	});
+
+	it("rejects a short follow-up read inside the fragment", async () => {
+		const bytes = segment(moof({ durations: Array<number>(9000).fill(1) }));
+		const reader = rangeReader(bytes.subarray(0, -1));
+		await expect(
+			readFragmentDuration(reader.read, bytes.length, { timescale: 1000 }),
+		).rejects.toThrow("Unexpected fragment read length");
+	});
+
 	it("rejects a fragment whose samples have no duration", async () => {
 		const bytes = segment(moof({ count: 3 }), mdat(10));
 		await expect(

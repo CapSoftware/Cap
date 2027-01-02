@@ -168,6 +168,9 @@ beforeEach(() => {
 				) ?? [];
 			return new Response(value.slice(Number(start), Number(end) + 1), {
 				status: 206,
+				headers: {
+					"Content-Range": `bytes ${start}-${end}/${value.byteLength}`,
+				},
 			});
 		}),
 	);
@@ -405,6 +408,37 @@ describe("rebuildMissingManifest", () => {
 		expect(mocks.put).not.toHaveBeenCalled();
 		expect(mocks.queue).toHaveBeenCalledOnce();
 	});
+
+	it.each(["short", "shifted"])(
+		"keeps a recording eligible on a %s follow-up range",
+		async (failure) => {
+			seedTrack("video", [2000]);
+			mocks.objects.set(
+				`${prefix}/video/segment_001.m4s`,
+				segment(moof({ durations: Array<number>(9000).fill(1) }), mdat(64)),
+			);
+			const original = globalThis.fetch;
+			vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+				const response = await original(url, init);
+				const range = response.headers.get("Content-Range");
+				if (!range?.startsWith("bytes 65536-")) return response;
+				const body = await response.arrayBuffer();
+				return new Response(failure === "short" ? body.slice(0, -32) : body, {
+					status: 206,
+					headers: {
+						"Content-Range":
+							failure === "short" ? range : range.replace("65536", "65535"),
+					},
+				});
+			});
+			await expect(
+				rebuildMissingManifest(videoId, { dryRun: false }),
+			).rejects.toThrow("Unexpected segment range");
+			expect(mocks.updates).toHaveLength(0);
+			expect(mocks.put).not.toHaveBeenCalled();
+			expect(mocks.queue).not.toHaveBeenCalled();
+		},
+	);
 
 	it("keeps a recording eligible when a segment read fails", async () => {
 		seedTrack("video", [2_000, 2_000]);

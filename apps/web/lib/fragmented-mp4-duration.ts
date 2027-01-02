@@ -165,11 +165,12 @@ export async function readFragmentDuration(
 	let window: Uint8Array = new Uint8Array();
 	let windowStart = 0;
 	for (let offset = 0; offset < size; ) {
-		if (offset + 16 > windowStart + window.byteLength) {
+		if (Math.min(size, offset + 16) > windowStart + window.byteLength) {
 			windowStart = offset;
-			window = await read(offset, Math.min(size, offset + HEADER_WINDOW_BYTES));
-			if (window.byteLength === 0)
-				throw new FragmentedMp4Error("Segment read returned no data");
+			const end = Math.min(size, offset + HEADER_WINDOW_BYTES);
+			window = await read(offset, end);
+			if (window.byteLength !== end - offset)
+				throw new Error("Unexpected fragment read length");
 		}
 		const header = readBoxHeader(window, offset - windowStart);
 		const boxSize = header.size === 0 ? size - offset : header.size;
@@ -178,10 +179,28 @@ export async function readFragmentDuration(
 		if (header.type === "moof") {
 			if (boxSize > MAX_BOX_READ_BYTES)
 				throw new FragmentedMp4Error("Fragment header is too large");
-			const inWindow = offset + boxSize <= windowStart + window.byteLength;
-			const bytes = inWindow ? window : await read(offset, offset + boxSize);
-			const start = inWindow ? offset - windowStart : 0;
-			ticks += moofTicks(bytes, readBox(bytes, start, start + boxSize), timing);
+			const start = offset - windowStart;
+			if (start + boxSize > window.byteLength) {
+				const tailStart = windowStart + window.byteLength;
+				const end = offset + boxSize;
+				const tailEnd = Math.min(size, end + 16);
+				const tail = await read(tailStart, tailEnd);
+				if (tail.byteLength !== tailEnd - tailStart)
+					throw new Error("Unexpected fragment read length");
+				const missing = end - tailStart;
+				const bytes = new Uint8Array(boxSize);
+				bytes.set(window.subarray(start));
+				bytes.set(tail.subarray(0, missing), boxSize - missing);
+				ticks += moofTicks(bytes, readBox(bytes, 0, boxSize), timing);
+				window = tail.subarray(missing);
+				windowStart = end;
+			} else {
+				ticks += moofTicks(
+					window,
+					readBox(window, start, start + boxSize),
+					timing,
+				);
+			}
 			moofs++;
 		}
 		offset += boxSize;

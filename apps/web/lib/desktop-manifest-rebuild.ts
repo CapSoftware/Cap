@@ -157,7 +157,7 @@ async function listTrack(
 	return inventory;
 }
 
-function rangeReader(bucket: RecordingBucket, key: string) {
+function rangeReader(bucket: RecordingBucket, key: string, size: number) {
 	let url: Promise<string | undefined> | undefined;
 	return async (start: number, end: number) => {
 		url ??= bucket
@@ -172,7 +172,24 @@ function rangeReader(bucket: RecordingBucket, key: string) {
 			throw new Error(`Segment read failed with HTTP ${response.status}`);
 		const bytes = new Uint8Array(await response.arrayBuffer());
 		// A server that ignores Range returns the whole object from byte 0.
-		return response.status === 200 ? bytes.subarray(start, end) : bytes;
+		if (response.status === 200) {
+			if (bytes.byteLength !== size)
+				throw new Error("Unexpected segment length");
+			return bytes.subarray(start, end);
+		}
+		const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(
+			response.headers.get("Content-Range") ?? "",
+		);
+		if (
+			!range ||
+			Number(range[1]) !== start ||
+			Number(range[2]) !== end - 1 ||
+			(range[3] !== "*" && Number(range[3]) !== size) ||
+			bytes.byteLength !== end - start
+		) {
+			throw new Error("Unexpected segment range");
+		}
+		return bytes;
 	};
 }
 
@@ -189,7 +206,11 @@ async function trackDurations(
 	let timing: FragmentedTrackTiming;
 	try {
 		timing = readInitTiming(
-			await rangeReader(bucket, initKey)(0, inventory.initSize),
+			await rangeReader(
+				bucket,
+				initKey,
+				inventory.initSize,
+			)(0, inventory.initSize),
 		);
 	} catch (error) {
 		if (!(error instanceof FragmentedMp4Error)) throw error;
@@ -206,7 +227,7 @@ async function trackDurations(
 			let duration: number;
 			try {
 				duration = await readFragmentDuration(
-					rangeReader(bucket, key),
+					rangeReader(bucket, key, segment.size),
 					segment.size,
 					timing,
 				);
