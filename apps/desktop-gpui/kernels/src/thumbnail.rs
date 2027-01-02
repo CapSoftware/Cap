@@ -250,43 +250,339 @@ fn resize_lanczos3_at(
     ratio_y: f32,
 ) -> RgbaImage {
     let source_row = image.width() as usize * 4;
-    let mut vertical = vec![0f32; source_row * height as usize];
-    vertical_pass(
-        &mut vertical,
-        image.as_raw(),
-        &lanczos3_taps_at(image.height(), height, ratio_y),
-        source_row,
-    );
-
+    let output_row = width as usize * 4;
+    let rows = lanczos3_taps_at(image.height(), height, ratio_y);
     let columns = lanczos3_taps_at(image.width(), width, ratio_x);
     let mut resized = image.buffer_with_dimensions(width, height);
-    let output_row = width as usize * 4;
+    let height = height as usize;
+    let pixels = image.as_raw();
+
+    let strip_rows = HORIZONTAL_ROWS.min(height);
+    let mut strip = vec![0f32; source_row * strip_rows];
     let mut outputs = resized.chunks_exact_mut(output_row * HORIZONTAL_ROWS);
-    let mut inputs = vertical.chunks_exact(source_row * HORIZONTAL_ROWS);
-    for (output, input) in outputs.by_ref().zip(inputs.by_ref()) {
-        horizontal_pass::<HORIZONTAL_ROWS>(output, input, &columns);
+    let mut y = 0usize;
+    for out_chunk in outputs.by_ref() {
+        vertical_pass(
+            &mut strip,
+            pixels,
+            &rows.spans[y..y + HORIZONTAL_ROWS],
+            &rows.weights,
+            source_row,
+        );
+        horizontal_pass::<HORIZONTAL_ROWS>(out_chunk, &strip, &columns);
+        y += HORIZONTAL_ROWS;
     }
-    for (output, input) in outputs
-        .into_remainder()
-        .chunks_exact_mut(output_row)
-        .zip(inputs.remainder().chunks_exact(source_row))
-    {
-        horizontal_pass::<1>(output, input, &columns);
+    let rem_rows = height - y;
+    if rem_rows > 0 {
+        let rem_strip = &mut strip[..rem_rows * source_row];
+        vertical_pass(
+            rem_strip,
+            pixels,
+            &rows.spans[y..height],
+            &rows.weights,
+            source_row,
+        );
+        for (out_row, in_row) in outputs
+            .into_remainder()
+            .chunks_exact_mut(output_row)
+            .zip(rem_strip.chunks_exact(source_row))
+        {
+            horizontal_pass::<1>(out_row, in_row, &columns);
+        }
     }
     resized
 }
 
-// Each pixel's sum is one chain of dependent additions, so ROWS rows that
-// share the same taps run side by side to keep the adders busy.
-fn horizontal_pass<const ROWS: usize>(output: &mut [u8], input: &[f32], columns: &[Taps]) {
+fn horizontal_pass<const ROWS: usize>(output: &mut [u8], input: &[f32], columns: &TapPlan) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        if ROWS == 8 {
+            unsafe { horizontal_pass_avx2_8(output, input, columns) };
+            return;
+        }
+        if ROWS == 1 {
+            unsafe { horizontal_pass_avx2_1(output, input, columns) };
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        if ROWS == 8 {
+            unsafe { horizontal_pass_neon_8(output, input, columns) };
+            return;
+        }
+        if ROWS == 1 {
+            unsafe { horizontal_pass_neon_1(output, input, columns) };
+            return;
+        }
+    }
+    horizontal_pass_portable::<ROWS>(output, input, columns);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn horizontal_pass_avx2_8(output: &mut [u8], input: &[f32], columns: &TapPlan) {
+    use std::arch::x86_64::*;
+
+    let output_row = output.len() / 8;
+    let source_row = input.len() / 8;
+    let source_pixels = source_row / 4;
+    let out_cols = columns.spans.len();
+    assert!(output_row >= out_cols * 4);
+    assert!(input.len() >= source_row * 8);
+
+    let in_base = input.as_ptr();
+    let out_base = output.as_mut_ptr();
+    let weights_base = columns.weights.as_ptr();
+    let zero = _mm256_setzero_ps();
+    let max255 = _mm256_set1_ps(255.0);
+    let two = _mm256_set1_ps(2.0);
+    let one = _mm256_set1_epi32(1);
+
+    let mut column = 0usize;
+    while column < out_cols {
+        let span = unsafe { *columns.spans.get_unchecked(column) };
+        assert!(span.start + span.len <= source_pixels);
+        assert!(span.offset + span.len <= columns.weights.len());
+
+        let mut acc01 = zero;
+        let mut acc23 = zero;
+        let mut acc45 = zero;
+        let mut acc67 = zero;
+
+        let base_off = span.start * 4;
+        let r0 = unsafe { in_base.add(base_off) };
+        let r1 = unsafe { in_base.add(source_row + base_off) };
+        let r2 = unsafe { in_base.add(source_row * 2 + base_off) };
+        let r3 = unsafe { in_base.add(source_row * 3 + base_off) };
+        let r4 = unsafe { in_base.add(source_row * 4 + base_off) };
+        let r5 = unsafe { in_base.add(source_row * 5 + base_off) };
+        let r6 = unsafe { in_base.add(source_row * 6 + base_off) };
+        let r7 = unsafe { in_base.add(source_row * 7 + base_off) };
+        let w_ptr = unsafe { weights_base.add(span.offset) };
+
+        let mut tap = 0usize;
+        while tap < span.len {
+            unsafe {
+                let w = _mm256_set1_ps(*w_ptr.add(tap));
+                let off = tap * 4;
+                let p01 = _mm256_set_m128(_mm_loadu_ps(r1.add(off)), _mm_loadu_ps(r0.add(off)));
+                let p23 = _mm256_set_m128(_mm_loadu_ps(r3.add(off)), _mm_loadu_ps(r2.add(off)));
+                let p45 = _mm256_set_m128(_mm_loadu_ps(r5.add(off)), _mm_loadu_ps(r4.add(off)));
+                let p67 = _mm256_set_m128(_mm_loadu_ps(r7.add(off)), _mm_loadu_ps(r6.add(off)));
+                acc01 = _mm256_add_ps(acc01, _mm256_mul_ps(p01, w));
+                acc23 = _mm256_add_ps(acc23, _mm256_mul_ps(p23, w));
+                acc45 = _mm256_add_ps(acc45, _mm256_mul_ps(p45, w));
+                acc67 = _mm256_add_ps(acc67, _mm256_mul_ps(p67, w));
+            }
+            tap += 1;
+        }
+
+        let col_off = column * 4;
+        for (pair, acc) in [(0usize, acc01), (2, acc23), (4, acc45), (6, acc67)] {
+            let clamped = _mm256_min_ps(_mm256_max_ps(acc, zero), max255);
+            let half_steps = _mm256_cvttps_epi32(_mm256_mul_ps(clamped, two));
+            let quantized = _mm256_srli_epi32(_mm256_add_epi32(half_steps, one), 1);
+            let packed16 = _mm256_packus_epi32(quantized, quantized);
+            let packed8 = _mm256_packus_epi16(packed16, packed16);
+            let lo = _mm_cvtsi128_si32(_mm256_castsi256_si128(packed8)) as u32;
+            let hi = _mm_cvtsi128_si32(_mm256_extracti128_si256(packed8, 1)) as u32;
+            unsafe {
+                out_base
+                    .add(pair * output_row + col_off)
+                    .cast::<u32>()
+                    .write_unaligned(lo);
+                out_base
+                    .add((pair + 1) * output_row + col_off)
+                    .cast::<u32>()
+                    .write_unaligned(hi);
+            }
+        }
+        column += 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn horizontal_pass_avx2_1(output: &mut [u8], input: &[f32], columns: &TapPlan) {
+    use std::arch::x86_64::*;
+
+    let source_pixels = input.len() / 4;
+    let out_cols = columns.spans.len();
+    assert!(output.len() >= out_cols * 4);
+
+    let in_base = input.as_ptr();
+    let out_base = output.as_mut_ptr();
+    let weights_base = columns.weights.as_ptr();
+    let zero = _mm_setzero_ps();
+    let max255 = _mm_set1_ps(255.0);
+    let two = _mm_set1_ps(2.0);
+    let one = _mm_set1_epi32(1);
+
+    let mut column = 0usize;
+    while column < out_cols {
+        let span = unsafe { *columns.spans.get_unchecked(column) };
+        assert!(span.start + span.len <= source_pixels);
+        assert!(span.offset + span.len <= columns.weights.len());
+
+        let mut acc = zero;
+        let row_ptr = unsafe { in_base.add(span.start * 4) };
+        let w_ptr = unsafe { weights_base.add(span.offset) };
+        let mut tap = 0usize;
+        while tap < span.len {
+            unsafe {
+                let w = _mm_set1_ps(*w_ptr.add(tap));
+                let p = _mm_loadu_ps(row_ptr.add(tap * 4));
+                acc = _mm_add_ps(acc, _mm_mul_ps(p, w));
+            }
+            tap += 1;
+        }
+        let clamped = _mm_min_ps(_mm_max_ps(acc, zero), max255);
+        let half_steps = _mm_cvttps_epi32(_mm_mul_ps(clamped, two));
+        let quantized = _mm_srli_epi32(_mm_add_epi32(half_steps, one), 1);
+        let packed16 = _mm_packus_epi32(quantized, quantized);
+        let packed8 = _mm_packus_epi16(packed16, packed16);
+        let px = _mm_cvtsi128_si32(packed8) as u32;
+        unsafe {
+            out_base.add(column * 4).cast::<u32>().write_unaligned(px);
+        }
+        column += 1;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn horizontal_pass_neon_8(output: &mut [u8], input: &[f32], columns: &TapPlan) {
+    use std::arch::aarch64::{
+        vaddq_f32, vcombine_u16, vcvtaq_u32_f32, vdupq_n_f32, vget_lane_u32, vld1q_f32, vmaxq_f32,
+        vminq_f32, vmulq_f32, vqmovn_u16, vqmovn_u32, vreinterpret_u32_u8,
+    };
+
+    let output_row = output.len() / 8;
+    let source_row = input.len() / 8;
+    let source_pixels = source_row / 4;
+    let out_cols = columns.spans.len();
+    assert!(output_row >= out_cols * 4);
+    assert!(input.len() >= source_row * 8);
+
+    let in_base = input.as_ptr();
+    let out_base = output.as_mut_ptr();
+    let weights_base = columns.weights.as_ptr();
+    let zero = vdupq_n_f32(0.0);
+    let max255 = vdupq_n_f32(255.0);
+
+    for column in 0..out_cols {
+        let span = unsafe { *columns.spans.get_unchecked(column) };
+        assert!(span.start + span.len <= source_pixels);
+        assert!(span.offset + span.len <= columns.weights.len());
+
+        let base_off = span.start * 4;
+        let r0 = unsafe { in_base.add(base_off) };
+        let r1 = unsafe { in_base.add(source_row + base_off) };
+        let r2 = unsafe { in_base.add(source_row * 2 + base_off) };
+        let r3 = unsafe { in_base.add(source_row * 3 + base_off) };
+        let r4 = unsafe { in_base.add(source_row * 4 + base_off) };
+        let r5 = unsafe { in_base.add(source_row * 5 + base_off) };
+        let r6 = unsafe { in_base.add(source_row * 6 + base_off) };
+        let r7 = unsafe { in_base.add(source_row * 7 + base_off) };
+        let w_ptr = unsafe { weights_base.add(span.offset) };
+
+        let mut a0 = zero;
+        let mut a1 = zero;
+        let mut a2 = zero;
+        let mut a3 = zero;
+        let mut a4 = zero;
+        let mut a5 = zero;
+        let mut a6 = zero;
+        let mut a7 = zero;
+
+        for tap in 0..span.len {
+            let w = vdupq_n_f32(unsafe { *w_ptr.add(tap) });
+            let off = tap * 4;
+            a0 = vaddq_f32(a0, vmulq_f32(unsafe { vld1q_f32(r0.add(off)) }, w));
+            a1 = vaddq_f32(a1, vmulq_f32(unsafe { vld1q_f32(r1.add(off)) }, w));
+            a2 = vaddq_f32(a2, vmulq_f32(unsafe { vld1q_f32(r2.add(off)) }, w));
+            a3 = vaddq_f32(a3, vmulq_f32(unsafe { vld1q_f32(r3.add(off)) }, w));
+            a4 = vaddq_f32(a4, vmulq_f32(unsafe { vld1q_f32(r4.add(off)) }, w));
+            a5 = vaddq_f32(a5, vmulq_f32(unsafe { vld1q_f32(r5.add(off)) }, w));
+            a6 = vaddq_f32(a6, vmulq_f32(unsafe { vld1q_f32(r6.add(off)) }, w));
+            a7 = vaddq_f32(a7, vmulq_f32(unsafe { vld1q_f32(r7.add(off)) }, w));
+        }
+
+        let col_off = column * 4;
+        for (row, acc) in [a0, a1, a2, a3, a4, a5, a6, a7].into_iter().enumerate() {
+            let clamped = vminq_f32(vmaxq_f32(acc, zero), max255);
+            let q32 = vcvtaq_u32_f32(clamped);
+            let q16 = vqmovn_u32(q32);
+            let q8 = vqmovn_u16(vcombine_u16(q16, q16));
+            let px = vget_lane_u32::<0>(vreinterpret_u32_u8(q8));
+            unsafe {
+                out_base
+                    .add(row * output_row + col_off)
+                    .cast::<u32>()
+                    .write_unaligned(px);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn horizontal_pass_neon_1(output: &mut [u8], input: &[f32], columns: &TapPlan) {
+    use std::arch::aarch64::{
+        vaddq_f32, vcombine_u16, vcvtaq_u32_f32, vdupq_n_f32, vget_lane_u32, vld1q_f32, vmaxq_f32,
+        vminq_f32, vmulq_f32, vqmovn_u16, vqmovn_u32, vreinterpret_u32_u8,
+    };
+
+    let source_pixels = input.len() / 4;
+    let out_cols = columns.spans.len();
+    assert!(output.len() >= out_cols * 4);
+
+    let in_base = input.as_ptr();
+    let out_base = output.as_mut_ptr();
+    let weights_base = columns.weights.as_ptr();
+    let zero = vdupq_n_f32(0.0);
+    let max255 = vdupq_n_f32(255.0);
+
+    for column in 0..out_cols {
+        let span = unsafe { *columns.spans.get_unchecked(column) };
+        assert!(span.start + span.len <= source_pixels);
+        assert!(span.offset + span.len <= columns.weights.len());
+
+        let mut acc = zero;
+        let row_ptr = unsafe { in_base.add(span.start * 4) };
+        let w_ptr = unsafe { weights_base.add(span.offset) };
+        for tap in 0..span.len {
+            let w = vdupq_n_f32(unsafe { *w_ptr.add(tap) });
+            let p = unsafe { vld1q_f32(row_ptr.add(tap * 4)) };
+            acc = vaddq_f32(acc, vmulq_f32(p, w));
+        }
+        let clamped = vminq_f32(vmaxq_f32(acc, zero), max255);
+        let q32 = vcvtaq_u32_f32(clamped);
+        let q16 = vqmovn_u32(q32);
+        let q8 = vqmovn_u16(vcombine_u16(q16, q16));
+        let px = vget_lane_u32::<0>(vreinterpret_u32_u8(q8));
+        unsafe {
+            out_base.add(column * 4).cast::<u32>().write_unaligned(px);
+        }
+    }
+}
+
+#[inline(always)]
+fn horizontal_pass_portable<const ROWS: usize>(
+    output: &mut [u8],
+    input: &[f32],
+    columns: &TapPlan,
+) {
     let output_row = output.len() / ROWS;
     let source_row = input.len() / ROWS;
     let rows: [&[[f32; 4]]; ROWS] =
         std::array::from_fn(|row| input[row * source_row..][..source_row].as_chunks().0);
-    for (column, taps) in columns.iter().enumerate() {
-        let windows = rows.map(|row| &row[taps.start..taps.start + taps.weights.len()]);
+    for (column, span) in columns.spans.iter().enumerate() {
+        let weights = columns.weights(span);
+        let windows = rows.map(|row| &row[span.start..span.start + span.len]);
         let mut sums = [[0f32; 4]; ROWS];
-        for (index, &weight) in taps.weights.iter().enumerate() {
+        for (index, &weight) in weights.iter().enumerate() {
             for (sum, window) in sums.iter_mut().zip(&windows) {
                 for (channel, &value) in sum.iter_mut().zip(&window[index]) {
                     *channel += value * weight;
@@ -295,7 +591,7 @@ fn horizontal_pass<const ROWS: usize>(output: &mut [u8], input: &[f32], columns:
         }
         for (row, sum) in sums.iter().enumerate() {
             let pixel = &mut output[row * output_row + column * 4..][..4];
-            for (channel, value) in pixel.iter_mut().zip(sum) {
+            for (channel, &value) in pixel.iter_mut().zip(sum) {
                 *channel = value.clamp(0.0, 255.0).round() as u8;
             }
         }
@@ -304,30 +600,49 @@ fn horizontal_pass<const ROWS: usize>(output: &mut [u8], input: &[f32], columns:
 
 const HORIZONTAL_ROWS: usize = 8;
 
-fn vertical_pass(vertical: &mut [f32], pixels: &[u8], rows: &[Taps], source_row: usize) {
+fn vertical_pass(
+    vertical: &mut [f32],
+    pixels: &[u8],
+    spans: &[TapSpan],
+    weights: &[f32],
+    source_row: usize,
+) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if is_x86_feature_detected!("avx2") {
-        unsafe { vertical_pass_avx2(vertical, pixels, rows, source_row) };
+        unsafe { vertical_pass_avx2(vertical, pixels, spans, weights, source_row) };
         return;
     }
-    vertical_pass_portable(vertical, pixels, rows, source_row);
+    vertical_pass_portable(vertical, pixels, spans, weights, source_row);
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
-fn vertical_pass_avx2(vertical: &mut [f32], pixels: &[u8], rows: &[Taps], source_row: usize) {
-    vertical_pass_portable(vertical, pixels, rows, source_row);
+fn vertical_pass_avx2(
+    vertical: &mut [f32],
+    pixels: &[u8],
+    spans: &[TapSpan],
+    weights: &[f32],
+    source_row: usize,
+) {
+    vertical_pass_portable(vertical, pixels, spans, weights, source_row);
 }
 
 #[inline(always)]
-fn vertical_pass_portable(vertical: &mut [f32], pixels: &[u8], rows: &[Taps], source_row: usize) {
-    for (row, taps) in vertical.chunks_exact_mut(source_row).zip(rows) {
+fn vertical_pass_portable(
+    vertical: &mut [f32],
+    pixels: &[u8],
+    spans: &[TapSpan],
+    weights: &[f32],
+    source_row: usize,
+) {
+    for (row, span) in vertical.chunks_exact_mut(source_row).zip(spans) {
+        let tap_weights = &weights[span.offset..span.offset + span.len];
         let mut blocks = row.chunks_exact_mut(VERTICAL_BLOCK);
         for (block_index, block) in blocks.by_ref().enumerate() {
             let offset = block_index * VERTICAL_BLOCK;
             let mut sums = [0f32; VERTICAL_BLOCK];
-            for (index, &weight) in taps.weights.iter().enumerate() {
-                let start = (taps.start + index) * source_row + offset;
+            for (index, &weight) in tap_weights.iter().enumerate() {
+                let start = (span.start + index) * source_row + offset;
                 let values: &[u8; VERTICAL_BLOCK] =
                     pixels[start..start + VERTICAL_BLOCK].try_into().unwrap();
                 for (sum, &value) in sums.iter_mut().zip(values) {
@@ -337,11 +652,14 @@ fn vertical_pass_portable(vertical: &mut [f32], pixels: &[u8], rows: &[Taps], so
             block.copy_from_slice(&sums);
         }
         let remainder = blocks.into_remainder();
-        let offset = source_row - remainder.len();
-        for (index, &weight) in taps.weights.iter().enumerate() {
-            let start = (taps.start + index) * source_row + offset;
-            for (sum, &value) in remainder.iter_mut().zip(&pixels[start..]) {
-                *sum += f32::from(value) * weight;
+        if !remainder.is_empty() {
+            remainder.fill(0.0);
+            let offset = source_row - remainder.len();
+            for (index, &weight) in tap_weights.iter().enumerate() {
+                let start = (span.start + index) * source_row + offset;
+                for (sum, &value) in remainder.iter_mut().zip(&pixels[start..]) {
+                    *sum += f32::from(value) * weight;
+                }
             }
         }
     }
@@ -349,41 +667,58 @@ fn vertical_pass_portable(vertical: &mut [f32], pixels: &[u8], rows: &[Taps], so
 
 const VERTICAL_BLOCK: usize = 32;
 
-struct Taps {
+#[derive(Clone, Copy)]
+struct TapSpan {
     start: usize,
+    offset: usize,
+    len: usize,
+}
+
+struct TapPlan {
+    spans: Vec<TapSpan>,
     weights: Vec<f32>,
 }
 
+impl TapPlan {
+    fn weights(&self, span: &TapSpan) -> &[f32] {
+        &self.weights[span.offset..span.offset + span.len]
+    }
+}
+
 #[cfg(test)]
-fn lanczos3_taps(source: u32, target: u32) -> Vec<Taps> {
+fn lanczos3_taps(source: u32, target: u32) -> TapPlan {
     lanczos3_taps_at(source, target, source as f32 / target as f32)
 }
 
-fn lanczos3_taps_at(source: u32, target: u32, ratio: f32) -> Vec<Taps> {
+fn lanczos3_taps_at(source: u32, target: u32, ratio: f32) -> TapPlan {
     let scale = if ratio < 1.0 { 1.0 } else { ratio };
     let support = 3.0 * scale;
-    (0..target)
-        .map(|index| {
-            let center = (index as f32 + 0.5) * ratio;
-            let start = ((center - support).floor() as i64).clamp(0, i64::from(source) - 1);
-            let end = ((center + support).ceil() as i64).clamp(start + 1, i64::from(source));
-            let center = center - 0.5;
-            let mut weights = (start..end)
-                .map(|tap| lanczos3((tap as f32 - center) / scale))
-                .collect::<Vec<_>>();
-            let mut total = 0.0;
-            for weight in &weights {
-                total += weight;
-            }
-            for weight in &mut weights {
-                *weight /= total;
-            }
-            Taps {
-                start: start as usize,
-                weights,
-            }
-        })
-        .collect()
+    let estimated_taps = (2.0 * support).ceil() as usize + 2;
+    let mut spans = Vec::with_capacity(target as usize);
+    let mut weights = Vec::with_capacity((target as usize).saturating_mul(estimated_taps));
+    for index in 0..target {
+        let center = (index as f32 + 0.5) * ratio;
+        let start = ((center - support).floor() as i64).clamp(0, i64::from(source) - 1);
+        let end = ((center + support).ceil() as i64).clamp(start + 1, i64::from(source));
+        let center = center - 0.5;
+        let offset = weights.len();
+        let mut total = 0.0f32;
+        for tap in start..end {
+            let weight = lanczos3((tap as f32 - center) / scale);
+            weights.push(weight);
+            total += weight;
+        }
+        let slice = &mut weights[offset..];
+        for weight in slice.iter_mut() {
+            *weight /= total;
+        }
+        spans.push(TapSpan {
+            start: start as usize,
+            offset,
+            len: (end - start) as usize,
+        });
+    }
+    TapPlan { spans, weights }
 }
 
 fn lanczos3(x: f32) -> f32 {
@@ -566,6 +901,8 @@ mod tests {
             (100, 60, 320, 180),
             (1, 999, 1, 180),
             (999, 1, 320, 1),
+            (1920, 1080, 1280, 720),
+            (1920, 1080, 961, 541),
         ] {
             let source = noise(width, height);
             let expected = image::imageops::resize(
@@ -861,8 +1198,20 @@ mod tests {
             let rows = lanczos3_taps(height, target_height);
             let mut dispatched = vec![0f32; source_row * target_height as usize];
             let mut portable = dispatched.clone();
-            vertical_pass(&mut dispatched, source.as_raw(), &rows, source_row);
-            vertical_pass_portable(&mut portable, source.as_raw(), &rows, source_row);
+            vertical_pass(
+                &mut dispatched,
+                source.as_raw(),
+                &rows.spans,
+                &rows.weights,
+                source_row,
+            );
+            vertical_pass_portable(
+                &mut portable,
+                source.as_raw(),
+                &rows.spans,
+                &rows.weights,
+                source_row,
+            );
             assert!(
                 dispatched
                     .iter()
@@ -870,6 +1219,53 @@ mod tests {
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "{width}x{height}"
             );
+        }
+    }
+
+    #[test]
+    fn portable_horizontal_pass_matches_the_dispatched_one() {
+        for (width, target_width) in [(3840, 1920), (1001, 777), (7, 16), (1, 5), (5, 1)] {
+            let source = noise(width, 9);
+            let source_row = width as usize * 4;
+            let output_row = target_width as usize * 4;
+            let columns = lanczos3_taps(width, target_width);
+            let rows = lanczos3_taps(9, 9);
+            let mut vertical = vec![0f32; source_row * 9];
+            vertical_pass(
+                &mut vertical,
+                source.as_raw(),
+                &rows.spans,
+                &rows.weights,
+                source_row,
+            );
+
+            let mut dispatched8 = vec![0u8; output_row * HORIZONTAL_ROWS];
+            let mut portable8 = vec![0u8; output_row * HORIZONTAL_ROWS];
+            horizontal_pass::<HORIZONTAL_ROWS>(
+                &mut dispatched8,
+                &vertical[..source_row * HORIZONTAL_ROWS],
+                &columns,
+            );
+            horizontal_pass_portable::<HORIZONTAL_ROWS>(
+                &mut portable8,
+                &vertical[..source_row * HORIZONTAL_ROWS],
+                &columns,
+            );
+            assert_eq!(dispatched8, portable8, "8-row {width}->{target_width}");
+
+            let mut dispatched1 = vec![0u8; output_row];
+            let mut portable1 = vec![0u8; output_row];
+            horizontal_pass::<1>(
+                &mut dispatched1,
+                &vertical[source_row * HORIZONTAL_ROWS..],
+                &columns,
+            );
+            horizontal_pass_portable::<1>(
+                &mut portable1,
+                &vertical[source_row * HORIZONTAL_ROWS..],
+                &columns,
+            );
+            assert_eq!(dispatched1, portable1, "1-row {width}->{target_width}");
         }
     }
 }
