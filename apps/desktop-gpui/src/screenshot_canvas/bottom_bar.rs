@@ -279,6 +279,19 @@ impl ScreenshotEditorWindow {
                     .gap(px(20.))
                     .occlude()
                     .child(zoom_button)
+                    .when(self.canvas.crop.is_none(), |bar| {
+                        bar.child(super::pill(
+                            &theme,
+                            ui::EditorButton::plain(&theme, "measure")
+                                .label(tr::screenshot_editor::measure())
+                                .height(px(28.))
+                                .pressed(self.ruler.active)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_ruler(window, cx);
+                                })),
+                        ))
+                    })
                     .children(left_extra),
             )
             .child(

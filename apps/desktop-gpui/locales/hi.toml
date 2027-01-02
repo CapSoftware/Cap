@@ -2039,6 +2039,8 @@ prompt = "macOS प्रॉम्प्ट में “अनुमति द�
 system_settings = "सिस्टम सेटिंग्स का इंतज़ार है"
 
 [screenshot_editor]
+measure = "रूलर"
+measure_hint = "खींचें या क्लिक करें · Shift+क्लिक ↕ · 1–3 पैमाना · Enter से जोड़ें"
 loading_preview = "प्रीव्यू लोड हो रहा है..."
 zoom_in = "ज़ूम इन"
 zoom_out = "ज़ूम आउट"

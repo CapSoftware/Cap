@@ -2041,6 +2041,8 @@ prompt = "Choose Allow in the macOS prompt"
 system_settings = "Waiting for System Settings"
 
 [screenshot_editor]
+measure = "Ruler"
+measure_hint = "Drag or click a gap · Shift-click ↕ · 1–3 scale · Enter to add"
 loading_preview = "Loading preview..."
 zoom_in = "Zoom in"
 zoom_out = "Zoom out"

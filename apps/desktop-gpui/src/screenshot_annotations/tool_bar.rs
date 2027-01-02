@@ -289,6 +289,7 @@ impl ScreenshotEditorWindow {
     }
 
     pub(crate) fn select_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.ruler = Default::default();
         self.tool = tool;
         if tool != Tool::Select {
             self.selected_annotation = None;

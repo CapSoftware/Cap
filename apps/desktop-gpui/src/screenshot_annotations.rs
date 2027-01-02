@@ -1750,7 +1750,7 @@ impl ScreenshotEditorWindow {
 
     /// `getSvgPoint` (`:144-156`). The viewBox's origin is always `0 0` here,
     /// so the mapping is the layer's rect and the scale.
-    fn frame_point(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
+    pub(crate) fn frame_point(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
         let bounds = self.annotation_state.layer.get()?;
         let scale = self.annotation_scale()?;
         Some((

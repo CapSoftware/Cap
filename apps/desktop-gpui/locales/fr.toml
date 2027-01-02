@@ -2039,6 +2039,8 @@ prompt = "Choisissez « Autoriser » dans la demande de macOS"
 system_settings = "En attente de Réglages Système"
 
 [screenshot_editor]
+measure = "Règle"
+measure_hint = "Glisser ou cliquer · Maj+clic ↕ · 1–3 échelle · Entrée pour ajouter"
 loading_preview = "Chargement de l'aperçu..."
 zoom_in = "Zoom avant"
 zoom_out = "Zoom arrière"

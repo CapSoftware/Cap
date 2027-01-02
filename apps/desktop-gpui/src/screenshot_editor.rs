@@ -18,6 +18,8 @@
 //! annotation engine itself lives behind the seam in
 //! [`crate::screenshot_annotations`]; sharing and the crop dialog are Phase 3.
 
+mod ruler;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1191,6 +1193,7 @@ pub struct ScreenshotEditorWindow {
     pub(crate) pan: (f32, f32),
     pub(crate) preview_area: BoundsCell,
     pub(crate) viewport: BoundsCell,
+    pub(crate) ruler: ruler::Ruler,
     panning: Option<PanDrag>,
     /// The one cached checkerboard tile the preview paints under everything.
     checker: Option<Arc<RenderImage>>,
@@ -1290,6 +1293,7 @@ impl ScreenshotEditorWindow {
             pan: (0., 0.),
             preview_area: BoundsCell::default(),
             viewport: BoundsCell::default(),
+            ruler: Default::default(),
             panning: None,
             checker: Some(checkerboard_tile()),
 
@@ -1538,7 +1542,11 @@ impl ScreenshotEditorWindow {
         let Some((_, previous)) = self.previous_transform else {
             return false;
         };
-        if self.project.annotations.is_empty() || same_rect(&previous, &current) {
+        if same_rect(&previous, &current) {
+            return false;
+        }
+        self.ruler = Default::default();
+        if self.project.annotations.is_empty() {
             return false;
         }
         annotations::rescale_annotations(&mut self.project.annotations, &previous, &current);
@@ -1688,8 +1696,11 @@ impl ScreenshotEditorWindow {
         // Every entry holds its annotations where its own layout puts them
         // ([`Self::follow_layout`]): they stay, and the next frame moves
         // nothing.
-        if let (Some(image_size), Some(_)) = (self.image_size, self.previous_transform) {
+        if let (Some(image_size), Some(previous)) = (self.image_size, self.previous_transform) {
             let layout = laid_out(image_size, &self.project);
+            if !same_layout(&previous, &layout) {
+                self.ruler = Default::default();
+            }
             self.frame_size = layout.0;
             self.previous_transform = Some(layout);
         }
@@ -2469,6 +2480,10 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ruler.active && event.button == MouseButton::Left && !self.canvas_wants_pan(event) {
+            self.ruler_down(event, cx);
+            return;
+        }
         // The image surface hands the press to the annotation layer first; a
         // press it does not want falls through to the pan, which is what
         // `onBackgroundMouseDown` does over there.
@@ -2502,7 +2517,9 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.annotation_mouse_move(event.position, window, cx) {
+        if self.ruler_move(event.position, cx)
+            || self.annotation_mouse_move(event.position, window, cx)
+        {
             return;
         }
         let Some(drag) = self.panning else {
@@ -3039,7 +3056,10 @@ impl ScreenshotEditorWindow {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let modified = modifiers.platform || modifiers.control;
-        if self.menu.is_none() && self.annotation_key_down(key, modifiers, window, cx) {
+        if self.menu.is_none()
+            && (self.ruler_key(key, modifiers, window, cx)
+                || self.annotation_key_down(key, modifiers, window, cx))
+        {
             cx.stop_propagation();
             return;
         }
@@ -4441,6 +4461,11 @@ impl ScreenshotEditorWindow {
                             this.preview_mouse_down(event, window, cx);
                         }),
                     )
+                    // A quick click can end before the drag layer's first paint.
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseUpEvent, _, cx| this.ruler_up(event, cx)),
+                    )
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -4533,7 +4558,8 @@ impl ScreenshotEditorWindow {
                                             geometry.scaled,
                                             image_rect,
                                             cx,
-                                        )),
+                                        ))
+                                        .children(self.ruler_layer(geometry.scaled)),
                                 )
                                 .into_any_element(),
                         ),
@@ -4812,6 +4838,10 @@ impl Render for ScreenshotEditorWindow {
         self.canvas_render_tick(window, cx);
         let theme = self.theme;
 
+        let drag_button = self
+            .panning
+            .map(|drag| drag.button)
+            .or(self.ruler.start.map(|_| MouseButton::Left));
         let root = div()
             .id("screenshot-editor-root")
             .track_focus(&self.focus)
@@ -4911,14 +4941,15 @@ impl Render for ScreenshotEditorWindow {
                     }),
                 ))
             })
-            .when_some(self.panning.map(|drag| drag.button), |root, button| {
+            .when_some(drag_button, |root, button| {
                 root.child(ui::Slider::drag_layer_for(
                     "screenshot-pan-drag",
                     button,
                     cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                         this.preview_mouse_move(event, window, cx);
                     }),
-                    cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                        this.ruler_up(event, cx);
                         this.preview_mouse_up(window, cx);
                     }),
                 ))
@@ -6772,6 +6803,36 @@ mod tests {
             assert_eq!(published.revision, editor.revision);
             assert!(published.revision > 0);
             assert_eq!(serde_json::to_value(&published.config).unwrap(), expected);
+        }
+
+        #[gpui::test]
+        fn layout_history_clears_pending_ruler_gestures(cx: &mut gpui::TestAppContext) {
+            let (editor, _updates, cx) = fixture(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                let size = (960, 540);
+                editor.image_size = Some(size);
+                editor.previous_transform = Some(laid_out(size, &editor.project));
+                let padding = editor.project.background.padding;
+                editor.edit_project(
+                    |project| {
+                        project.background.padding = padding + 10.;
+                        true
+                    },
+                    window,
+                    cx,
+                );
+                editor.ruler.active = true;
+                editor.ruler.start = Some(((100., 100.), false));
+                editor.undo(window, cx);
+                assert_eq!(editor.project.background.padding, padding);
+                assert!(!editor.ruler.active);
+                assert!(editor.ruler.start.is_none());
+
+                editor.ruler.active = true;
+                editor.redo(window, cx);
+                assert_eq!(editor.project.background.padding, padding + 10.);
+                assert!(!editor.ruler.active);
+            });
         }
 
         #[gpui::test]
