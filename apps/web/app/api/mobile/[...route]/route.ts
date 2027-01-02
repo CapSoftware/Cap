@@ -10,6 +10,7 @@ import {
 } from "@cap/database/auth/domain-utils";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
 import {
+	bindVerificationToken,
 	decrypt,
 	encrypt,
 	hashPassword,
@@ -214,9 +215,9 @@ const hashEmailCode = (
 		? crypto.createHash("sha256").update(`${code}${secret}`).digest("hex")
 		: crypto.createHmac("sha256", secret).update(code).digest("hex");
 
-const emailCodeHashes = (code: string) =>
+const emailCodeHashes = (identifier: string, code: string) =>
 	serverSecrets("mobile-email-code").verify.map((secret) =>
-		hashEmailCode(code, secret),
+		bindVerificationToken(identifier, hashEmailCode(code, secret)),
 	);
 
 const sendMobileEmailCode = async (email: string, code: string) => {
@@ -605,9 +606,9 @@ const requestEmailSession = Effect.fn("Mobile.requestEmailSession")(function* (
 	yield* ensureNotDisposableSignup(email);
 
 	const code = crypto.randomInt(100000, 1000000).toString();
-	const token = hashEmailCode(code);
-	const expires = new Date(Date.now() + emailCodeTtlMs);
 	const identifier = getMobileEmailVerificationIdentifier(email);
+	const token = bindVerificationToken(identifier, hashEmailCode(code));
+	const expires = new Date(Date.now() + emailCodeTtlMs);
 	const database = yield* Database;
 
 	yield* database.use(async (db) => {
@@ -664,8 +665,8 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 	yield* ensureNotDisposableSignup(email);
 
 	const database = yield* Database;
-	const tokens = emailCodeHashes(code);
 	const identifier = getMobileEmailVerificationIdentifier(email);
+	const tokens = emailCodeHashes(identifier, code);
 	const verificationStatus = yield* database.use(async (db) => {
 		const [verificationToken] = await db
 			.select()
