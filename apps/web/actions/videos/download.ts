@@ -3,7 +3,12 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { videoEdits, videos, videoUploads } from "@cap/database/schema";
-import { makeCurrentUser, Storage, VideosPolicy } from "@cap/web-backend";
+import {
+	findStoredScreenshotKey,
+	makeCurrentUser,
+	Storage,
+	VideosPolicy,
+} from "@cap/web-backend";
 import { CurrentUser, Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { Effect, Option } from "effect";
@@ -111,7 +116,7 @@ export async function getVideoDownloadInfo(
 		);
 	}
 
-	if (variant === "current") {
+	if (variant === "current" && !video.isScreenshot) {
 		const [activeUpload] = await db()
 			.select({ phase: videoUploads.phase })
 			.from(videoUploads)
@@ -179,19 +184,39 @@ export async function getVideoDownloadInfo(
 				downloadKey = source.getFileKey();
 			}
 		}
-		const downloadUrl = await Effect.gen(function* () {
+		const download = await Effect.gen(function* () {
 			const videosPolicy = yield* VideosPolicy;
 			yield* videosPolicy.canViewLoaded(
 				decodedVideo,
 				Option.fromNullable(video.password),
 			);
 			const [bucket] = yield* Storage.getAccessForVideo(decodedVideo);
-			const exists = yield* bucket.headObject(downloadKey).pipe(
+			let targetKey = downloadKey;
+			let targetFilename = filename;
+			if (variant === "current" && video.isScreenshot) {
+				const screenshotKey = yield* findStoredScreenshotKey(
+					bucket,
+					`${video.ownerId}/${videoId}/`,
+				);
+				if (!screenshotKey) return null;
+				const extension = screenshotKey.slice(
+					screenshotKey.lastIndexOf(".") + 1,
+				);
+				targetKey = screenshotKey;
+				targetFilename = `${video.name}.${extension}`;
+			}
+			const exists = yield* bucket.headObject(targetKey).pipe(
 				Effect.as(true),
 				Effect.catchAll(() => Effect.succeed(false)),
 			);
 			if (!exists) return null;
-			return yield* bucket.getSignedDownloadUrl(downloadKey, filename);
+			return {
+				downloadUrl: yield* bucket.getSignedDownloadUrl(
+					targetKey,
+					targetFilename,
+				),
+				filename: targetFilename,
+			};
 		}).pipe(
 			(effect) =>
 				Option.isSome(viewer)
@@ -200,7 +225,7 @@ export async function getVideoDownloadInfo(
 			runPromise,
 		);
 
-		if (!downloadUrl) {
+		if (!download) {
 			return {
 				success: false,
 				error:
@@ -210,7 +235,7 @@ export async function getVideoDownloadInfo(
 			};
 		}
 
-		return { success: true as const, downloadUrl, filename };
+		return { success: true as const, ...download };
 	} catch (error) {
 		console.error("Error generating download URL:", error);
 		return {
