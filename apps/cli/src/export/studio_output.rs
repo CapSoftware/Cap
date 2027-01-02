@@ -88,7 +88,12 @@ impl StudioOutput {
     ) -> Result<Self, String> {
         let mut destination = output.unwrap_or_else(|| meta.output_path());
         let mp4_path = destination.extension().is_some_and(|ext| ext == "mp4");
-        if !destination.set_extension(extension) {
+        let suffix = destination
+            .extension()
+            .filter(|ext| ext.eq_ignore_ascii_case(extension))
+            .unwrap_or(extension.as_ref())
+            .to_owned();
+        if !destination.set_extension(suffix) {
             return Err("A Studio export needs an output file name".into());
         }
         let parent = destination
@@ -445,6 +450,31 @@ mod tests {
         .unwrap();
         let meta = RecordingMeta::load_for_project(root.path()).unwrap();
         (root, meta)
+    }
+
+    #[test]
+    fn matching_extensions_keep_their_case() {
+        let (root, meta) = project();
+        let config = ProjectConfiguration::default();
+        let existing = root.path().join("demo.gif");
+        fs::write(&existing, b"original").unwrap();
+        for (name, format, expected) in [
+            ("demo.mp4/", "mp4", "demo.mp4"),
+            ("demo.GIF/", "gif", "demo.GIF"),
+            ("demo.GIF", "gif", "demo.GIF"),
+            ("demo.MP4", "mp4", "demo.MP4"),
+            ("demo.mp4", "mp4", "demo.mp4"),
+            ("demo", "mp4", "demo.mp4"),
+            ("demo.webm", "mp4", "demo.mp4"),
+        ] {
+            let output =
+                StudioOutput::new(&meta, &config, Some(root.path().join(name)), format).unwrap();
+            assert_eq!(
+                output.destination.as_os_str(),
+                root.path().join(expected).as_os_str()
+            );
+        }
+        assert_eq!(fs::read(existing).unwrap(), b"original");
     }
 
     #[test]

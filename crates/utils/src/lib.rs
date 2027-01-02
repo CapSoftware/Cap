@@ -1,10 +1,4 @@
-use std::{
-    borrow::Cow,
-    future::Future,
-    num::{NonZero, NonZeroI32},
-    path::PathBuf,
-    sync::LazyLock,
-};
+use std::{borrow::Cow, future::Future, num::NonZeroI32, path::PathBuf, sync::LazyLock};
 
 use aho_corasick::{AhoCorasickBuilder, MatchKind};
 use tracing::Instrument;
@@ -95,8 +89,7 @@ pub fn ensure_unique_filename(
     base_filename: &str,
     parent_dir: &std::path::Path,
 ) -> Result<String, String> {
-    const DEFAULT_MAX_ATTEMPTS: NonZero<i32> = NonZero::new(50).unwrap();
-    ensure_unique_filename_with_attempts(base_filename, parent_dir, DEFAULT_MAX_ATTEMPTS)
+    ensure_unique_filename_with_attempts(base_filename, parent_dir, NonZeroI32::MAX)
 }
 
 pub fn ensure_unique_filename_with_attempts(
@@ -437,6 +430,19 @@ mod tests {
     }
 
     #[test]
+    fn unique_filename_keeps_counting_past_many_conflicts() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        fs::write(temp_dir.path().join("Display.cap"), "").unwrap();
+        for index in 1..=60 {
+            fs::write(temp_dir.path().join(format!("Display ({index}).cap")), "").unwrap();
+        }
+
+        let result = ensure_unique_filename("Display.cap", temp_dir.path()).unwrap();
+
+        assert_eq!(result, "Display (61).cap");
+    }
+
+    #[test]
     fn unique_filename_respects_max_attempts() {
         let temp_dir = tempfile::tempdir().unwrap();
 
@@ -444,7 +450,7 @@ mod tests {
         fs::write(temp_dir.path().join("test.cap"), "").unwrap();
 
         // Try with only 3 attempts
-        let attempts = NonZero::new(3).unwrap();
+        let attempts = NonZeroI32::new(3).unwrap();
 
         // Create conflicts for attempts 1, 2, 3
         fs::write(temp_dir.path().join("test (1).cap"), "").unwrap();
