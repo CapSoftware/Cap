@@ -1,5 +1,7 @@
 # cap CLI
 
+English | [简体中文](./README.zh-CN.md)
+
 Cap screen recording, driven from the command line. The `cap` binary is built for automation and AI
 coding agents (Claude Code, Codex, OpenCode, Cursor): every command speaks JSON, errors are
 machine-readable, and recordings have an explicit start/stop lifecycle.
