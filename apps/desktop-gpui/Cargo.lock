@@ -1956,6 +1956,7 @@ version = "0.1.0"
 dependencies = [
  "cap-diarize",
  "chrono",
+ "icu_normalizer",
  "serde",
  "serde_json",
  "tempfile",

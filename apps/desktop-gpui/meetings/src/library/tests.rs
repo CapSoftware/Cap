@@ -735,6 +735,75 @@ fn caller_supplied_names_are_single_safe_components() {
 }
 
 #[test]
+fn search_keeps_an_accented_title_prefix_among_newer_folded_prefixes() {
+    let (_dir, library) = lib();
+    let mut accented = library.create(DocKind::Note, t(1, 9), 1).unwrap();
+    accented.title = "Bản planning".into();
+    library.save(&accented).unwrap();
+    let mut folded = library.create(DocKind::Note, t(2, 9), 2).unwrap();
+    folded.title = "Ban drafting".into();
+    library.save(&folded).unwrap();
+    let options = SearchOptions {
+        limit: 1,
+        ..SearchOptions::default()
+    };
+    assert_eq!(library.search("bản", &options).unwrap()[0].id, accented.id);
+    assert_eq!(library.search("ban", &options).unwrap()[0].id, folded.id);
+}
+
+#[test]
+fn search_ranks_an_accent_the_same_however_it_is_encoded() {
+    for (older, newer, queries) in [
+        (
+            "José planning",
+            "Jose\u{301} drafting",
+            ["José", "Jose\u{301}"],
+        ),
+        (
+            "Tra\u{302}\u{300}n planning",
+            "Trần drafting",
+            ["Trần", "Tra\u{302}\u{300}n"],
+        ),
+        ("Straße planning", "Strasse drafting", ["straße", "strasse"]),
+    ] {
+        let (_dir, library) = lib();
+        for (day, title) in [(1, older), (2, newer)] {
+            let mut doc = library
+                .create(DocKind::Note, t(day, 9), day.into())
+                .unwrap();
+            doc.title = title.into();
+            library.save(&doc).unwrap();
+        }
+        let options = SearchOptions {
+            limit: 1,
+            ..SearchOptions::default()
+        };
+        for query in queries {
+            let hits = library.search(query, &options).unwrap();
+            assert_eq!(hits[0].title, newer, "{query}");
+        }
+    }
+}
+
+#[test]
+fn search_does_not_take_part_of_an_accented_letter_for_the_whole() {
+    let (_dir, library) = lib();
+    for (day, title) in [(1, "ma\u{323} non"), (2, "ma\u{323}\u{302}t ong")] {
+        let mut doc = library
+            .create(DocKind::Note, t(day, 9), day.into())
+            .unwrap();
+        doc.title = title.into();
+        library.save(&doc).unwrap();
+    }
+    let options = SearchOptions {
+        limit: 1,
+        ..SearchOptions::default()
+    };
+    let hits = library.search("ma\u{323}", &options).unwrap();
+    assert_eq!(hits[0].title, "ma\u{323} non");
+}
+
+#[test]
 fn search_ranks_every_hit_before_truncating() {
     let (_dir, library) = lib();
     let mut titled = library.create(DocKind::Note, t(1, 9), 1).unwrap();

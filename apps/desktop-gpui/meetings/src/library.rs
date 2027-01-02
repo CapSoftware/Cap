@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::serde_util::{lenient, lenient_option};
 use crate::session::StopReason;
-use crate::text::{find_ci, fold_query, snippet};
+use crate::text::{find_ci, fold_query, lower_keeping_accents, snippet};
 use crate::transcript::Source;
 
 #[cfg(test)]
@@ -900,6 +900,16 @@ impl Library {
         if needle.is_empty() || options.limit == 0 {
             return Ok(Vec::new());
         }
+        let accented = lower_keeping_accents(query.trim());
+        let accented = accented
+            .chars()
+            .ne(needle.iter().copied())
+            .then_some(accented.as_str());
+        let best_score = if accented.is_some() {
+            ACCENTED_PREFIX_SCORE
+        } else {
+            BEST_SCORE
+        };
         let listing = self.list(&ListFilter {
             kind: options.kind.clone(),
             trash: if options.include_trashed {
@@ -914,10 +924,10 @@ impl Library {
             let floor = (kept.len() >= options.limit)
                 .then(|| kept.peek().map(|worst| worst.0.0.score))
                 .flatten();
-            if floor.is_some_and(|floor| floor >= BEST_SCORE) {
+            if floor.is_some_and(|floor| floor >= best_score) {
                 break;
             }
-            if let Some(hit) = self.search_doc(&meta, &needle, floor) {
+            if let Some(hit) = self.search_doc(&meta, &needle, accented, floor) {
                 kept.push(Reverse(Ranked(hit)));
                 if kept.len() > options.limit {
                     kept.pop();
@@ -929,7 +939,13 @@ impl Library {
         Ok(hits)
     }
 
-    fn search_doc(&self, meta: &DocMeta, needle: &[char], floor: Option<u32>) -> Option<SearchHit> {
+    fn search_doc(
+        &self,
+        meta: &DocMeta,
+        needle: &[char],
+        accented: Option<&str>,
+        floor: Option<u32>,
+    ) -> Option<SearchHit> {
         // Documents arrive newest first, so a hit that only ties the worst kept score loses on
         // recency and fields that cannot beat the floor are never read.
         let wanted = |score: u32| floor.is_none_or(|floor| score > floor);
@@ -942,11 +958,15 @@ impl Library {
             score,
             sort_time: meta.sort_time(),
         };
-        if wanted(TITLE_SCORE)
-            && let Some(range) = find_ci(&meta.title, needle)
-        {
+        if let Some(range) = find_ci(&meta.title, needle) {
             let score = if range.0 == 0 {
-                BEST_SCORE
+                if accented.is_some_and(|accented| {
+                    lower_keeping_accents(&meta.title).starts_with(accented)
+                }) {
+                    ACCENTED_PREFIX_SCORE
+                } else {
+                    BEST_SCORE
+                }
             } else {
                 TITLE_SCORE
             };
@@ -1049,6 +1069,7 @@ impl Library {
     }
 }
 
+const ACCENTED_PREFIX_SCORE: u32 = 401;
 const BEST_SCORE: u32 = 400;
 const TITLE_SCORE: u32 = 300;
 const TAG_SCORE: u32 = 250;

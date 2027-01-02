@@ -1,3 +1,4 @@
+use icu_normalizer::ComposingNormalizerBorrowed;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn fold(c: char) -> char {
@@ -13,6 +14,17 @@ pub(crate) fn fold_query(query: &str) -> Vec<char> {
         .into_iter()
         .map(|u| u.2)
         .collect()
+}
+
+/// Lowercase text that still tells "Bản" from "Ban", the same for accents
+/// written as one character or as separate marks.
+pub(crate) fn lower_keeping_accents(text: &str) -> String {
+    ComposingNormalizerBorrowed::new_nfc()
+        .normalize(text)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .replace('ß', "ss")
 }
 
 /// Where `needle` (from [`fold_query`]) is in `haystack`, as a byte range of
@@ -76,24 +88,28 @@ fn is_combining_mark(c: char) -> bool {
 /// same set the Library folds).
 fn strip_accent(c: char) -> char {
     match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' => 'a',
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'Ạ'..='ặ' => 'a',
         'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
         'ď' | 'đ' => 'd',
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'Ẹ'..='ệ' => 'e',
         'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
         'ĥ' | 'ħ' => 'h',
-        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ǐ' => 'i',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ǐ' | 'Ỉ'..='ị' => 'i',
         'ĵ' => 'j',
         'ķ' => 'k',
         'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
         'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ǒ' => 'o',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ǒ' | 'ơ' | 'Ọ'..='ợ' => {
+            'o'
+        }
         'ŕ' | 'ŗ' | 'ř' => 'r',
         'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
         'ţ' | 'ť' | 'ŧ' | 'ț' => 't',
-        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ǔ' => 'u',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ǔ' | 'ư' | 'Ụ'..='ự' => {
+            'u'
+        }
         'ŵ' => 'w',
-        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ý' | 'ÿ' | 'ŷ' | 'Ỳ'..='ỹ' => 'y',
         'ź' | 'ż' | 'ž' => 'z',
         other => other,
     }
@@ -158,6 +174,10 @@ mod tests {
         assert_eq!(hit("Cafe\u{301} au lait", "cafe"), Some("Cafe\u{301}"));
         assert_eq!(hit("Notes from İstanbul", "istanbul"), Some("İstanbul"));
         assert_eq!(hit("Łódź office", "lodz"), Some("Łódź"));
+        assert_eq!(
+            hit("Call with Nguyễn Thị Hương", "nguyen thi huong"),
+            Some("Nguyễn Thị Hương")
+        );
         assert_eq!(
             hit("週次 ミーティング", "ミーティング"),
             Some("ミーティング")
