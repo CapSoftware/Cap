@@ -5,7 +5,7 @@ use cap_rendering::{ProjectUniforms, RenderSegment, RenderedFrame};
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::{ExportError, ExporterBase, mp4::TemporaryExportOutput};
 
@@ -104,11 +104,7 @@ impl MovExportSettings {
             )
             .map_err(|e| ExportError::Other(format!("Failed to create MOV encoder: {e}")))?;
 
-            let mut reusable_frame = ffmpeg::frame::Video::new(
-                ffmpeg::format::Pixel::RGBA,
-                output_size.0,
-                output_size.1,
-            );
+            let mut reusable_frame = ReusableRgbaFrame::new(output_size.0, output_size.1);
             let mut frame_count = 0;
 
             while let Some((frame, _)) = video_rx.blocking_recv() {
@@ -116,7 +112,8 @@ impl MovExportSettings {
                     return Err(ExportError::Other("Export cancelled".to_string()));
                 }
 
-                fill_rgba_frame(&mut reusable_frame, &frame)
+                let mut ffmpeg_frame = reusable_frame
+                    .prepare(&frame)
                     .map_err(|e| ExportError::Other(format!("Failed to prepare frame: {e}")))?;
                 let encoded_frame = if sample_timing.is_some() {
                     frame_count
@@ -126,7 +123,7 @@ impl MovExportSettings {
                 let timestamp = Duration::from_secs_f64(encoded_frame as f64 / fps as f64);
 
                 mov_encoder
-                    .queue_video_frame(&mut reusable_frame, timestamp)
+                    .queue_video_frame(&mut ffmpeg_frame, timestamp)
                     .map_err(|e| ExportError::Other(format!("Failed to encode MOV frame: {e}")))?;
 
                 if sample_timing
@@ -183,6 +180,90 @@ impl MovExportSettings {
     }
 }
 
+struct LastRgbaSource {
+    data: Arc<Vec<u8>>,
+    width: u32,
+    height: u32,
+    padded_bytes_per_row: u32,
+}
+
+impl LastRgbaSource {
+    fn from_frame(frame: &RenderedFrame) -> Self {
+        Self {
+            data: Arc::clone(&frame.data),
+            width: frame.width,
+            height: frame.height,
+            padded_bytes_per_row: frame.padded_bytes_per_row,
+        }
+    }
+
+    fn matches(&self, frame: &RenderedFrame) -> bool {
+        Arc::ptr_eq(&self.data, &frame.data)
+            && self.width == frame.width
+            && self.height == frame.height
+            && self.padded_bytes_per_row == frame.padded_bytes_per_row
+    }
+}
+
+struct ReusableRgbaFrame {
+    cached: ffmpeg::frame::Video,
+    width: u32,
+    height: u32,
+    last_source: Option<LastRgbaSource>,
+    #[cfg(test)]
+    copies: u64,
+    #[cfg(test)]
+    reuses: u64,
+}
+
+impl ReusableRgbaFrame {
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            cached: ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, width, height),
+            width,
+            height,
+            last_source: None,
+            #[cfg(test)]
+            copies: 0,
+            #[cfg(test)]
+            reuses: 0,
+        }
+    }
+
+    fn prepare(&mut self, frame: &RenderedFrame) -> Result<ffmpeg::frame::Video, String> {
+        let same_as_last = self
+            .last_source
+            .as_ref()
+            .is_some_and(|last| last.matches(frame));
+
+        if !same_as_last {
+            let writable = unsafe { ffmpeg::ffi::av_frame_is_writable(self.cached.as_mut_ptr()) };
+            if writable == 0 {
+                self.cached =
+                    ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, self.width, self.height);
+            }
+            fill_rgba_frame(&mut self.cached, frame)?;
+            self.last_source = Some(LastRgbaSource::from_frame(frame));
+            #[cfg(test)]
+            {
+                self.copies += 1;
+            }
+        } else {
+            #[cfg(test)]
+            {
+                self.reuses += 1;
+            }
+        }
+
+        let mut shallow = ffmpeg::frame::Video::empty();
+        let ret = unsafe { ffmpeg::ffi::av_frame_ref(shallow.as_mut_ptr(), self.cached.as_ptr()) };
+        if ret < 0 {
+            return Err(format!("av_frame_ref failed with status {ret}"));
+        }
+        Ok(shallow)
+    }
+}
+
 fn fill_rgba_frame(
     ffmpeg_frame: &mut ffmpeg::frame::Video,
     frame: &RenderedFrame,
@@ -206,4 +287,64 @@ fn fill_rgba_frame(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reusable_rgba_frame_skips_copies_and_respects_writability() {
+        ffmpeg::init().unwrap();
+        let width = 8u32;
+        let height = 4u32;
+        let stride = width * 4;
+        let buf_a = Arc::new(vec![0x11u8; (stride * height) as usize]);
+        let buf_b = Arc::new(vec![0xDDu8; (stride * height) as usize]);
+        let buf_c = Arc::new(vec![0x66u8; (stride * height) as usize]);
+
+        let make_frame = |data: Arc<Vec<u8>>, frame_number: u32| RenderedFrame {
+            data,
+            width,
+            height,
+            padded_bytes_per_row: stride,
+            frame_number,
+            target_time_ns: u64::from(frame_number) * 16_666_667,
+        };
+
+        let mut reusable = ReusableRgbaFrame::new(width, height);
+        let f0 = reusable
+            .prepare(&make_frame(Arc::clone(&buf_a), 0))
+            .unwrap();
+        let f1 = reusable
+            .prepare(&make_frame(Arc::clone(&buf_a), 1))
+            .unwrap();
+        let f2 = reusable
+            .prepare(&make_frame(Arc::clone(&buf_a), 2))
+            .unwrap();
+
+        assert_eq!(reusable.copies, 1);
+        assert_eq!(reusable.reuses, 2);
+        assert_eq!(f0.data(0).as_ptr(), f1.data(0).as_ptr());
+        assert_eq!(f1.data(0).as_ptr(), f2.data(0).as_ptr());
+
+        drop(f0);
+        drop(f1);
+        let f3 = reusable
+            .prepare(&make_frame(Arc::clone(&buf_b), 3))
+            .unwrap();
+        assert_eq!(reusable.copies, 2);
+        assert_eq!(reusable.reuses, 2);
+        assert_ne!(f2.data(0).as_ptr(), f3.data(0).as_ptr());
+        assert_eq!(f2.data(0)[0], 0x11);
+        assert_eq!(f3.data(0)[0], 0xDD);
+
+        drop(f2);
+        drop(f3);
+        let cached_ptr_before = reusable.cached.data(0).as_ptr();
+        let f4 = reusable.prepare(&make_frame(buf_c, 4)).unwrap();
+        assert_eq!(reusable.copies, 3);
+        assert_eq!(f4.data(0).as_ptr(), cached_ptr_before);
+        assert_eq!(f4.data(0)[0], 0x66);
+    }
 }

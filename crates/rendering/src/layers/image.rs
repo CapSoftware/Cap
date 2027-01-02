@@ -101,6 +101,40 @@ struct CachedDraw {
     group: wgpu::BindGroup,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisibleImageKey {
+    track: u32,
+    path: String,
+    uniforms_bits: [u32; 12],
+}
+
+pub fn visible_image_keys(
+    project: &cap_project::ProjectConfiguration,
+    frame_number: u32,
+    frame_rate: u32,
+    output_size: (u32, u32),
+) -> Vec<VisibleImageKey> {
+    let Some(timeline) = &project.timeline else {
+        return Vec::new();
+    };
+    if timeline.image_segments.is_empty() {
+        return Vec::new();
+    }
+    visible_images(
+        &timeline.image_segments,
+        frame_number,
+        frame_rate,
+        output_size,
+    )
+    .into_iter()
+    .map(|(segment, uniforms)| VisibleImageKey {
+        track: segment.track,
+        path: segment.path.clone(),
+        uniforms_bits: bytemuck::cast(uniforms),
+    })
+    .collect()
+}
+
 fn visible_images(
     segments: &[ImageSegment],
     frame_number: u32,

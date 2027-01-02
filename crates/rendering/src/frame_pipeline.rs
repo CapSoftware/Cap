@@ -230,6 +230,10 @@ impl SharedNv12Buffer {
         Self::from_vec(Arc::unwrap_or_clone(data))
     }
 
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn into_vec(self) -> Vec<u8> {
         match Arc::try_unwrap(self.0) {
             Ok(mut inner) => {
@@ -322,6 +326,10 @@ impl Nv12Surface {
     /// The underlying `CVPixelBufferRef`, valid while `self` is alive.
     pub fn as_pixel_buffer_ptr(&self) -> *mut std::ffi::c_void {
         (self.0.as_ref() as *const cv::PixelBuf as *const std::ffi::c_void).cast_mut()
+    }
+
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.as_pixel_buffer_ptr(), other.as_pixel_buffer_ptr())
     }
 
     /// Locks the buffer for CPU reads and hands the callback both NV12 planes

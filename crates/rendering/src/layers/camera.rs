@@ -46,6 +46,16 @@ impl CameraLayer {
         self.blur_cache = None;
     }
 
+    pub(crate) fn note_skipped_recording_time(&mut self, active: bool, recording_time: f32) {
+        if active && self.last_recording_time.is_some() {
+            self.last_recording_time = Some(recording_time);
+        }
+    }
+
+    pub(crate) fn last_frame_storage(&self) -> Option<&DecodedFrameStorageIdentity> {
+        self.last_frame_storage.as_ref()
+    }
+
     #[allow(dead_code)]
     pub fn new(device: &wgpu::Device) -> Self {
         Self::new_with_all_shared_pipelines(

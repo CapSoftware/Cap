@@ -1887,6 +1887,35 @@ fn handed_over(
     })
 }
 
+pub fn has_active_keyboard(
+    project: &cap_project::ProjectConfiguration,
+    frame_number: u32,
+    frame_rate: u32,
+) -> bool {
+    let Some(keyboard_data) = &project.keyboard else {
+        return false;
+    };
+    if !keyboard_data.settings.enabled {
+        return false;
+    }
+    let Some(timeline) = &project.timeline else {
+        return false;
+    };
+    if timeline.keyboard_segments.is_empty() {
+        return false;
+    }
+    if frame_rate == 0 {
+        return true;
+    }
+    let current_time = frame_number as f64 / frame_rate as f64;
+    find_active_keyboard_segment(
+        current_time,
+        &timeline.keyboard_segments,
+        keyboard_data.settings.fade_duration,
+    )
+    .is_some()
+}
+
 fn find_active_keyboard_segment<'a>(
     time: f64,
     segments: &'a [cap_project::KeyboardTrackSegment],
