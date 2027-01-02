@@ -3267,6 +3267,7 @@ mod gpu_tests {
             });
         let words = ["Now", "open", "the", "command", "palette", "and", "search"];
         let caption = cap_project::CaptionSegment {
+            migrated_ends: None,
             id: "c".to_string(),
             start: 0.0,
             end: 3.0,

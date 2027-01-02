@@ -41,6 +41,51 @@ fn mapped_caption_segment_id(base_id: &str, index: usize, total: usize) -> Strin
     }
 }
 
+impl CaptionSegment {
+    fn exact_start(&self, start: f32, end: f64) -> f64 {
+        self.migrated_ends
+            .as_ref()
+            .and_then(|ends| {
+                ends.start_boundaries
+                    .iter()
+                    .copied()
+                    .find(|&join| join as f32 == start && join <= end)
+            })
+            .unwrap_or_else(|| f64::from(start))
+    }
+
+    pub fn source_start(&self) -> f64 {
+        self.exact_start(self.start, self.source_end())
+    }
+
+    pub fn source_word_start(&self, index: usize) -> f64 {
+        self.exact_start(self.words[index].start, self.source_word_end(index))
+    }
+
+    pub fn source_end(&self) -> f64 {
+        self.migrated_ends
+            .as_ref()
+            .map(|ends| ends.end)
+            .filter(|&end| end as f32 == self.end)
+            .unwrap_or_else(|| f64::from(self.end))
+    }
+
+    pub fn source_word_end(&self, index: usize) -> f64 {
+        let word = &self.words[index];
+        self.migrated_ends
+            .as_ref()
+            .and_then(|ends| ends.words.get(index).copied())
+            .filter(|&end| end as f32 == word.end)
+            .unwrap_or_else(|| f64::from(word.end))
+    }
+
+    pub fn displayed_word_end(&self, index: usize) -> f64 {
+        let word = &self.words[index];
+        self.source_word_end(index)
+            .min(f64::from(word.start + MAX_CAPTION_WORD_DURATION))
+    }
+}
+
 fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
     if segment.words.is_empty() {
         return segment.clone();
@@ -59,6 +104,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
     let last_word_end = clamped_words.last().map_or(segment.end, |word| word.end);
 
     CaptionSegment {
+        migrated_ends: None,
         id: segment.id.clone(),
         start: segment.start,
         end: segment.end.min(last_word_end),
@@ -72,21 +118,64 @@ struct SourceToEditedMapping {
     source_start: f64,
     source_end: f64,
     edited_start: f64,
+    edited_end: f64,
     timescale: f64,
 }
 
-impl SourceToEditedMapping {
-    fn edited_end(&self) -> f64 {
-        self.edited_start + (self.source_end - self.source_start) / self.timescale
+fn migrated_time(mapping: &SourceToEditedMapping, effective: f64) -> f64 {
+    if effective == mapping.edited_end {
+        mapping.source_end
+    } else {
+        mapping.source_start + (effective - mapping.edited_start) * mapping.timescale
     }
 }
 
-fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64) -> Option<f32> {
-    let end = mappings.partition_point(|mapping| mapping.edited_start <= effective);
+fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64, is_end: bool) -> Option<f64> {
+    let end = mappings.partition_point(|mapping| {
+        if is_end && effective != 0.0 {
+            mapping.edited_start < effective
+        } else {
+            mapping.edited_start <= effective
+        }
+    });
     let mapping = mappings
         .get(end.checked_sub(1)?)
-        .filter(|mapping| effective <= mapping.edited_end())?;
-    Some((mapping.source_start + (effective - mapping.edited_start) * mapping.timescale) as f32)
+        .filter(|mapping| effective <= mapping.edited_end)?;
+    Some(migrated_time(mapping, effective))
+}
+
+struct RoundedCut {
+    clip: u32,
+    start: f64,
+    end: f64,
+}
+
+fn rounded_cuts(
+    mappings: &[SourceToEditedMapping],
+    timeline: &TimelineConfiguration,
+    durations: &[f64],
+) -> HashMap<u64, RoundedCut> {
+    let mut offsets = vec![0.0];
+    for duration in durations {
+        offsets.push(offsets.last().unwrap() + duration);
+    }
+    let mut cuts = HashMap::new();
+    for (mapping, segment) in mappings.iter().zip(&timeline.segments) {
+        let exact = mapping.source_end;
+        let rounded = f64::from(exact as f32);
+        let clip = segment.recording_clip as usize;
+        if rounded != exact && mapping.source_start < exact && clip < durations.len() {
+            cuts.insert(
+                exact.to_bits(),
+                RoundedCut {
+                    clip: segment.recording_clip,
+                    start: offsets[clip],
+                    end: offsets[clip + 1],
+                },
+            );
+        }
+    }
+    cuts
 }
 
 fn build_source_to_edited_mappings(
@@ -115,6 +204,7 @@ fn build_source_to_edited_mappings(
                 source_start: recording_offset + segment.start,
                 source_end: recording_offset + segment.end,
                 edited_start,
+                edited_end: edited_start + segment.duration(),
                 timescale: segment.timescale,
             }
         })
@@ -350,11 +440,11 @@ fn map_captions_to_edited_timeline(
         let word_bounds = if caption.words.is_empty() {
             None
         } else {
-            caption.words.iter().try_fold(
+            caption.words.iter().enumerate().try_fold(
                 (f64::INFINITY, f64::NEG_INFINITY),
-                |(start, end), word| {
-                    let word_start = f64::from(word.start);
-                    let word_end = f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION));
+                |(start, end), (index, _)| {
+                    let word_start = caption.source_word_start(index);
+                    let word_end = caption.displayed_word_end(index);
                     if word_start.is_nan() || word_end.is_nan() {
                         None
                     } else {
@@ -365,7 +455,7 @@ fn map_captions_to_edited_timeline(
         };
 
         let bounds = if caption.words.is_empty() {
-            Some((f64::from(caption.start), f64::from(caption.end)))
+            Some((caption.source_start(), caption.source_end()))
         } else {
             word_bounds
         };
@@ -416,10 +506,10 @@ fn map_captions_to_edited_timeline(
                 }
 
                 let mut mapped_words = Vec::new();
-                for word in &caption.words {
+                for (index, word) in caption.words.iter().enumerate() {
                     let Some((start, end)) = map_time_range_within_mapping(
-                        f64::from(word.start),
-                        f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)),
+                        caption.source_word_start(index),
+                        caption.displayed_word_end(index),
                         mapping,
                     ) else {
                         continue;
@@ -451,8 +541,8 @@ fn map_captions_to_edited_timeline(
                 });
             } else {
                 let Some((start, end)) = map_time_range_within_mapping(
-                    f64::from(caption.start),
-                    f64::from(caption.end),
+                    caption.source_start(),
+                    caption.source_end(),
                     mapping,
                 ) else {
                     continue;
@@ -610,63 +700,126 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
     if !captions.source_timed {
         let holds = timeline.hold_windows();
         let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+        let cuts = rounded_cuts(&mappings, timeline, recording_durations);
         let mappings_ordered = mappings.len() >= 128
             && mappings.iter().all(|mapping| {
                 mapping.edited_start.is_finite()
-                    && mapping.edited_end().is_finite()
-                    && mapping.edited_end() >= mapping.edited_start
+                    && mapping.edited_end.is_finite()
+                    && mapping.edited_end >= mapping.edited_start
             })
             && mappings.windows(2).all(|pair| {
                 pair[0].edited_start <= pair[1].edited_start
-                    && pair[0].edited_end() <= pair[1].edited_end()
+                    && pair[0].edited_end <= pair[1].edited_end
             });
+        let output_starts: Vec<_> = mappings
+            .iter()
+            .map(|mapping| effective_to_output(&holds, mapping.edited_start) as f32)
+            .collect();
         let output_end = timeline.duration() as f32;
-        let to_source = |output: f32| -> Option<f32> {
+        let to_source = |output: f32, is_end: bool| -> Option<f64> {
             if output == output_end {
-                return mappings.last().map(|mapping| mapping.source_end as f32);
+                return mappings.last().map(|mapping| mapping.source_end);
             }
-            let output = f64::from(output);
-            let effective = output
+            let output_time = f64::from(output);
+            let effective = output_time
                 - holds
                     .iter()
-                    .map(|(start, end)| (output.min(*end) - start).max(0.0))
+                    .map(|(start, end)| (output_time.min(*end) - start).max(0.0))
                     .sum::<f64>();
+            let effective = if is_end {
+                let boundary = if mappings_ordered {
+                    let end = output_starts.partition_point(|start| *start <= output);
+                    end.checked_sub(1)
+                        .filter(|&index| output_starts[index] == output)
+                } else {
+                    output_starts.iter().rposition(|start| *start == output)
+                };
+                boundary.map_or(effective, |index| mappings[index].edited_start)
+            } else {
+                effective
+            };
             if mappings_ordered {
-                return source_time_at(&mappings, effective);
+                return source_time_at(&mappings, effective, is_end);
             }
             mappings.iter().rev().find_map(|mapping| {
-                let end = mapping.edited_start
-                    + (mapping.source_end - mapping.source_start) / mapping.timescale;
-                (effective >= mapping.edited_start && effective <= end).then_some({
-                    (mapping.source_start + (effective - mapping.edited_start) * mapping.timescale)
-                        as f32
-                })
+                let end = mapping.edited_end;
+                let after_start = if is_end && effective != 0.0 {
+                    effective > mapping.edited_start
+                } else {
+                    effective >= mapping.edited_start
+                };
+                (after_start && effective <= end).then(|| migrated_time(mapping, effective))
             })
+        };
+        let source_range = |start: f32, end: f32| {
+            let source_start = to_source(start, false)?;
+            let source_end = if start == end {
+                source_start
+            } else {
+                to_source(end, true)?
+            };
+            Some((source_start, source_end))
         };
         captions.segments = captions
             .segments
             .iter()
             .filter_map(|caption| {
-                let start = to_source(caption.start)?;
-                let end = to_source(caption.end)?;
-                let words = caption
-                    .words
-                    .iter()
-                    .filter_map(|word| {
-                        Some(CaptionWord {
-                            text: word.text.clone(),
-                            start: to_source(word.start)?,
-                            end: to_source(word.end)?,
-                        })
+                let (start, end) = source_range(caption.start, caption.end)?;
+                let mut words = Vec::with_capacity(caption.words.len());
+                let mut cut = cuts.get(&end.to_bits()).filter(|_| start < end);
+                let mut first = start.min(end);
+                let mut last = start.max(end);
+                for word in &caption.words {
+                    let Some((word_start, word_end)) = source_range(word.start, word.end) else {
+                        continue;
+                    };
+                    first = first.min(word_start).min(word_end);
+                    last = last.max(word_start).max(word_end);
+                    if word_start < word_end && cut.is_none() {
+                        cut = cuts.get(&word_end.to_bits());
+                    }
+                    words.push((word, word_start, word_end));
+                }
+                let recording_clip = cut
+                    .filter(|cut| {
+                        first >= cut.start
+                            && last <= cut.end
+                            && (f64::from(first as f32) < cut.start
+                                || f64::from(last as f32) > cut.end)
                     })
-                    .collect();
+                    .map(|cut| cut.clip);
+                let precise_end = |start: f64, end: f64| {
+                    if start < end && cuts.contains_key(&end.to_bits()) {
+                        end
+                    } else {
+                        f64::from(end as f32)
+                    }
+                };
+                let migrated_ends = cut.map(|_| {
+                    Box::new(crate::MigratedCaptionEnds {
+                        start_boundaries: Vec::new(),
+                        end: precise_end(start, end),
+                        words: words
+                            .iter()
+                            .map(|&(_, start, end)| precise_end(start, end))
+                            .collect(),
+                    })
+                });
                 Some(CaptionSegment {
+                    migrated_ends,
                     id: caption.id.clone(),
-                    start,
-                    end,
+                    start: start as f32,
+                    end: end as f32,
                     text: caption.text.clone(),
-                    words,
-                    recording_clip: None,
+                    words: words
+                        .into_iter()
+                        .map(|(word, start, end)| CaptionWord {
+                            text: word.text.clone(),
+                            start: start as f32,
+                            end: end as f32,
+                        })
+                        .collect(),
+                    recording_clip,
                 })
             })
             .collect();
@@ -784,7 +937,7 @@ mod tests {
                 "segments":[{"start":0.0,"end":5.0,"timescale":1.0},{"start":6.0,"end":10.0,"timescale":1.0}],
                 "zoomSegments":[]
             })).unwrap()),
-            captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
+            captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { migrated_ends: None, id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
             ..Default::default()
         }
     }
@@ -818,6 +971,37 @@ mod tests {
         let track = &project.timeline.as_ref().unwrap().caption_segments;
         assert_eq!(track[0].start, 9.0);
         assert_eq!(track[0].end, 10.0);
+    }
+
+    #[test]
+    fn source_timed_word_keeps_subpixel_overlap_at_a_trim() {
+        let mut project = project(true, 1023.0, 1024.0);
+        let clip = &mut project.timeline.as_mut().unwrap().segments[0];
+        clip.start = 1023.99998;
+        clip.end = 1025.0;
+        synchronize_captions(&mut project, &[1025.0]);
+        let track = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(track.len(), 1);
+        assert!(track[0].end > 0.0);
+    }
+
+    #[test]
+    fn rounded_join_does_not_repeat_a_legacy_caption_in_a_later_take() {
+        let durations = [5.0, 7.0 / 3.0, 5.0];
+        let mut project = project(false, 1.0, durations[1] as f32);
+        project.timeline = Some(
+            serde_json::from_value(serde_json::json!({
+                "segments": [
+                    {"recordingSegment": 1, "start": 0.0, "end": durations[1], "timescale": 1.0},
+                    {"recordingSegment": 0, "start": 0.0, "end": 5.0, "timescale": 1.0},
+                    {"recordingSegment": 2, "start": 0.0, "end": 5.0, "timescale": 1.0}
+                ],
+                "zoomSegments": []
+            }))
+            .unwrap(),
+        );
+        synchronize_captions(&mut project, &durations);
+        assert_eq!(project.timeline.unwrap().caption_segments.len(), 1);
     }
 
     #[test]
@@ -922,6 +1106,7 @@ mod tests {
     fn unsorted_words_outside_caption_bounds_keep_both_clip_projections() {
         let timeline = project(true, 0.0, 0.5).timeline.unwrap();
         let captions = [CaptionSegment {
+            migrated_ends: None,
             id: "unsorted".into(),
             start: 0.0,
             end: 0.5,
@@ -978,6 +1163,7 @@ mod tests {
     fn nan_word_timestamp_keeps_the_existing_mapping_path() {
         let timeline = project(true, 0.0, 0.5).timeline.unwrap();
         let captions = [CaptionSegment {
+            migrated_ends: None,
             id: "nan".into(),
             start: 0.0,
             end: 0.5,

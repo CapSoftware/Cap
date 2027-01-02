@@ -252,47 +252,93 @@ fn remap_captions(
     removed: &[usize],
 ) -> Vec<CaptionSegment> {
     let cuts = cuts(durations, removed);
+    let mut retained_starts = Vec::new();
+    let (mut old, mut new) = (0., 0.);
+    for (index, &duration) in durations.iter().enumerate() {
+        if !removed.contains(&index) {
+            retained_starts.push((old, new));
+            new += duration;
+        }
+        old += duration;
+    }
     segments
         .iter()
         .filter_map(|caption| {
-            if let Some(clip) = caption.recording_clip {
-                let shift: f64 = durations
+            let recording_clip = match caption.recording_clip {
+                Some(clip) => Some(remap_index(clip, removed)?),
+                None => None,
+            };
+            let shift = caption.recording_clip.map(|clip| {
+                durations
                     .iter()
                     .take(clip as usize)
                     .enumerate()
                     .filter(|(index, _)| removed.contains(index))
                     .map(|(_, duration)| duration)
-                    .sum();
-                let at = |time: f32| (f64::from(time) - shift) as f32;
-                return Some(CaptionSegment {
-                    id: caption.id.clone(),
-                    start: at(caption.start),
-                    end: at(caption.end),
-                    text: caption.text.clone(),
-                    words: caption
-                        .words
-                        .iter()
-                        .map(|word| CaptionWord {
-                            text: word.text.clone(),
-                            start: at(word.start),
-                            end: at(word.end),
-                        })
-                        .collect(),
-                    recording_clip: Some(remap_index(clip, removed)?),
-                });
-            }
-            if inside_cut(f64::from(caption.start), f64::from(caption.end), &cuts) {
+                    .sum::<f64>()
+            });
+            let at = |time: f64| shift.map_or_else(|| collapse(time, &cuts), |shift| time - shift);
+            let mut start_boundaries = Vec::new();
+            let mut at_start = |time: f64, end: f64| {
+                let rounded = at(time) as f32;
+                if shift.is_some() {
+                    return rounded;
+                }
+                let count = retained_starts.partition_point(|&(old, _)| old <= time);
+                let Some(&(old, join)) = retained_starts[..count].last() else {
+                    return rounded;
+                };
+                if time != old && f64::from(rounded) >= join {
+                    return rounded;
+                }
+                let lower = join as f32;
+                let ceil = if f64::from(lower) < join {
+                    lower.next_up()
+                } else {
+                    lower
+                };
+                // A recording tie would change drag limits and bypass media-end
+                // clipping. Preserve the exact join if rounding up erases the word.
+                if caption.migrated_ends.is_some() && join < end && f64::from(ceil) >= end {
+                    if !start_boundaries.contains(&join) {
+                        start_boundaries.push(join);
+                    }
+                    return lower;
+                }
+                ceil
+            };
+            let removed_range =
+                |start: f64, end: f64| shift.is_none() && inside_cut(start, end, &cuts);
+            if removed_range(caption.source_start(), caption.source_end()) {
                 return None;
             }
-            let at = |time: f32| collapse(f64::from(time), &cuts) as f32;
+            let end = at(caption.source_end());
+            let mut migrated_ends = caption.migrated_ends.as_ref().map(|_| {
+                Box::new(cap_project::MigratedCaptionEnds {
+                    start_boundaries: Vec::new(),
+                    end,
+                    words: Vec::with_capacity(caption.words.len()),
+                })
+            });
             let words: Vec<CaptionWord> = caption
                 .words
                 .iter()
-                .filter(|word| !inside_cut(f64::from(word.start), f64::from(word.end), &cuts))
-                .map(|word| CaptionWord {
-                    text: word.text.clone(),
-                    start: at(word.start),
-                    end: at(word.end),
+                .enumerate()
+                .filter_map(|(index, word)| {
+                    let end = caption.source_word_end(index);
+                    let start = caption.source_word_start(index);
+                    if removed_range(start, end) {
+                        return None;
+                    }
+                    let end = at(end);
+                    if let Some(ends) = &mut migrated_ends {
+                        ends.words.push(end);
+                    }
+                    Some(CaptionWord {
+                        text: word.text.clone(),
+                        start: at_start(start, end),
+                        end: end as f32,
+                    })
                 })
                 .collect();
             if !caption.words.is_empty() && words.is_empty() {
@@ -303,13 +349,18 @@ fn remap_captions(
             } else {
                 cap_project::caption_text_from_words(&words)
             };
+            let start = at_start(caption.source_start(), end);
+            if let Some(ends) = &mut migrated_ends {
+                ends.start_boundaries = start_boundaries;
+            }
             Some(CaptionSegment {
+                migrated_ends,
                 id: caption.id.clone(),
-                start: at(caption.start),
-                end: at(caption.end),
+                start,
+                end: end as f32,
                 text,
                 words,
-                recording_clip: None,
+                recording_clip,
             })
         })
         .collect()

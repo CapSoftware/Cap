@@ -3134,7 +3134,22 @@ pub struct CaptionWord {
 
 #[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct MigratedCaptionEnds {
+    // After removing a take, a join and a short word's end can fall
+    // between the same two f32 values. Rounding either way loses a piece.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_boundaries: Vec<f64>,
+    pub end: f64,
+    pub words: Vec<f64>,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptionSegment {
+    // Two different source cuts can round to the same f32. The timeline may
+    // change after migration, so it cannot recover which cut a word ended on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_ends: Option<Box<MigratedCaptionEnds>>,
     pub id: String,
     pub start: f32,
     pub end: f32,

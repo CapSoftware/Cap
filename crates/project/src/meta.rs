@@ -1207,6 +1207,7 @@ mod metadata_save_tests {
         let captions = CaptionsData {
             source_timed: true,
             segments: vec![crate::CaptionSegment {
+                migrated_ends: None,
                 id: "source-caption".into(),
                 start: 1.25,
                 end: 2.75,
@@ -1284,6 +1285,7 @@ mod metadata_save_tests {
         let captions = |text: &str| CaptionsData {
             source_timed: true,
             segments: vec![crate::CaptionSegment {
+                migrated_ends: None,
                 id: "caption".into(),
                 start: 1.0,
                 end: 2.0,

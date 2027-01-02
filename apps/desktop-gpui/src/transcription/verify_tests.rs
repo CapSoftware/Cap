@@ -159,6 +159,7 @@ fn reference_segments(tokens: &[CaptionWord]) -> Vec<CaptionSegment> {
         .into_iter()
         .enumerate()
         .map(|(i, group)| CaptionSegment {
+            migrated_ends: None,
             id: format!("segment-{i}"),
             start: group[0].start,
             end: group[group.len() - 1].end,
@@ -734,6 +735,7 @@ fn trimmed_transcription_extracts_only_used_audio_and_restores_source_times() {
                     let end = offset + 0.5;
                     offset += (range.end - range.start) as f32;
                     CaptionSegment {
+                        migrated_ends: None,
                         id: "segment-0".into(),
                         start,
                         end,

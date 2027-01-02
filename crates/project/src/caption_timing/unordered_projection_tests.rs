@@ -37,6 +37,7 @@ fn fixture(
         .map(|index| {
             let start = index as f32 * 4.0;
             CaptionSegment {
+                migrated_ends: None,
                 id: format!("caption-{index}"),
                 start,
                 end: start + 3.9,

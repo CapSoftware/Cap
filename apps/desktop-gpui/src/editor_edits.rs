@@ -2516,6 +2516,7 @@ pub fn add_caption_segment(
     captions.segments.insert(
         index,
         cap_project::CaptionSegment {
+            migrated_ends: None,
             id,
             start: source_start,
             end: source_end,
@@ -3950,6 +3951,7 @@ mod tests {
             .map(|index| {
                 let start = index as f32 * 3.0;
                 cap_project::CaptionSegment {
+                    migrated_ends: None,
                     id: format!("caption-{index}"),
                     start,
                     end: start + 2.8,

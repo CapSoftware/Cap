@@ -1438,3 +1438,186 @@ fn trash_labels_are_safe_file_names() {
     assert_eq!(trash_label("My/Recording"), "MyRecording (removed clips)");
     assert_eq!(trash_label("   "), "Cap (removed clips)");
 }
+
+#[test]
+fn removing_an_earlier_take_rebases_precise_caption_ends() {
+    let cut = 1025.00007;
+    for recording_clip in [Some(1), None] {
+        let segment = CaptionSegment {
+            recording_clip,
+            start: 1024.5,
+            end: cut as f32,
+            words: vec![CaptionWord {
+                start: 1024.5,
+                end: cut as f32,
+                text: "hello".into(),
+            }],
+            migrated_ends: Some(Box::new(cap_project::MigratedCaptionEnds {
+                start_boundaries: Vec::new(),
+                end: cut,
+                words: vec![cut],
+            })),
+            ..Default::default()
+        };
+        let saved = remap_captions(&[segment], &[1024.0, 2.0], &[0]);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].source_end(), cut - 1024.0);
+        assert_eq!(saved[0].source_word_end(0), cut - 1024.0);
+    }
+}
+
+#[test]
+fn removing_an_earlier_take_preserves_a_short_caption_at_a_join() {
+    for start in [0., 0.1] {
+        for with_word in [true, false] {
+            check_short_caption_at_join(start, with_word, None);
+        }
+    }
+}
+
+#[test]
+fn cleanup_keeps_short_captions_when_the_join_rounds_up() {
+    let durations = [7. / 3., 8. / 3., 5.];
+    let end = 5.00000001;
+    let caption = CaptionSegment {
+        start: 5.,
+        end: end as f32,
+        migrated_ends: Some(Box::new(cap_project::MigratedCaptionEnds {
+            end,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let saved = remap_captions(&[caption], &durations, &[0]);
+    assert_eq!(saved[0].source_start(), durations[1]);
+    assert!(saved[0].source_start() < saved[0].source_end());
+}
+
+#[test]
+fn cleanup_keeps_a_caption_with_a_short_first_word_editable() {
+    check_short_caption_at_join(0., true, Some(5.5));
+}
+
+#[test]
+fn cleanup_keeps_the_last_word_before_a_fullscreen_hold() {
+    check_short_caption_at_join(0., true, Some(6.9));
+}
+
+fn check_short_caption_at_join(start: f64, with_word: bool, second_end: Option<f64>) {
+    let durations: &[f64] = if second_end.is_some() {
+        &[8. / 3., 7. / 3., 1.9, 5.]
+    } else {
+        &[8. / 3., 7. / 3., 5.]
+    };
+    let end = 5.0000001;
+    let mut segment = CaptionSegment {
+        start: 5.,
+        end: end as f32,
+        text: "hello".into(),
+        words: vec![CaptionWord {
+            text: "hello".into(),
+            start: 5.,
+            end: end as f32,
+        }],
+        migrated_ends: Some(Box::new(cap_project::MigratedCaptionEnds {
+            start_boundaries: Vec::new(),
+            end,
+            words: vec![end],
+        })),
+        ..Default::default()
+    };
+    if !with_word {
+        segment.words.clear();
+        segment.migrated_ends.as_mut().unwrap().words.clear();
+    }
+    let mut holds = Vec::new();
+    if let Some(last) = second_end {
+        segment.text.push_str(" world");
+        segment.end = last as f32;
+        segment.words.push(CaptionWord {
+            text: "world".into(),
+            start: (last - 0.25) as f32,
+            end: last as f32,
+        });
+        let precise = segment.migrated_ends.as_mut().unwrap();
+        precise.words.push(last);
+        precise.end = last;
+        if last == 5. + durations[2] {
+            holds.push(json!({"start":last - 5., "end":last - 4., "layout":"fullscreen"}));
+        }
+    }
+    let project = ProjectConfiguration {
+        timeline: Some(
+            serde_json::from_value(json!({
+                "segments":[
+                    {"recordingSegment":2,"start":start,"end":if second_end.is_some() { 3. } else { 5. },"timescale":1.},
+                    {"recordingSegment":1,"start":0.,"end":if second_end.is_some() { 2. } else { durations[1] },"timescale":1.}
+                ], "zoomSegments":[], "textSegments":holds
+            }))
+            .unwrap(),
+        ),
+        captions: Some(cap_project::CaptionsData {
+            source_timed: true,
+            segments: vec![segment],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut cleaned = project.clone();
+    let captions = cleaned.captions.as_mut().unwrap();
+    captions.segments = remap_captions(&captions.segments, durations, &[0]);
+    let saved = &captions.segments[0];
+    let saved: CaptionSegment =
+        serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+    assert!(saved.source_start() >= durations[1] && saved.source_start() < saved.source_end());
+    if with_word {
+        assert_eq!(saved.source_word_start(0), durations[1]);
+        assert!(saved.source_word_start(0) < saved.source_word_end(0));
+    }
+    for clip in &mut cleaned.timeline.as_mut().unwrap().segments {
+        clip.recording_clip -= 1;
+    }
+    assert!(same_result(&project, durations, &cleaned, &durations[1..]));
+    if with_word {
+        use crate::transcript::model::{TranscriptDoc, TranscriptEdl};
+        let doc = TranscriptDoc::build(cleaned.captions.as_ref().unwrap());
+        let edl = TranscriptEdl::build(&doc, cleaned.timeline.as_ref().unwrap(), &durations[1..]);
+        assert_eq!(edl.is_kept(0), start == 0.);
+    }
+    assert_eq!(cleaned.captions.unwrap().segments[0].recording_clip, None);
+}
+
+#[test]
+fn removing_an_earlier_take_keeps_caption_starts_on_the_right_recording() {
+    let durations = [8. / 3., 7. / 3., 5.];
+    let mut project = ProjectConfiguration {
+        timeline: Some(
+            serde_json::from_value(json!({
+                "segments":[
+                    {"recordingSegment":2,"start":0.,"end":0.7,"timescale":1.},
+                    {"recordingSegment":1,"start":0.,"end":durations[1],"timescale":1.}
+                ], "zoomSegments":[]
+            }))
+            .unwrap(),
+        ),
+        captions: Some(cap_project::CaptionsData {
+            segments: vec![CaptionSegment {
+                id: "caption-test".into(),
+                start: 0.,
+                end: 0.7,
+                text: "hello".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    cap_project::synchronize_captions(&mut project, &durations);
+    let mut cleaned = project.clone();
+    let captions = cleaned.captions.as_mut().unwrap();
+    captions.segments = remap_captions(&captions.segments, &durations, &[0]);
+    for clip in &mut cleaned.timeline.as_mut().unwrap().segments {
+        clip.recording_clip -= 1;
+    }
+    assert!(same_result(&project, &durations, &cleaned, &durations[1..]));
+}

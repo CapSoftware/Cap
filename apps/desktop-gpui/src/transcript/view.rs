@@ -1173,18 +1173,10 @@ impl EditorWindow {
         else {
             return;
         };
-        let mut kept = selection.range().filter(|word| edl.is_kept(*word));
-        let Some(first) = kept.next() else {
+        let Some(range) = edl.playback_range(&doc, selection.range()) else {
             return;
         };
-        let last = kept.next_back().unwrap_or(first);
-        let (Some(from), Some(until)) = (
-            edl.output_start_of(&doc.voiced[first]),
-            edl.output_end_of(&doc.voiced[last]),
-        ) else {
-            return;
-        };
-        self.play_range(from, until + 0.15, cx);
+        self.play_range(range.start, range.end + 0.15, cx);
     }
 
     pub(super) fn transcript_cut_runs(
@@ -1454,12 +1446,12 @@ impl EditorWindow {
         let doc = self.transcript.doc.clone()?;
         let word = word_edit::locate(&doc.words, editing.word, &editing.text, editing.start)?;
         let mut changed = false;
+        let durations = self.clip_display_durations.clone();
         self.edit_timeline_project(
             |project| {
-                changed = project
-                    .captions
-                    .as_mut()
-                    .is_some_and(|captions| word_edit::replace_word(captions, word, &text));
+                changed = project.captions.as_mut().is_some_and(|captions| {
+                    word_edit::replace_word(captions, word, &text, &durations)
+                });
                 changed
             },
             window,
@@ -1718,13 +1710,12 @@ impl EditorWindow {
             focus: words.end - 1,
         });
         self.transcript_reveal(words.start, false);
-        if listen
-            && let (Some(start), Some(end)) = (
-                edl.output_start_of(&doc.voiced[words.start]),
-                edl.output_end_of(&doc.voiced[words.end - 1]),
-            )
-        {
-            self.play_range((start - LISTEN_BEFORE).max(0.0), end + LISTEN_AFTER, cx);
+        if listen && let Some(range) = edl.playback_range(&doc, words.clone()) {
+            self.play_range(
+                (range.start - LISTEN_BEFORE).max(0.0),
+                range.end + LISTEN_AFTER,
+                cx,
+            );
         } else {
             self.transcript_seek_word(words.start, cx);
         }
@@ -2538,13 +2529,9 @@ impl EditorWindow {
                     if kept == 0 {
                         tr::editor::transcript::selection_cut(range.len()).into()
                     } else {
-                        let mut kept_words = range.clone().filter(|word| edl.is_kept(*word));
-                        let first = kept_words.next().unwrap_or(range.start);
-                        let last = kept_words.next_back().unwrap_or(first);
                         let seconds = edl
-                            .output_end_of(&doc.voiced[last])
-                            .zip(edl.output_start_of(&doc.voiced[first]))
-                            .map_or(0.0, |(end, start)| (end - start).max(0.0));
+                            .playback_range(doc, range)
+                            .map_or(0.0, |range| range.end - range.start);
                         tr::editor::transcript::selection(
                             kept,
                             crate::i18n::decimal(format!("{seconds:.1}")),

@@ -34,6 +34,7 @@ fn captions(words: &[(&str, f64, f64)]) -> CaptionsData {
         .chunks(6)
         .enumerate()
         .map(|(index, chunk)| CaptionSegment {
+            migrated_ends: None,
             id: format!("segment-{index}"),
             start: chunk[0].1 as f32,
             end: chunk[chunk.len() - 1].2 as f32,
@@ -1110,6 +1111,103 @@ fn a_restore_that_fails_part_way_changes_nothing() {
 }
 
 #[test]
+fn selection_ends_at_the_first_playable_tail_after_its_start() {
+    let doc = TranscriptDoc::build(&captions(&[("first", 0., 0.5), ("last", 1., 4.)]));
+    let timeline = serde_json::from_value(serde_json::json!({
+        "segments":[
+            {"start":0.,"end":0.5,"timescale":1.},
+            {"start":2.,"end":4.,"timescale":1.},
+            {"start":8.,"end":38.,"timescale":1.},
+            {"start":0.75,"end":4.,"timescale":1.}
+        ], "zoomSegments":[]
+    }))
+    .unwrap();
+    let edl = TranscriptEdl::build(&doc, &timeline, &[38.]);
+    assert_eq!(edl.playback_range(&doc, 0..2), Some(0.0..2.5));
+    assert_eq!(edl.playback_range(&doc, 1..2), Some(32.75..35.75));
+}
+
+#[test]
+fn playback_reaches_the_selected_middle_word_before_the_last_tail() {
+    let doc = TranscriptDoc::build(&captions(&[
+        ("first", 0., 0.5),
+        ("middle", 0.75, 0.95),
+        ("last", 1., 4.),
+    ]));
+    let timeline = serde_json::from_value(serde_json::json!({
+        "segments":[
+            {"start":0.,"end":0.5,"timescale":1.},
+            {"start":2.,"end":4.,"timescale":1.},
+            {"start":0.5,"end":1.,"timescale":1.},
+            {"start":1.,"end":4.,"timescale":1.}
+        ], "zoomSegments":[]
+    }))
+    .unwrap();
+    let edl = TranscriptEdl::build(&doc, &timeline, &[4.]);
+    assert_eq!(edl.playback_range(&doc, 0..3), Some(0.0..6.0));
+}
+
+#[test]
+fn pause_removal_starts_after_both_sides_of_a_crossfade() {
+    let doc = TranscriptDoc::build(&captions(&[("first", 1., 4.), ("last", 7., 7.5)]));
+    let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+        "segments":[
+            {"start":0.,"end":4.,"timescale":1.},
+            {"start":3.875,"end":8.,"timescale":1.}
+        ], "zoomSegments":[]
+    }))
+    .unwrap();
+    timeline.transitions.push(ClipTransition {
+        segment_index: 1,
+        kind: ClipTransitionType::CrossFade,
+        duration: 0.5,
+    });
+    let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
+    let pauses = plan_pause_cuts(&doc, &edl, None, 1., 0.5);
+    assert_eq!(pauses.len(), 1);
+    assert_eq!(pauses[0].output, 4.0..6.625);
+}
+
+#[test]
+fn pause_removal_follows_the_tail_before_the_gap() {
+    let doc = TranscriptDoc::build(&captions(&[("first", 1., 4.), ("last", 7., 7.4)]));
+    let timeline = serde_json::from_value(serde_json::json!({
+        "segments":[
+            {"start":2.,"end":8.,"timescale":1.},
+            {"start":0.,"end":4.,"timescale":1.}
+        ], "zoomSegments":[]
+    }))
+    .unwrap();
+    let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
+    let pauses = plan_pause_cuts(&doc, &edl, None, 1., 0.5);
+    assert_eq!(pauses.len(), 1);
+    assert_eq!(pauses[0].output, 2.0..5.0);
+    assert!(close(pauses[0].saves, 2.5));
+}
+
+#[test]
+fn playback_skips_an_earlier_copy_of_the_word_tail() {
+    let doc = TranscriptDoc::build(&captions(&[("hello", 1., 4.)]));
+    for (last, expected) in [(8., 6.), (3., 5.)] {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments":[
+                {"start":2.,"end":4.,"timescale":1.},
+                {"start":0.,"end":last,"timescale":1.}
+            ], "zoomSegments":[]
+        }))
+        .unwrap();
+        let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
+        assert_eq!(edl.playback_range(&doc, 0..1), Some(3.0..expected));
+        let mut tail = timeline.segments[0].clone();
+        tail.start = 3.;
+        tail.end = 8.;
+        timeline.segments.push(tail);
+        let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
+        assert_eq!(edl.playback_range(&doc, 0..1), Some(3.0..6.0));
+    }
+}
+
+#[test]
 fn partly_trimmed_words_map_to_their_surviving_part() {
     let words = [
         ("first", 0.5, 1.0),
@@ -1126,10 +1224,9 @@ fn partly_trimmed_words_map_to_their_surviving_part() {
     assert_eq!(edl.source_to_output(doc.words[0].start), None);
     assert_eq!(edl.source_to_output(doc.words[2].end), None);
 
-    let start = edl.output_start_of(&doc.voiced[0]).unwrap();
-    assert!(close(start, 0.0), "{start}");
-    let end = edl.output_end_of(&doc.voiced[2]).unwrap();
-    assert!(close(end, 2.2 - 0.65), "{end}");
+    let playback = edl.playback_range(&doc, 0..3).unwrap();
+    assert!(close(playback.start, 0.0), "{playback:?}");
+    assert!(close(playback.end, 2.2 - 0.65), "{playback:?}");
     let middle = edl.output_start_of(&doc.voiced[1]).unwrap();
     assert!(close(middle, 1.2 - 0.65), "{middle}");
 }
@@ -1404,8 +1501,8 @@ fn stretched_words_get_their_pauses_from_the_audio() {
     let edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
     assert!(edl.kept.iter().all(|kept| *kept));
     for (before, after) in [(2, 3), (3, 4), (5, 6)] {
-        let gap = edl.output_start_of(&doc.voiced[after]).unwrap()
-            - edl.output_end_of(&doc.voiced[before]).unwrap();
+        let until = edl.output_start_of(&doc.voiced[after]).unwrap();
+        let gap = until - edl.output_end_before(&doc.voiced[before], until).unwrap();
         assert!((gap - 0.5).abs() < 0.01, "{before} {gap}");
     }
     assert!(plan_pause_cuts(&doc, &edl, Some(&speech.envelope), 1.0, 0.5).is_empty());
@@ -2255,7 +2352,7 @@ fn a_cut_stays_put_when_the_music_split_by_it_was_given_a_fade_since() {
 }
 
 fn edit_word(project: &mut ProjectConfiguration, word: usize, text: &str) -> bool {
-    super::word_edit::replace_word(project.captions.as_mut().unwrap(), word, text)
+    super::word_edit::replace_word(project.captions.as_mut().unwrap(), word, text, &[])
 }
 
 fn doc_texts(project: &ProjectConfiguration) -> Vec<String> {
