@@ -3198,9 +3198,31 @@ impl EditorWindow {
         }
         self.history.pause();
         self.field_editing = Some(key);
+        self.caption_text_base =
+            matches!(key, FieldKey::CaptionText(_)).then(|| Box::new(self.project.clone()));
+    }
+
+    /// Refinements that landed since the edit began are included.
+    fn caption_text_base_of(&self, index: usize) -> Option<cap_project::CaptionSegment> {
+        let item = self
+            .project
+            .timeline
+            .as_ref()?
+            .caption_segments
+            .get(index)?;
+        let source_id = crate::transcription::source_caption_id(&item.id);
+        self.caption_text_base
+            .as_ref()?
+            .captions
+            .as_ref()?
+            .segments
+            .iter()
+            .find(|segment| segment.id == source_id)
+            .cloned()
     }
 
     pub(crate) fn end_field_edit(&mut self, cx: &mut Context<Self>) {
+        self.caption_text_base = None;
         if self.field_editing.take().is_some() {
             let config = self.project.clone();
             self.history.resume(&config);
@@ -3310,12 +3332,20 @@ impl EditorWindow {
                 });
             }
             FieldKey::CaptionText(index) => {
+                let base = self.caption_text_base_of(index);
                 self.edit_caption_segment(
                     "caption-text",
                     index,
                     window,
                     cx,
-                    crate::transcription::write_caption_text_edit_to_source,
+                    move |project, index, durations| {
+                        crate::transcription::write_caption_text_edit_to_source(
+                            project,
+                            index,
+                            durations,
+                            base.as_ref(),
+                        );
+                    },
                     move |segment| {
                         if segment.text == text {
                             return false;
@@ -3581,7 +3611,7 @@ impl EditorWindow {
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-        write: fn(&mut cap_project::ProjectConfiguration, usize, &[f64]),
+        write: impl FnOnce(&mut cap_project::ProjectConfiguration, usize, &[f64]),
         change: impl FnOnce(&mut CaptionTrackSegment) -> bool,
     ) {
         let recording_durations = self
