@@ -16,6 +16,7 @@ export interface MediaCommentBodyProps {
 	className?: string;
 	/** Fewer waveform bars / tighter sizing for narrow containers. */
 	compact?: boolean;
+	onPlayerOpenChange?: (open: boolean) => void;
 }
 
 export const MediaCommentBody = ({
@@ -23,6 +24,7 @@ export const MediaCommentBody = ({
 	localUrl,
 	className,
 	compact,
+	onPlayerOpenChange,
 }: MediaCommentBodyProps) => {
 	// Refcounted: N mounted bodies still cost one main-video listener.
 	useMainVideoInterlock();
@@ -37,6 +39,7 @@ export const MediaCommentBody = ({
 				comment={comment}
 				localUrl={effectiveLocalUrl}
 				className={className}
+				onPlayerOpenChange={onPlayerOpenChange}
 			/>
 		);
 

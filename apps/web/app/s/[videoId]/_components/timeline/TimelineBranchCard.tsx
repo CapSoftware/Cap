@@ -1,6 +1,7 @@
 "use client";
 
 import { motion } from "motion/react";
+import { useRef } from "react";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { CommentType } from "../../Share";
 import { MediaCommentBody } from "../media-comment/MediaCommentBody";
@@ -59,6 +60,7 @@ export function TimelineBranchCard({
 	onKeepOpen,
 	onClose,
 }: TimelineBranchCardProps) {
+	const pinnedBeforePlayer = useRef(false);
 	const center = clampCenter(percent, trackWidth);
 	const spring = reduceMotion
 		? { duration: 0 }
@@ -94,6 +96,14 @@ export function TimelineBranchCard({
 						replies={replyCounts.get(node.comment.id) ?? 0}
 						reduceMotion={reduceMotion}
 						onSeek={onSeek}
+						onPlayerOpenChange={(open) => {
+							if (open) {
+								pinnedBeforePlayer.current = pinned;
+								onPin(node.id);
+								return;
+							}
+							if (!pinnedBeforePlayer.current) onClose();
+						}}
 					/>
 				) : (
 					<ClusterCard
@@ -115,12 +125,15 @@ function SingleCard({
 	replies,
 	reduceMotion,
 	onSeek,
+	onPlayerOpenChange,
 }: {
 	comment: CommentType;
 	t: number;
 	replies: number;
 	reduceMotion: boolean;
 	onSeek: (time: number) => void;
+	/** The mini player lives in this card, so the card has to stay while it is open. */
+	onPlayerOpenChange: (open: boolean) => void;
 }) {
 	const name = comment.authorName || "Someone";
 
@@ -157,7 +170,10 @@ function SingleCard({
 			</div>
 
 			{isMediaComment(comment) ? (
-				<MediaCommentBody comment={comment} />
+				<MediaCommentBody
+					comment={comment}
+					onPlayerOpenChange={onPlayerOpenChange}
+				/>
 			) : (
 				<p className="whitespace-pre-wrap break-words text-sm text-gray-11">
 					{comment.content}

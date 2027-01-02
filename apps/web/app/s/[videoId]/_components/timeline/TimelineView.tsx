@@ -409,6 +409,9 @@ function TimelineBand({
 	const handleKeyDown = useCallback(
 		(event: React.KeyboardEvent<HTMLDivElement>) => {
 			const target = event.target as HTMLElement | null;
+			// A comment's mini player is a portal: its keys bubble here through
+			// React, but they are for that player and not the main video.
+			if (!event.currentTarget.contains(target)) return;
 			if (
 				target instanceof HTMLInputElement ||
 				target instanceof HTMLTextAreaElement
