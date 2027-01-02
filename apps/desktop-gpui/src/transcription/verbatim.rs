@@ -181,31 +181,35 @@ pub(super) fn uncovered_speech(words: &[CaptionWord], loudness: &Loudness) -> Ve
         })
         .collect();
     covered.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut reach = Vec::with_capacity(covered.len());
-    let mut furthest = f64::NEG_INFINITY;
-    for &(_, to) in &covered {
-        furthest = furthest.max(to);
-        reach.push(furthest);
-    }
     let mut unheard = Vec::new();
+    let mut first_word = 0;
     for (start, end) in speech {
+        if end - start < MIN_UNHEARD_SECONDS {
+            continue;
+        }
+        while first_word < covered.len() {
+            if covered[first_word].1 > start {
+                break;
+            }
+            first_word += 1;
+        }
         let mut cursor = start;
-        let mut index = reach.partition_point(|to| *to <= start);
+        let mut index = first_word;
         while index < covered.len() && covered[index].0 < end {
             let (from, to) = covered[index];
-            if to > start {
-                if from > cursor {
-                    unheard.push((cursor, from.min(end)));
-                }
-                cursor = cursor.max(to);
+            if from - cursor >= MIN_UNHEARD_SECONDS {
+                unheard.push((cursor, from));
+            }
+            cursor = cursor.max(to);
+            if cursor >= end {
+                break;
             }
             index += 1;
         }
-        if cursor < end {
+        if end - cursor >= MIN_UNHEARD_SECONDS {
             unheard.push((cursor, end));
         }
     }
-    unheard.retain(|(start, end)| end - start >= MIN_UNHEARD_SECONDS);
     unheard
 }
 
@@ -594,6 +598,36 @@ mod tests {
         assert!((unheard[0].0 - 1.4).abs() < 0.02 && (unheard[0].1 - 1.9).abs() < 0.02);
         assert!((unheard[1].0 - 3.96).abs() < 0.02 && (unheard[1].1 - 5.5).abs() < 0.02);
         assert!(uncovered_speech(&[], &Loudness::new(&[], 16_000)).is_empty());
+    }
+
+    #[test]
+    fn a_word_can_cover_speech_on_both_sides_of_a_pause() {
+        let samples = bursts(5.0, &[(0.5, 1.0), (1.5, 2.5), (3.0, 4.5)], 0.002);
+        let loudness = Loudness::new(&samples, 16_000);
+        let words = [
+            word("last", 3.0, 3.5),
+            word("short", 0.6, 0.8),
+            word("long", 0.4, 2.5),
+        ];
+        let unheard = uncovered_speech(&words, &loudness);
+        assert_eq!(unheard.len(), 1);
+        assert!((unheard[0].0 - 3.56).abs() < 0.01);
+        assert!((unheard[0].1 - 4.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn unheard_speech_includes_the_minimum_duration() {
+        let mut loudness = Loudness {
+            rate: 1.0 / HOP_SECONDS,
+            levels: vec![-20.0; 40],
+            silence_below: vec![-60.0],
+        };
+        assert_eq!(
+            uncovered_speech(&[], &loudness),
+            vec![(0.0, MIN_UNHEARD_SECONDS)]
+        );
+        loudness.levels.truncate(39);
+        assert!(uncovered_speech(&[], &loudness).is_empty());
     }
 
     #[test]
