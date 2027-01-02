@@ -18,7 +18,7 @@ import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
 import { faUserGroup } from "@fortawesome/free-solid-svg-icons/faUserGroup";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import * as z from "zod";
@@ -38,6 +38,8 @@ type MembersIndicatorProps = {
 	memberCount: number;
 	members: SpaceMemberData[];
 	organizationMembers: SpaceMemberData[];
+	organizationId: string;
+	organizationOwnerId?: User.UserId | null;
 	spaceId: Space.SpaceIdOrOrganisationId;
 	canManageMembers: boolean;
 	onAddVideos?: () => void;
@@ -47,11 +49,15 @@ export const MembersIndicator = ({
 	memberCount,
 	members,
 	organizationMembers,
+	organizationId,
+	organizationOwnerId,
 	spaceId,
 	canManageMembers,
 	onAddVideos,
 }: MembersIndicatorProps) => {
-	const { user } = useDashboardContext();
+	const { user, activeOrganization } = useDashboardContext();
+	const resolvedOrganizationOwnerId =
+		organizationOwnerId ?? activeOrganization?.organization.ownerId;
 	const router = useRouter();
 	const [open, setOpen] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
@@ -65,26 +71,50 @@ export const MembersIndicator = ({
 		members: z.array(z.string()).optional(),
 	});
 
+	// An organization's owner can belong to a space without a membership row.
+	const eligibleMembers = useMemo(() => {
+		const owner = members.find(
+			(member) => member.userId === resolvedOrganizationOwnerId,
+		);
+		if (
+			!owner ||
+			organizationMembers.some((member) => member.userId === owner.userId)
+		) {
+			return organizationMembers;
+		}
+		return [...organizationMembers, owner];
+	}, [members, organizationMembers, resolvedOrganizationOwnerId]);
+
+	const eligibleMemberIds = useMemo(() => {
+		const eligibleIds = new Set(eligibleMembers.map((member) => member.userId));
+		return members
+			.filter((member) => eligibleIds.has(member.userId))
+			.map((member) => member.userId);
+	}, [members, eligibleMembers]);
+
 	const form = useForm<z.infer<typeof formSchema>>({
 		resolver: zodResolver(formSchema),
 		defaultValues: {
-			members: members.map((m) => m.userId),
+			members: eligibleMemberIds,
 		},
 	});
 
 	const resetToSaved = useCallback(() => {
+		const eligibleSet = new Set(eligibleMemberIds);
 		setMemberRoles(
 			Object.fromEntries(
-				members.map((member) => [
-					member.userId,
-					normalizeSpaceRole(member.role) ?? "member",
-				]),
+				members
+					.filter((member) => eligibleSet.has(member.userId))
+					.map((member) => [
+						member.userId,
+						normalizeSpaceRole(member.role) ?? "member",
+					]),
 			),
 		);
 		form.reset({
-			members: members.map((member) => member.userId),
+			members: eligibleMemberIds,
 		});
-	}, [members, form]);
+	}, [members, eligibleMemberIds, form]);
 
 	useEffect(() => {
 		resetToSaved();
@@ -139,15 +169,16 @@ export const MembersIndicator = ({
 
 	const OrgMembers = useCallback(
 		(field: { value?: string[] }) => {
-			return organizationMembers
-				.filter((m) => (field.value ?? []).includes(m.userId))
+			const selectedIds = new Set(field.value ?? []);
+			return eligibleMembers
+				.filter((m) => selectedIds.has(m.userId))
 				.map((m) => ({
 					value: m.userId,
 					label: m.name || m.email,
 					image: m.image || undefined,
 				}));
 		},
-		[organizationMembers],
+		[eligibleMembers],
 	);
 
 	return (
@@ -194,6 +225,11 @@ export const MembersIndicator = ({
 																disabled={false}
 																canManageMembers={true}
 																showEmptyIfNoMembers={false}
+																organizationMembers={eligibleMembers}
+																canInvite={
+																	activeOrganization?.organization.id ===
+																	organizationId
+																}
 																selected={selectedMembers}
 																onSelect={(selected) => {
 																	const selectedIds = selected.map(

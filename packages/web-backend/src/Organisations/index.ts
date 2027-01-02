@@ -215,6 +215,16 @@ export class Organisations extends Effect.Service<Organisations>()(
 							(integration) => integration.id,
 						);
 
+						if (spaceIds.length > 0) {
+							// Locked by id and before their videos, as deleting a space does.
+							// Selecting only the id lets MySQL lock a small table by another index.
+							await tx
+								.select()
+								.from(Db.spaces)
+								.where(Dz.inArray(Db.spaces.id, spaceIds))
+								.for("update");
+						}
+
 						if (videoIds.length > 0) {
 							await tx
 								.delete(Db.comments)

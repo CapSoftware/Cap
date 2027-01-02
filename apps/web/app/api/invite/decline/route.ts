@@ -86,6 +86,13 @@ export async function POST(request: NextRequest) {
 				const spaceIds = organizationSpaces.map((space) => space.id);
 
 				if (spaceIds.length > 0) {
+					// Locked by id, the order in which deleting a space locks it.
+					// Selecting only the id lets MySQL lock a small table by another index.
+					await tx
+						.select()
+						.from(spaces)
+						.where(inArray(spaces.id, spaceIds))
+						.for("update");
 					await tx
 						.delete(spaceMembers)
 						.where(
