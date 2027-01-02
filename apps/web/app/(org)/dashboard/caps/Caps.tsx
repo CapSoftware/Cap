@@ -332,6 +332,7 @@ export const Caps = ({
 			<EmptyCapState />
 		);
 
+	const showGrid = visibleVideos.length > 0 || (!isArchivedView && isUploading);
 	const archivedLink =
 		!isArchivedView && shownArchivedCount > 0 ? (
 			<Link
@@ -397,22 +398,17 @@ export const Caps = ({
 					</Link>
 				</div>
 			)}
-			{visibleVideos.length === 0 && archivedLink && (
+			{archivedLink && (
 				<div className="flex justify-end mb-5">{archivedLink}</div>
 			)}
-			{visibleVideos.length > 0 && (
+			{showGrid && (
 				<>
 					<CapListHeader
 						title={isArchivedView ? "Archived" : "Videos and screenshots"}
 						count={shownCount}
 						selectionState={selection.pageState}
 						onToggleSelectAll={selection.togglePage}
-						actions={
-							<>
-								{archivedLink}
-								<PageSizeSelect pageSize={pageSize} />
-							</>
-						}
+						actions={<PageSizeSelect pageSize={pageSize} />}
 					/>
 
 					<SeededThumbnailsProvider value={thumbnails}>
