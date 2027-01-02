@@ -3387,37 +3387,6 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
-    // A text edit on one piece of a caption a cut split (same timing as the
-    // projection, new text) rewrites that piece's words only, so the caption
-    // keeps its timing and the words its other pieces show. A drag keeps its
-    // text and moves the whole caption onto the piece, as before.
-    if let Some(nth) = track_id
-        .rsplit_once("::edl")
-        .and_then(|(_, index)| index.parse::<usize>().ok())
-        && let Some(piece) = cap_project::caption_pieces(source, timeline, recording_durations)
-            .into_iter()
-            .nth(nth)
-        && derive_caption_track_segments(
-            std::slice::from_ref(source),
-            timeline,
-            recording_durations,
-        )
-        .iter()
-        .any(|segment| {
-            segment.id == track_id
-                && segment.start == track_start
-                && segment.end == track_end
-                && segment.text != track_text
-        })
-    {
-        if source.words.is_empty() {
-            source.text = track_text;
-        } else {
-            replace_caption_piece_words(source, &piece, &track_text);
-        }
-        return;
-    }
-
     if source.recording_clip.is_some() {
         // A tied caption stays on the piece of its clip this item is drawn
         // through and keeps its tie, so neither it nor its words ever show
@@ -3493,9 +3462,78 @@ pub fn write_caption_edit_to_source(
     }
 }
 
-/// Puts `text` in place of the words `piece` shows, timed within that piece.
-/// Text with no words leaves them, so the piece never drops out of the track
-/// mid-edit and moves the edit onto the next caption.
+/// [`write_caption_edit_to_source`] for an edit of a caption's text. On one
+/// piece of a caption a cut split (`<id>::edl<n>`), only that piece's words
+/// are rewritten, so the caption keeps its timing and the words its other
+/// pieces show.
+pub fn write_caption_text_edit_to_source(
+    project: &mut ProjectConfiguration,
+    index: usize,
+    recording_durations: &[f64],
+) {
+    if !write_caption_piece_text(project, index, recording_durations) {
+        write_caption_edit_to_source(project, index, recording_durations);
+    }
+}
+
+/// The split piece half of [`write_caption_text_edit_to_source`]: `false`
+/// when the item is not one piece of a split caption drawn where the current
+/// projection puts it.
+fn write_caption_piece_text(
+    project: &mut ProjectConfiguration,
+    index: usize,
+    recording_durations: &[f64],
+) -> bool {
+    let (Some(timeline), Some(captions)) = (project.timeline.as_ref(), project.captions.as_mut())
+    else {
+        return false;
+    };
+    let Some(item) = timeline.caption_segments.get(index) else {
+        return false;
+    };
+    let Some(nth) = item
+        .id
+        .rsplit_once("::edl")
+        .and_then(|(_, nth)| nth.parse::<usize>().ok())
+    else {
+        return false;
+    };
+    let source_id = source_caption_id(&item.id);
+    let Some(source) = captions
+        .segments
+        .iter_mut()
+        .find(|segment| segment.id == source_id)
+    else {
+        return false;
+    };
+    let Some(piece) = cap_project::caption_pieces(source, timeline, recording_durations)
+        .into_iter()
+        .nth(nth)
+    else {
+        return false;
+    };
+    let drawn_here =
+        derive_caption_track_segments(std::slice::from_ref(source), timeline, recording_durations)
+            .iter()
+            .any(|segment| {
+                segment.id == item.id && segment.start == item.start && segment.end == item.end
+            });
+    if !drawn_here {
+        return false;
+    }
+    if source.words.is_empty() {
+        source.text = item.text.clone();
+    } else {
+        replace_caption_piece_words(source, &piece, &item.text);
+    }
+    true
+}
+
+/// Puts `text` in place of the words `piece` shows. Same word count keeps
+/// their timings; otherwise the words are spread inside the piece, so every
+/// typed word shows where it was typed. Text with no words leaves them, so
+/// the piece never drops out of the track mid-edit and moves the edit onto
+/// the next caption.
 fn replace_caption_piece_words(
     source: &mut CaptionSegment,
     piece: &cap_project::CaptionPiece,
@@ -4226,7 +4264,7 @@ mod tests {
         let durations = [4.0];
         let edit = |project: &mut ProjectConfiguration, index: usize, text: &str| {
             project.timeline.as_mut().unwrap().caption_segments[index].text = text.into();
-            write_caption_edit_to_source(project, index, &durations);
+            write_caption_text_edit_to_source(project, index, &durations);
             cap_project::synchronize_captions(project, &durations);
         };
         let track = |project: &ProjectConfiguration| {
@@ -4288,6 +4326,25 @@ mod tests {
             assert_eq!(after[1].1, "World!");
             assert_eq!((after[1].2, after[1].3), (before[1].2, before[1].3));
         }
+
+        // Cleared, then the old text typed back before the track is derived
+        // again (the editor derives only when the source changed).
+        let mut project = split_project(caption(
+            "caption",
+            0.4,
+            2.3,
+            &[
+                ("hello", 0.4, 0.6),
+                ("there", 0.7, 0.9),
+                ("world", 2.1, 2.3),
+            ],
+        ));
+        cap_project::synchronize_captions(&mut project, &durations);
+        let before = track(&project);
+        project.timeline.as_mut().unwrap().caption_segments[0].text = String::new();
+        write_caption_text_edit_to_source(&mut project, 0, &durations);
+        edit(&mut project, 0, "hello there");
+        assert_eq!(track(&project), before);
 
         let mut project = split_project(CaptionSegment {
             id: "caption-1".into(),
