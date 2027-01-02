@@ -379,12 +379,12 @@ pub fn compose(
     let padding_px = padding_px(settings.padding, frame);
     let layout = layout(window.dimensions(), padding_px, drawn_shadow);
 
-    let mut canvas = match (settings.background, wallpaper) {
+    let (mut canvas, opaque_background) = match (settings.background, wallpaper) {
         (Background::Wallpaper, Some(wallpaper)) => {
             let filled = cover(wallpaper, layout.width, layout.height);
-            image::buffer::ConvertBuffer::convert(&filled)
+            (image::buffer::ConvertBuffer::convert(&filled), true)
         }
-        _ => RgbaImage::new(layout.width, layout.height),
+        _ => (RgbaImage::new(layout.width, layout.height), false),
     };
 
     if let Some(style) = drawn_shadow {
@@ -393,6 +393,7 @@ pub fn compose(
             (layout.window_x, layout.window_y),
             window.dimensions(),
             style,
+            opaque_background,
         );
     }
     blend_image(&mut canvas, window, layout.window_x, layout.window_y);
@@ -508,23 +509,36 @@ pub fn blurred_span(len: u32, start: f32, end: f32, sigma: f32) -> Vec<f32> {
         .collect()
 }
 
-fn draw_shadow(canvas: &mut RgbaImage, at: (u32, u32), size: (u32, u32), style: ShadowStyle) {
+fn draw_shadow(
+    canvas: &mut RgbaImage,
+    at: (u32, u32),
+    size: (u32, u32),
+    style: ShadowStyle,
+    opaque_background: bool,
+) {
     let (width, height) = canvas.dimensions();
     let left = at.0 as f32;
     let top = at.1 as f32 + style.offset_y;
     let columns = blurred_span(width, left, left + size.0 as f32, style.sigma);
     let rows = blurred_span(height, top, top + size.1 as f32, style.sigma);
-    for (y, row) in rows.iter().enumerate() {
-        if *row <= 0. {
+    for (pixels, row) in canvas.chunks_exact_mut(width.max(1) as usize * 4).zip(rows) {
+        if row <= 0. {
             continue;
         }
-        for (x, column) in columns.iter().enumerate() {
+        for (pixel, column) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
             let alpha = style.opacity * row * column;
             if alpha < 0.5 / 255. {
                 continue;
             }
-            let dst = canvas.get_pixel_mut(x as u32, y as u32);
-            blend_pixel(&mut dst.0, [0, 0, 0, (alpha * 255.).round() as u8]);
+            let alpha = (alpha * 255.).round() as u8;
+            if opaque_background {
+                let remaining = u16::from(255 - alpha);
+                for channel in &mut pixel[..3] {
+                    *channel = ((u16::from(*channel) * remaining + 127) / 255) as u8;
+                }
+            } else {
+                pixel[3] = alpha;
+            }
         }
     }
 }
@@ -1234,6 +1248,87 @@ mod tests {
             [255, 255, 255, 255]
         );
         assert_eq!(drawn.get_pixel(0, 0).0[3], 0);
+    }
+
+    #[test]
+    fn every_shadow_alpha_matches_source_over() {
+        for alpha in 0..=255 {
+            for opaque_background in [false, true] {
+                let mut canvas = RgbaImage::from_fn(256, 1, |x, _| {
+                    if opaque_background {
+                        image::Rgba([x as u8, (255 - x) as u8, 127, 255])
+                    } else {
+                        image::Rgba([0; 4])
+                    }
+                });
+                let mut expected = canvas.clone();
+                for pixel in expected.pixels_mut() {
+                    blend_pixel(&mut pixel.0, [0, 0, 0, alpha]);
+                }
+                draw_shadow(
+                    &mut canvas,
+                    (0, 0),
+                    (256, 1),
+                    ShadowStyle {
+                        sigma: 0.01,
+                        offset_y: 0.,
+                        opacity: f32::from(alpha) / 255.,
+                    },
+                    opaque_background,
+                );
+                assert_eq!(
+                    canvas, expected,
+                    "alpha={alpha}, opaque={opaque_background}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_edges_match_source_over() {
+        let style = ShadowStyle::POINTS.scaled(1.5);
+        let (width, height) = (237, 171);
+        let (left, top) = (75, 42);
+        let (window_width, window_height) = (89, 65);
+        let shadow_top = top as f32 + style.offset_y;
+        let columns = blurred_span(
+            width,
+            left as f32,
+            (left + window_width) as f32,
+            style.sigma,
+        );
+        let rows = blurred_span(
+            height,
+            shadow_top,
+            shadow_top + window_height as f32,
+            style.sigma,
+        );
+        for opaque_background in [false, true] {
+            let mut canvas = RgbaImage::from_pixel(
+                width,
+                height,
+                image::Rgba(if opaque_background {
+                    [31, 174, 232, 255]
+                } else {
+                    [0; 4]
+                }),
+            );
+            let mut expected = canvas.clone();
+            for (x, y, pixel) in expected.enumerate_pixels_mut() {
+                let alpha = style.opacity * rows[y as usize] * columns[x as usize];
+                if alpha >= 0.5 / 255. {
+                    blend_pixel(&mut pixel.0, [0, 0, 0, (alpha * 255.).round() as u8]);
+                }
+            }
+            draw_shadow(
+                &mut canvas,
+                (left, top),
+                (window_width, window_height),
+                style,
+                opaque_background,
+            );
+            assert_eq!(canvas, expected);
+        }
     }
 
     #[test]
