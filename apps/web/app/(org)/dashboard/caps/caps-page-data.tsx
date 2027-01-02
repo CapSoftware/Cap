@@ -216,7 +216,7 @@ export async function CapsPageView({
 			isScreenshot: videos.isScreenshot,
 			duration: videos.duration,
 			public: videos.public,
-			totalComments: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'text')`,
+			totalComments: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} <> 'emoji')`,
 			totalReactions: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'emoji')`,
 			sharedOrganizations: sql<
 				{

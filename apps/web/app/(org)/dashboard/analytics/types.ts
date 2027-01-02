@@ -1,5 +1,7 @@
 export type AnalyticsRange = "24h" | "7d" | "30d" | "lifetime";
 
+export const NON_REACTION_COMMENT_TYPES = ["text", "video", "audio"] as const;
+
 export interface BreakdownRow {
 	name: string;
 	subtitle?: string | null;

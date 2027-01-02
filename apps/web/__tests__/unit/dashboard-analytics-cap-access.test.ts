@@ -148,6 +148,7 @@ describe("dashboard analytics cap access", () => {
 			"30d",
 			undefined,
 			"cap-1",
+			["text", "video", "audio"],
 		);
 		await expect(response.json()).resolves.toEqual({
 			data: { counts: {}, capName: "Cap" },
@@ -169,6 +170,7 @@ describe("dashboard analytics cap access", () => {
 			"7d",
 			"space-1",
 			"cap-1",
+			["text", "video", "audio"],
 		);
 	});
 
@@ -183,6 +185,7 @@ describe("dashboard analytics cap access", () => {
 			"7d",
 			undefined,
 			"cap-1",
+			["text", "video", "audio"],
 		);
 	});
 
@@ -198,6 +201,7 @@ describe("dashboard analytics cap access", () => {
 			"7d",
 			undefined,
 			"cap-1",
+			["text", "video", "audio"],
 		);
 	});
 
@@ -213,6 +217,7 @@ describe("dashboard analytics cap access", () => {
 			"7d",
 			"space-1",
 			"cap-1",
+			["text", "video", "audio"],
 		);
 	});
 

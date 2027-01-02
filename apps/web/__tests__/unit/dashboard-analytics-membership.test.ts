@@ -84,6 +84,7 @@ describe("dashboard analytics organization membership", () => {
 			"30d",
 			undefined,
 			undefined,
+			["text", "video", "audio"],
 		);
 	});
 
@@ -102,6 +103,7 @@ describe("dashboard analytics organization membership", () => {
 			"7d",
 			undefined,
 			"cap-1",
+			["text", "video", "audio"],
 		);
 	});
 
@@ -122,6 +124,7 @@ describe("dashboard analytics organization membership", () => {
 			"7d",
 			undefined,
 			"cap-1",
+			["text", "video", "audio"],
 		);
 	});
 

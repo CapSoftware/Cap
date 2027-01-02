@@ -285,6 +285,47 @@ describe.runIf(Boolean(databaseUrl))(
 			]);
 		});
 
+		it("counts video and audio comments as comments on My Caps and in analytics", async () => {
+			const { CapsPageView } = await import(
+				"@/app/(org)/dashboard/caps/caps-page-data"
+			);
+			const { orgId, ownerId } = await createOrg();
+			const videoId = await createVideo(ownerId, orgId);
+			await database()
+				.insert(Db.comments)
+				.values(
+					(["text", "video", "audio", "emoji"] as const).map((type) => ({
+						id: id() as never,
+						type,
+						content: "hi",
+						authorId: ownerId as never,
+						videoId,
+					})),
+				);
+			fixture.sessionUserId = ownerId;
+
+			const page = await CapsPageView({ searchParams: {}, view: "library" });
+			const [cap]: { totalComments: number; totalReactions: number }[] =
+				page.props.data;
+
+			expect({
+				totalComments: Number(cap?.totalComments),
+				totalReactions: Number(cap?.totalReactions),
+			}).toEqual({ totalComments: 3, totalReactions: 1 });
+
+			const { getOrgAnalyticsData } = await import(
+				"@/app/(org)/dashboard/analytics/data"
+			);
+			const web = await getOrgAnalyticsData(orgId, "7d", undefined, undefined, [
+				"text",
+				"video",
+				"audio",
+			]);
+			expect(web.counts).toMatchObject({ comments: 3, reactions: 1 });
+			const mobile = await getOrgAnalyticsData(orgId, "7d");
+			expect(mobile.counts).toMatchObject({ comments: 1, reactions: 1 });
+		});
+
 		it("persists a custom space order for everyone and only lets managers change it", async () => {
 			const { reorderSpaceVideos, setSpaceVideoOrder } = await import(
 				"@/actions/spaces/video-order"
