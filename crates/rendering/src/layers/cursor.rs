@@ -82,14 +82,45 @@ const CURSOR_SOFTWARE_GL_SHADER: &str = concat!(
 
 impl Statics {
     fn new(device: &wgpu::Device, software_gl_preview: bool) -> Self {
-        if software_gl_preview {
-            Self::with_shader(device, CURSOR_SOFTWARE_GL_SHADER, "fs_preview")
-        } else {
-            Self::with_shader(device, CURSOR_SHADER, "fs_main")
+        let cached = crate::pipeline_cache::for_device(device).cursor(software_gl_preview, || {
+            let (source, fragment_entry) = if software_gl_preview {
+                (CURSOR_SOFTWARE_GL_SHADER, "fs_preview")
+            } else {
+                (CURSOR_SHADER, "fs_main")
+            };
+            Self::build_pipelines(device, source, fragment_entry)
+        });
+
+        Self::from_pipelines(device, cached)
+    }
+
+    #[cfg(test)]
+    fn with_shader(device: &wgpu::Device, source: &str, fragment_entry: &str) -> Self {
+        let pipelines = Self::build_pipelines(device, source, fragment_entry);
+        Self::from_pipelines(device, pipelines)
+    }
+
+    fn from_pipelines(
+        device: &wgpu::Device,
+        pipelines: crate::pipeline_cache::CursorPipelines,
+    ) -> Self {
+        Self {
+            bind_group_layout: pipelines.bind_group_layout,
+            render_pipeline: pipelines.render_pipeline,
+            uniform_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Cursor Uniform Buffer"),
+                contents: bytemuck::cast_slice(&[CursorUniforms::default()]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            }),
+            texture_sampler: pipelines.texture_sampler,
         }
     }
 
-    fn with_shader(device: &wgpu::Device, source: &str, fragment_entry: &str) -> Self {
+    fn build_pipelines(
+        device: &wgpu::Device,
+        source: &str,
+        fragment_entry: &str,
+    ) -> crate::pipeline_cache::CursorPipelines {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Cursor Pipeline Layout"),
             entries: &[
@@ -99,7 +130,7 @@ impl Statics {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: None, // Some(std::num::NonZeroU64::new(80).unwrap()),
+                        min_binding_size: None,
                     },
                     count: None,
                 },
@@ -184,21 +215,18 @@ impl Statics {
             cache: None,
         });
 
-        Self {
+        let texture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: FilterMode::Linear,
+            anisotropy_clamp: 4,
+            ..Default::default()
+        });
+
+        crate::pipeline_cache::CursorPipelines {
             bind_group_layout,
             render_pipeline,
-            uniform_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Cursor Uniform Buffer"),
-                contents: bytemuck::cast_slice(&[CursorUniforms::default()]),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            }),
-            texture_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: FilterMode::Linear,
-                min_filter: FilterMode::Linear,
-                mipmap_filter: FilterMode::Linear,
-                anisotropy_clamp: 4,
-                ..Default::default()
-            }),
+            texture_sampler,
         }
     }
 

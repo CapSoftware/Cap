@@ -155,6 +155,7 @@ pub(crate) async fn finish_editor_layers(
 
     // A device can be lost while the layers are being built. wgpu then
     // panics mapping an invalid uniform buffer even with an error handler.
+    cap_rendering::evict_device_pipelines(&constants.device);
     tracing::warn!("Renderer initialization failed; retrying with a fresh GPU device");
     let replacement = Arc::new(
         RenderVideoConstants::new_with_options(

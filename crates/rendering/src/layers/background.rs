@@ -61,7 +61,14 @@ fn decode_background_rgba(
 
 struct CachedBackgroundTexture {
     texture: wgpu::Texture,
+    file_stamp: Option<(u64, std::time::SystemTime)>,
     last_used: u64,
+}
+
+fn file_stamp(path: &str) -> Option<(u64, std::time::SystemTime)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    Some((metadata.len(), modified))
 }
 
 /// Process-wide cache of decoded background image textures keyed by resolved path.
@@ -102,7 +109,14 @@ impl BackgroundTextureCache {
     }
 
     async fn get(&self, path: &str) -> Option<wgpu::Texture> {
+        let current_stamp = file_stamp(path);
         let mut inner = self.inner.write().await;
+        if let Some(entry) = inner.entries.get(path)
+            && (current_stamp.is_none() || entry.file_stamp != current_stamp)
+        {
+            inner.entries.remove(path);
+            return None;
+        }
         inner.counter += 1;
         let counter = inner.counter;
         let entry = inner.entries.get_mut(path)?;
@@ -110,7 +124,12 @@ impl BackgroundTextureCache {
         Some(entry.texture.clone())
     }
 
-    async fn insert(&self, path: String, texture: wgpu::Texture) {
+    async fn insert(
+        &self,
+        path: String,
+        texture: wgpu::Texture,
+        file_stamp: Option<(u64, std::time::SystemTime)>,
+    ) {
         let mut inner = self.inner.write().await;
         inner.counter += 1;
         let counter = inner.counter;
@@ -118,6 +137,7 @@ impl BackgroundTextureCache {
             path,
             CachedBackgroundTexture {
                 texture,
+                file_stamp,
                 last_used: counter,
             },
         );
@@ -181,6 +201,7 @@ impl BackgroundTextureCache {
         queue: &wgpu::Queue,
         path: &str,
     ) -> Option<wgpu::Texture> {
+        let stamp = file_stamp(path);
         let max_dimension = MAX_BACKGROUND_DIMENSION.min(device.limits().max_texture_dimension_2d);
         let path_owned = path.to_string();
 
@@ -239,7 +260,7 @@ impl BackgroundTextureCache {
             },
         );
 
-        self.insert(path.to_string(), texture.clone()).await;
+        self.insert(path.to_string(), texture.clone(), stamp).await;
 
         Some(texture)
     }
@@ -591,9 +612,11 @@ impl BackgroundLayer {
     }
 }
 
+#[derive(Clone)]
 pub struct ImageBackgroundPipeline {
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub render_pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
 }
 
 #[repr(C)]
@@ -608,89 +631,104 @@ pub struct ImageBackgroundUniforms {
 
 impl ImageBackgroundPipeline {
     pub fn new(device: &wgpu::Device) -> Self {
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ImageBackgroundBindGroupLayout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let shader = device.create_shader_module(include_wgsl!("../shaders/image-background.wgsl"));
+        crate::pipeline_cache::for_device(device).image_background(|| {
+            let bind_group_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("ImageBackgroundBindGroupLayout"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                });
+            let shader =
+                device.create_shader_module(include_wgsl!("../shaders/image-background.wgsl"));
 
-        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ImageBackgroundPipeline"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("ImageBackgroundPipelineLayout"),
-                    bind_group_layouts: &[&bind_group_layout],
-                    push_constant_ranges: &[],
+            let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ImageBackgroundPipeline"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("ImageBackgroundPipelineLayout"),
+                        bind_group_layouts: &[&bind_group_layout],
+                        push_constant_ranges: &[],
+                    }),
+                ),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[],
+                        zero_initialize_workgroup_memory: false,
+                    },
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[],
+                        zero_initialize_workgroup_memory: false,
+                    },
                 }),
-            ),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[],
-                    zero_initialize_workgroup_memory: false,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
                 },
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[],
-                    zero_initialize_workgroup_memory: false,
-                },
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
 
-        Self {
-            bind_group_layout,
-            render_pipeline,
-        }
+            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            });
+
+            Self {
+                bind_group_layout,
+                render_pipeline,
+                sampler,
+            }
+        })
     }
 
     pub fn bind_group(
@@ -699,16 +737,6 @@ impl ImageBackgroundPipeline {
         uniforms: &wgpu::Buffer,
         texture: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ImageBackgroundBindGroup"),
             layout: &self.bind_group_layout,
@@ -723,13 +751,14 @@ impl ImageBackgroundPipeline {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         })
     }
 }
 
+#[derive(Clone)]
 pub struct GradientOrColorPipeline {
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub render_pipeline: wgpu::RenderPipeline,
@@ -808,17 +837,19 @@ impl From<Background> for GradientOrColorUniforms {
 
 impl GradientOrColorPipeline {
     pub fn new(device: &wgpu::Device) -> Self {
-        let bind_group_layout = Self::bind_group_layout(device);
-        let render_pipeline = create_shader_render_pipeline(
-            device,
-            &bind_group_layout,
-            include_wgsl!("../shaders/gradient-or-color.wgsl"),
-        );
+        crate::pipeline_cache::for_device(device).gradient_or_color(|| {
+            let bind_group_layout = Self::bind_group_layout(device);
+            let render_pipeline = create_shader_render_pipeline(
+                device,
+                &bind_group_layout,
+                include_wgsl!("../shaders/gradient-or-color.wgsl"),
+            );
 
-        Self {
-            bind_group_layout,
-            render_pipeline,
-        }
+            Self {
+                bind_group_layout,
+                render_pipeline,
+            }
+        })
     }
 
     fn bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {

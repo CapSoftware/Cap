@@ -323,6 +323,10 @@ pub struct ScreenEnhancePipelines {
 }
 
 impl ScreenEnhancePipelines {
+    pub fn shared(device: &wgpu::Device) -> std::sync::Arc<Self> {
+        crate::pipeline_cache::for_device(device).screen_enhance(|| Self::new(device))
+    }
+
     pub fn new(device: &wgpu::Device) -> Self {
         let shader =
             device.create_shader_module(wgpu::include_wgsl!("shaders/screen-enhance.wgsl"));
@@ -503,7 +507,7 @@ struct NetKey {
 /// time a frame needs them, so projects with enhancement off never pay for
 /// them.
 pub struct ScreenEnhancer {
-    pipelines: ScreenEnhancePipelines,
+    pipelines: std::sync::Arc<ScreenEnhancePipelines>,
     deband_target: Option<EnhanceTarget>,
     upscale_target: Option<EnhanceTarget>,
     sharpen_target: Option<EnhanceTarget>,
@@ -519,7 +523,7 @@ pub struct ScreenEnhancer {
 impl ScreenEnhancer {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
-            pipelines: ScreenEnhancePipelines::new(device),
+            pipelines: ScreenEnhancePipelines::shared(device),
             deband_target: None,
             upscale_target: None,
             sharpen_target: None,

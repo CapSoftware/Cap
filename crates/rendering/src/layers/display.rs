@@ -66,7 +66,7 @@ impl DisplayLayer {
     pub fn new_with_options(device: &wgpu::Device, prefer_cpu_conversion: bool) -> Self {
         Self::new_with_all_shared_pipelines(
             device,
-            Arc::new(YuvConverterPipelines::new(device)),
+            YuvConverterPipelines::shared(device),
             Arc::new(CompositeVideoFramePipeline::new(device)),
             prefer_cpu_conversion,
         )

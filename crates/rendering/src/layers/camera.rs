@@ -50,7 +50,7 @@ impl CameraLayer {
     pub fn new(device: &wgpu::Device) -> Self {
         Self::new_with_all_shared_pipelines(
             device,
-            Arc::new(YuvConverterPipelines::new(device)),
+            YuvConverterPipelines::shared(device),
             Arc::new(CompositeVideoFramePipeline::new(device)),
         )
     }

@@ -367,22 +367,28 @@ struct Camera3DPipeline {
 
 impl Camera3DPipeline {
     fn new(device: &wgpu::Device) -> Self {
-        let bind_group_layout = make_bind_group_layout(device, "camera3d Bind Group Layout");
-        let render_pipeline = make_pipeline(
-            device,
-            "Camera3D Pipeline",
-            wgpu::ShaderModuleDescriptor {
-                label: Some("Camera3D Shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/camera3d.wgsl").into()),
-            },
-            &bind_group_layout,
-            // The content texture is premultiplied; composite it over the
-            // background that's already in the target.
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-        );
+        let cached = crate::pipeline_cache::for_device(device).camera3d(|| {
+            let bind_group_layout = make_bind_group_layout(device, "camera3d Bind Group Layout");
+            let render_pipeline = make_pipeline(
+                device,
+                "Camera3D Pipeline",
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("Camera3D Shader"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        include_str!("../shaders/camera3d.wgsl").into(),
+                    ),
+                },
+                &bind_group_layout,
+                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            );
+            crate::pipeline_cache::PipelineWithLayout {
+                bind_group_layout,
+                render_pipeline,
+            }
+        });
         Self {
-            bind_group_layout,
-            render_pipeline,
+            bind_group_layout: cached.bind_group_layout,
+            render_pipeline: cached.render_pipeline,
         }
     }
 
@@ -411,22 +417,29 @@ struct Camera3DBlurPipeline {
 
 impl Camera3DBlurPipeline {
     fn new(device: &wgpu::Device) -> Self {
-        let bind_group_layout = make_bind_group_layout(device, "camera3d-blur Bind Group Layout");
-        let render_pipeline = make_pipeline(
-            device,
-            "Camera3D Blur Pipeline",
-            wgpu::ShaderModuleDescriptor {
-                label: Some("Camera3D Blur Shader"),
-                source: wgpu::ShaderSource::Wgsl(
-                    include_str!("../shaders/camera3d-blur.wgsl").into(),
-                ),
-            },
-            &bind_group_layout,
-            wgpu::BlendState::REPLACE,
-        );
+        let cached = crate::pipeline_cache::for_device(device).camera3d_blur(|| {
+            let bind_group_layout =
+                make_bind_group_layout(device, "camera3d-blur Bind Group Layout");
+            let render_pipeline = make_pipeline(
+                device,
+                "Camera3D Blur Pipeline",
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("Camera3D Blur Shader"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        include_str!("../shaders/camera3d-blur.wgsl").into(),
+                    ),
+                },
+                &bind_group_layout,
+                wgpu::BlendState::REPLACE,
+            );
+            crate::pipeline_cache::PipelineWithLayout {
+                bind_group_layout,
+                render_pipeline,
+            }
+        });
         Self {
-            bind_group_layout,
-            render_pipeline,
+            bind_group_layout: cached.bind_group_layout,
+            render_pipeline: cached.render_pipeline,
         }
     }
 

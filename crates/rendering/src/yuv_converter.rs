@@ -339,6 +339,10 @@ pub struct YuvConverterPipelines {
 }
 
 impl YuvConverterPipelines {
+    pub fn shared(device: &wgpu::Device) -> Arc<Self> {
+        crate::pipeline_cache::for_device(device).yuv_converter(|| Self::new(device))
+    }
+
     pub fn new(device: &wgpu::Device) -> Self {
         tracing::info!("Creating shared YUV converter pipelines (shader compilation)");
 
