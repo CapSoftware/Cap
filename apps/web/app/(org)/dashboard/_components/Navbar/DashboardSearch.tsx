@@ -494,7 +494,7 @@ export function DashboardSearch({
 														title={
 															<>
 																{moment.before}
-																<mark className="px-0.5 rounded-sm bg-blue-4 text-gray-12">
+																<mark className="px-0.5 rounded-sm bg-blue-4 text-blue-12">
 																	{moment.match}
 																</mark>
 																{moment.after}
