@@ -924,7 +924,12 @@ const makeGoogleDriveAccess = ({
 					contentLength,
 				},
 				tokenStore,
-			).pipe(mapStorageError);
+			).pipe(
+				Effect.mapError(
+					(cause) =>
+						new StorageDomain.StorageError({ cause, writeNotStarted: true }),
+				),
+			);
 			const uploadBody =
 				body instanceof Uint8Array ? new Uint8Array(body).buffer : body;
 			const response = yield* Effect.tryPromise({

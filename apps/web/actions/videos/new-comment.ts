@@ -3,19 +3,21 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { nanoId } from "@cap/database/helpers";
-import { comments, videos } from "@cap/database/schema";
+import { videos } from "@cap/database/schema";
 import { provideOptionalAuth, VideosPolicy } from "@cap/web-backend";
 import type { ImageUpload } from "@cap/web-domain";
 import { Comment, Policy, type Video } from "@cap/web-domain";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Effect, Exit } from "effect";
 import { revalidatePath } from "next/cache";
 import { REACTIONS } from "@/app/s/[videoId]/_components/toolbar-reactions";
+import { playbackGeneration } from "@/lib/comment-generation";
 import {
 	COMMENT_RATE_LIMITED_MESSAGE,
 	isCommentRateLimited,
 } from "@/lib/comment-rate-limit";
 import { isReplyParentOnVideo } from "@/lib/comment-reply-parent";
+import { insertVideoComment } from "@/lib/insert-video-comment";
 import { createNotification } from "@/lib/Notification";
 import * as EffectRuntime from "@/lib/server";
 import { isVideoFeedbackDisabled } from "@/lib/video-feedback-rules";
@@ -71,7 +73,12 @@ export async function newComment(data: {
 		const videosPolicy = yield* VideosPolicy;
 		return yield* Effect.promise(() =>
 			db()
-				.select({ id: videos.id })
+				.select({
+					id: videos.id,
+					source: videos.source,
+					generation:
+						timestamp == null ? sql<null>`null` : playbackGeneration(videoId),
+				})
 				.from(videos)
 				.where(eq(videos.id, videoId))
 				.limit(1),
@@ -118,7 +125,10 @@ export async function newComment(data: {
 		updatedAt: new Date(),
 	};
 
-	await db().insert(comments).values(newComment);
+	await insertVideoComment(newComment, {
+		source: accessExit.value[0]?.source,
+		generation: accessExit.value[0]?.generation ?? null,
+	});
 
 	try {
 		await createNotification({

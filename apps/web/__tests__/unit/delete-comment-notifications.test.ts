@@ -1,4 +1,5 @@
 import { Comment, Video } from "@cap/web-domain";
+import { Effect, Option } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -20,8 +21,10 @@ vi.mock("@cap/database", async () => {
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: mocks.getCurrentUser,
 }));
-vi.mock("@cap/web-backend", () => ({ Storage: {}, VideosRepo: {} }));
-vi.mock("@/lib/server", () => ({}));
+vi.mock("@cap/web-backend", () => ({
+	VideosRepo: Effect.succeed({ getById: () => Effect.succeed(Option.none()) }),
+}));
+vi.mock("@/lib/server", () => ({ runPromise: Effect.runPromise }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 
 import { deleteComment } from "@/actions/videos/delete-comment";
@@ -36,6 +39,7 @@ beforeEach(() => {
 	mocks.query.mockResolvedValueOnce({
 		rows: [[commentId, videoId, null, null]],
 	});
+	mocks.query.mockResolvedValueOnce({ rows: [[videoId]] });
 });
 
 describe("deleted comment notifications", () => {
@@ -61,6 +65,46 @@ describe("deleted comment notifications", () => {
 			expect(mocks.revalidatePath).toHaveBeenCalledWith(`/s/${videoId}`);
 		},
 	);
+
+	it.each([null, Comment.CommentId.make("parent")])(
+		"locks the stored video before deleting feedback with parent %j",
+		async (parentId) => {
+			await deleteComment({
+				commentId,
+				videoId: Video.VideoId.make("other"),
+				parentId,
+			});
+			expect(mocks.query.mock.calls[1]).toEqual([
+				expect.stringMatching(/from `videos` .*for share/),
+				[videoId],
+				"all",
+			]);
+			expect(mocks.query.mock.calls[2]?.[0]).toContain(
+				"delete from `comments`",
+			);
+		},
+	);
+
+	it("retires older media uploads before deleting the comment", async () => {
+		mocks.query
+			.mockReset()
+			.mockResolvedValueOnce({
+				rows: [
+					[commentId, videoId, "owner/video/comments/reaction/media.mp4", null],
+				],
+			})
+			.mockResolvedValueOnce({ rows: [[videoId]] })
+			.mockResolvedValue({ rows: [{ affectedRows: 1, insertId: 0 }] });
+		await deleteComment({ commentId, videoId, parentId: null });
+		expect(mocks.query.mock.calls[1]?.[0]).toContain("for share");
+		expect(mocks.query.mock.calls[2]?.[0]).toContain(
+			"insert into `media_processing_budgets`",
+		);
+		expect(mocks.query.mock.calls[2]?.[1]).toContain(
+			"discarded-comment:video:reaction",
+		);
+		expect(mocks.query.mock.calls[3]?.[0]).toContain("delete from `comments`");
+	});
 
 	it("removes reply notifications for replies to a deleted root", async () => {
 		await deleteComment({ commentId, videoId, parentId: null });

@@ -28,6 +28,7 @@ const givenComment = (parentCommentId: string | null) => {
 
 beforeEach(() => {
 	query.mockReset();
+	query.mockResolvedValueOnce({ rows: [[videoId]] });
 	query.mockResolvedValue({ rows: [{ affectedRows: 1, insertId: 0 }] });
 });
 
@@ -84,7 +85,15 @@ describe("agent feedback deletion", () => {
 
 		await expect(deleteFeedback()).resolves.toBe(false);
 
-		expect(query).toHaveBeenCalledExactlyOnceWith(
+		expect(query).toHaveBeenCalledTimes(2);
+		expect(query).toHaveBeenNthCalledWith(
+			1,
+			expect.stringMatching(/from `videos` .*for share/),
+			[videoId],
+			"all",
+		);
+		expect(query).toHaveBeenNthCalledWith(
+			2,
 			expect.stringContaining("for update"),
 			[commentId, videoId, authorId, 1],
 			"all",

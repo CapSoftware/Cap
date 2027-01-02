@@ -91,7 +91,11 @@ function matchesParent(condition: SQL, row: Row) {
 		});
 }
 
+const deletionSteps: unknown[] = [];
 const database = {
+	transaction<T>(run: (tx: unknown) => Promise<T>): Promise<T> {
+		return run(this);
+	},
 	select: (columns?: Record<string, unknown>) => ({
 		from: (table: MySqlTable) => {
 			let condition: SQL;
@@ -113,6 +117,7 @@ const database = {
 					"parentCommentId" in columns &&
 					Object.keys(columns).length === 2
 				) {
+					if ("videoId" in columns) return parents;
 					return parents.filter((row) => matchesParent(condition, row));
 				}
 				return inserted.map((row) => ({
@@ -130,10 +135,21 @@ const database = {
 					condition = value;
 					return Object.assign(Promise.resolve().then(result), query);
 				},
+				for: async (mode: string) => {
+					if (table !== Db.videos || mode !== "share")
+						throw new Error("Unexpected lock");
+					deletionSteps.push([mode, ...dialect.sqlToQuery(condition).params]);
+					return result();
+				},
 				limit: async () => result(),
 				orderBy: async () => result(),
 			};
 			return query;
+		},
+	}),
+	delete: (table: MySqlTable) => ({
+		where: async () => {
+			deletionSteps.push(table === Db.comments ? "comments" : "notifications");
 		},
 	}),
 	insert: (table: MySqlTable) => ({
@@ -182,7 +198,7 @@ vi.mock("@/lib/server", async () => {
 	};
 });
 
-const { POST } = await import("@/app/api/mobile/[...route]/route");
+const { DELETE, POST } = await import("@/app/api/mobile/[...route]/route");
 
 function postComment(parentCommentId: string | null = "parent") {
 	return POST(
@@ -201,6 +217,7 @@ function postComment(parentCommentId: string | null = "parent") {
 beforeEach(() => {
 	parents = [{ id: "parent", videoId, type: "text", parentCommentId: null }];
 	inserted = [];
+	deletionSteps.length = 0;
 	videoSettings = null;
 	mocks.notify.mockClear();
 	mocks.commentLimited.mockClear();
@@ -209,6 +226,21 @@ beforeEach(() => {
 
 afterAll(async () => {
 	await dispose();
+});
+
+it("locks the stored video before deleting mobile feedback", async () => {
+	const response = await DELETE(
+		new Request("http://localhost/api/mobile/comments/parent", {
+			method: "DELETE",
+		}),
+	);
+	expect(response.status).toBe(200);
+	expect(deletionSteps).toEqual([
+		["share", videoId],
+		"comments",
+		"notifications",
+		"notifications",
+	]);
 });
 
 describe("mobile reply parent authorization", () => {

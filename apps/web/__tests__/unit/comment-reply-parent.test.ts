@@ -32,6 +32,19 @@ function matchesParent(condition: SQL, row: Row) {
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		transaction<T>(run: (tx: unknown) => T): T {
+			return run({
+				...this,
+				select: () => ({
+					from: () => ({
+						where: () => ({
+							for: async () => [{ id: videoId, ownerId: "owner" }],
+							limit: async () => [],
+						}),
+					}),
+				}),
+			});
+		},
 		select: () => ({
 			from: (table: MySqlTable) => ({
 				where: (condition: SQL) => ({
@@ -47,6 +60,7 @@ vi.mock("@cap/database", () => ({
 		}),
 		insert: (table: MySqlTable) => ({
 			values: async (row: Row) => {
+				if (table === Db.mediaProcessingBudgets) return;
 				if (table !== Db.comments) throw new Error("Unexpected insert");
 				mocks.state.inserted.push(row);
 			},
@@ -67,6 +81,7 @@ vi.mock("@cap/web-domain", () => ({
 vi.mock("@cap/web-backend", () => ({
 	provideOptionalAuth: (effect: unknown) => effect,
 	verifyCommentMediaUploadToken: () => ({
+		expiresAt: Date.now() + 60_000,
 		userId: "viewer",
 		videoId,
 		commentId,
@@ -77,7 +92,17 @@ vi.mock("@cap/web-backend", () => ({
 	}),
 	VideosRepo: Effect.succeed({
 		getById: () =>
-			Effect.succeed(Option.some([{ id: videoId, ownerId: "owner" }])),
+			Effect.succeed(
+				Option.some([
+					{
+						id: videoId,
+						ownerId: "owner",
+						source: {},
+						bucketId: Option.none(),
+						storageIntegrationId: Option.none(),
+					},
+				]),
+			),
 	}),
 	VideosPolicy: Effect.succeed({ canView: () => Effect.void }),
 	Storage: {

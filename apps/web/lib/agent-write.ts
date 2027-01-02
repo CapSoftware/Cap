@@ -13,6 +13,9 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schedule, Schema } from "effect";
 import { revalidatePath } from "next/cache";
+import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
+import { lockPlaybackGeneration } from "@/lib/comment-generation";
+import { samePlayback } from "@/lib/comment-playback";
 import {
 	linkAccessSettingsPatch,
 	resolveLinkAccessWrite,
@@ -411,6 +414,8 @@ export const runAgentExternalMutation = <A, E, R>(input: {
 
 export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 	function* (input: {
+		playbackSource: typeof Db.videos.$inferSelect.source;
+		playbackGeneration: string | null;
 		videoId: Video.VideoId;
 		principal: Agent.AgentPrincipal["Type"];
 		type: "text" | "emoji";
@@ -483,6 +488,35 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						),
 					};
 				}
+				const generation = await lockPlaybackGeneration(
+					tx,
+					input.videoId,
+					input.playbackSource,
+					input.timestampMs,
+				);
+				const [current] = await tx
+					.select({ id: Db.videos.id, source: Db.videos.source })
+					.from(Db.videos)
+					.where(eq(Db.videos.id, input.videoId))
+					.for("share");
+				if (
+					current &&
+					input.timestampMs !== null &&
+					!samePlayback(
+						input.videoId,
+						input.playbackSource,
+						current.source,
+						input.playbackGeneration,
+						generation,
+					)
+				) {
+					await releaseIdempotency(tx, idempotency.record.id);
+					return { state: "edited" as const };
+				}
+				if (!current) {
+					await releaseIdempotency(tx, idempotency.record.id);
+					return { state: "not_found" as const };
+				}
 				if (input.parentCommentId) {
 					const [parent] = await tx
 						.select({ id: Db.comments.id })
@@ -531,6 +565,11 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 			}),
 		);
 
+		if (result.state === "edited")
+			return yield* badRequest(
+				input.requestId,
+				"Video was edited. Refresh before commenting.",
+			);
 		if (result.state === "conflict") {
 			return yield* idempotencyConflict(input.requestId);
 		}
@@ -574,6 +613,7 @@ export const deleteAgentFeedback = async (
 		authorId: Agent.AgentPrincipal["Type"]["id"];
 	},
 ) => {
+	await lockVideoForCommentDeletion(tx, input.videoId);
 	const ownComment = and(
 		eq(Db.comments.id, input.commentId),
 		eq(Db.comments.videoId, input.videoId),

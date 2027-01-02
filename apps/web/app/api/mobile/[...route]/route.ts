@@ -76,6 +76,12 @@ import {
 	createMobileContentReport,
 	hasPendingAccountDeletion,
 } from "@/lib/account-deletion-request";
+import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
+import {
+	lockPlaybackGeneration,
+	playbackGeneration,
+} from "@/lib/comment-generation";
+import { samePlayback } from "@/lib/comment-playback";
 import { isCommentRateLimited } from "@/lib/comment-rate-limit";
 import { hasCurrentCaptions } from "@/lib/current-captions";
 import { queueDesktopSegmentsFinalization } from "@/lib/desktop-segments-finalization";
@@ -96,6 +102,7 @@ import { importLoomVideoForOwner } from "@/lib/loom-csv-import";
 import { toStoredUploadContentType } from "@/lib/media-processing-policy";
 import { mobileUserAgent, prepareMobileEvents } from "@/lib/mobile-events";
 import { pushSessionHash } from "@/lib/mobile-push";
+import { saveMobileManifest } from "@/lib/mobile-recording-manifest";
 import {
 	resolveMobileRequestOrigin,
 	resolveMobileWebResourceUrl,
@@ -2712,6 +2719,7 @@ const getMobileVideoRules = Effect.fn("Mobile.getVideoRules")(function* (
 						orgSettings: Db.organizations.settings,
 						isScreenshot: Db.videos.isScreenshot,
 						source: Db.videos.source,
+						generation: playbackGeneration(videoId),
 						ownerImage: Db.users.image,
 						ownerStripeSubscriptionStatus: Db.users.stripeSubscriptionStatus,
 						ownerThirdPartyStripeSubscriptionId:
@@ -2749,6 +2757,8 @@ const getMobileVideoRules = Effect.fn("Mobile.getVideoRules")(function* (
 	});
 	return {
 		settings: rules.settings,
+		playbackSource: video.source,
+		generation: video.generation,
 		defaultPlaybackSpeed: resolveDefaultPlaybackSpeed(
 			video.settings?.defaultPlaybackSpeed,
 			video.orgSettings?.defaultPlaybackSpeed,
@@ -2912,7 +2922,8 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 	}
 	let parentCommentId = requestedParentCommentId;
 	yield* assertCanCreateFeedback(videoId);
-	const { settings } = yield* getMobileVideoRules(videoId);
+	const { settings, playbackSource, generation } =
+		yield* getMobileVideoRules(videoId);
 	if (type === "emoji" ? settings.disableReactions : settings.disableComments) {
 		return yield* Effect.fail(new HttpApiError.Forbidden());
 	}
@@ -2950,19 +2961,48 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 			parentCommentId = parent.parentCommentId;
 		}
 	}
-	yield* database.use((db) =>
-		db.insert(Db.comments).values({
-			id,
-			authorId: user.id,
-			type,
-			content: trimmedContent,
-			videoId,
-			timestamp,
-			parentCommentId,
-			createdAt: now,
-			updatedAt: now,
+	const inserted = yield* database.use((db) =>
+		db.transaction(async (tx) => {
+			const currentGeneration = await lockPlaybackGeneration(
+				tx,
+				videoId,
+				playbackSource,
+				timestamp,
+			);
+			const [current] = await tx
+				.select({ id: Db.videos.id, source: Db.videos.source })
+				.from(Db.videos)
+				.where(eq(Db.videos.id, videoId))
+				.for("share");
+			if (!current) return false;
+			if (
+				timestamp !== null &&
+				!samePlayback(
+					videoId,
+					playbackSource,
+					current.source,
+					generation,
+					currentGeneration,
+				)
+			)
+				return "edited" as const;
+			await tx.insert(Db.comments).values({
+				id,
+				authorId: user.id,
+				type,
+				content: trimmedContent,
+				videoId,
+				timestamp,
+				parentCommentId,
+				createdAt: now,
+				updatedAt: now,
+			});
+			return true;
 		}),
 	);
+	if (inserted === "edited")
+		return yield* Effect.fail(new HttpApiError.BadRequest());
+	if (!inserted) return yield* Effect.fail(new HttpApiError.NotFound());
 
 	const notificationType = parentCommentId
 		? "reply"
@@ -3762,10 +3802,20 @@ const completeRecording = Effect.fn("Mobile.completeRecording")(function* (
 		is_complete: true,
 	});
 
-	yield* bucket.putObject(source.getManifestKey(), manifest, {
-		contentType: "application/json",
-		contentLength: Buffer.byteLength(manifest),
-	});
+	const status = yield* saveMobileManifest(
+		database,
+		bucket,
+		video.id,
+		user.id,
+		source.getManifestKey(),
+		manifest,
+		Option.isNone(video.bucketId),
+	);
+	if (status === "published") return { success: true as const };
+	if (status === "conflict")
+		return yield* Effect.fail(new HttpApiError.BadRequest());
+	if (status === "busy")
+		return yield* Effect.fail(new HttpApiError.InternalServerError());
 	yield* database.use(async (db) => {
 		await db
 			.update(Db.videos)
@@ -4256,7 +4306,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 									db.transaction(async (tx) => {
 										const [comment] = await tx
 											.select({
-												id: Db.comments.id,
+												videoId: Db.comments.videoId,
 												parentCommentId: Db.comments.parentCommentId,
 											})
 											.from(Db.comments)
@@ -4269,6 +4319,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 											)
 											.limit(1);
 										if (!comment) return false;
+										await lockVideoForCommentDeletion(tx, comment.videoId);
 										await tx
 											.delete(Db.comments)
 											.where(

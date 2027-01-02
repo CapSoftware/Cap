@@ -109,7 +109,8 @@ export type ConditionalWriteOptions = {
 	retryWithoutUnsupportedIfNoneMatch?: boolean;
 };
 
-const isUnsupportedIfNoneMatch = (error: S3Error) => {
+export const isUnsupportedIfNoneMatch = (error: unknown) => {
+	if (!error || typeof error !== "object" || !("cause" in error)) return false;
 	const cause = error.cause;
 	if (typeof cause !== "object" || cause === null) return false;
 	const record = cause as {

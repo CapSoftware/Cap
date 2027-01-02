@@ -2,7 +2,7 @@
 
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { comments } from "@cap/database/schema";
+import { videoProcessingJobs } from "@cap/database/schema";
 import {
 	provideOptionalAuth,
 	Storage,
@@ -12,10 +12,12 @@ import {
 } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { type Comment, Policy } from "@cap/web-domain";
+import { eq } from "drizzle-orm";
 import { Effect, Exit, Option } from "effect";
 import { revalidatePath } from "next/cache";
 import { sanitizeWaveform } from "@/lib/comment-media";
 import { isReplyParentOnVideo } from "@/lib/comment-reply-parent";
+import { insertVideoComment } from "@/lib/insert-video-comment";
 import { canUseMediaComments } from "@/lib/media-comments";
 import { createNotification } from "@/lib/Notification";
 import * as EffectRuntime from "@/lib/server";
@@ -58,6 +60,14 @@ export async function newMediaComment(data: {
 	// Same rationale as new-comment.ts: authentication alone isn't
 	// authorization, and canView returns true for nonexistent ids, so fetch the
 	// row under the policy.
+	const [job] =
+		data.timestamp == null
+			? []
+			: await db()
+					.select({ generation: videoProcessingJobs.generation })
+					.from(videoProcessingJobs)
+					.where(eq(videoProcessingJobs.videoId, data.videoId))
+					.limit(1);
 	const accessExit = await Effect.gen(function* () {
 		const repo = yield* VideosRepo;
 		const videosPolicy = yield* VideosPolicy;
@@ -87,6 +97,7 @@ export async function newMediaComment(data: {
 
 	const verifyExit = await Effect.gen(function* () {
 		const [bucket] = yield* Storage.getAccessForVideo(video);
+
 		const head = yield* bucket.headObject(claims.key);
 
 		let thumbnailKey =
@@ -102,11 +113,11 @@ export async function newMediaComment(data: {
 			if (!thumbnailExists) thumbnailKey = null;
 		}
 
-		return { size: head.ContentLength, thumbnailKey };
+		return { thumbnailKey, bucket, size: head.ContentLength };
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 	if (Exit.isFailure(verifyExit)) throw new Error("Upload not found");
-	const { size, thumbnailKey } = verifyExit.value;
+	const { thumbnailKey, bucket, size } = verifyExit.value;
 
 	const content = (data.content ?? "").trim();
 	const now = new Date();
@@ -132,7 +143,26 @@ export async function newMediaComment(data: {
 		updatedAt: now,
 	};
 
-	await db().insert(comments).values(newComment);
+	await insertVideoComment(newComment, {
+		source: video.source,
+		generation: job?.generation ?? null,
+		upload: {
+			expiresAt: claims.expiresAt,
+			discard: async () => {
+				const result = await bucket
+					.deleteObjects([
+						{ Key: claims.key },
+						...(claims.thumbnailKey ? [{ Key: claims.thumbnailKey }] : []),
+					])
+					.pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
+				if (Exit.isFailure(result))
+					console.error("Failed to discard stale comment upload", result.cause);
+			},
+			ownerId: video.ownerId,
+			bucket: Option.getOrNull(video.bucketId),
+			integration: Option.getOrNull(video.storageIntegrationId),
+		},
+	});
 
 	try {
 		await createNotification({

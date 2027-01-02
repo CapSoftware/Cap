@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { cleanupExpiredMediaProcessingBudgets } from "@/lib/media-processing-budget";
+import { cleanupRetiredCommentUploads } from "@/lib/retired-comment-uploads";
 import { recoverStalledVideoPipeline } from "@/lib/video-pipeline-recovery";
 import { recoverFailedVideoProcessing } from "@/lib/video-processing-recovery";
 
@@ -31,6 +32,9 @@ export async function GET(request: Request) {
 		cleanupExpiredMediaProcessingBudgets().catch((error: unknown) => {
 			console.error("Processing budget cleanup failed", error);
 			return null;
+		}),
+		cleanupRetiredCommentUploads().catch((error: unknown) => {
+			console.error("Comment upload cleanup failed", error);
 		}),
 	]);
 

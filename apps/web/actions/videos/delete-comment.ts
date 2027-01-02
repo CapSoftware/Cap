@@ -2,12 +2,18 @@
 
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { comments, notifications } from "@cap/database/schema";
+import {
+	comments,
+	mediaProcessingBudgets,
+	notifications,
+} from "@cap/database/schema";
 import { Storage, VideosRepo } from "@cap/web-backend";
 import type { Comment, Video } from "@cap/web-domain";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { revalidatePath } from "next/cache";
+import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
+import { COMMENT_MEDIA_RESERVATION_WINDOW_MS } from "@/lib/comment-media-quota";
 import * as EffectRuntime from "@/lib/server";
 
 export async function deleteComment({
@@ -55,7 +61,18 @@ export async function deleteComment({
 				);
 			}
 
+			await lockVideoForCommentDeletion(tx, existingComment.videoId);
 			if (existingComment.mediaKey) {
+				// Uploads saved before single-use tokens were introduced have no consumption marker.
+				const id = `discarded-comment:${existingComment.videoId}:${existingComment.id}`;
+				const expiresAt = new Date(
+					Date.now() + COMMENT_MEDIA_RESERVATION_WINDOW_MS,
+				);
+				await tx
+					.insert(mediaProcessingBudgets)
+					.values({ id, expiresAt, limitBytes: 0 })
+					.onDuplicateKeyUpdate({ set: { expiresAt } });
+
 				deletedMedia = {
 					// The comment's own videoId, not the client-supplied one, decides
 					// which bucket the objects are deleted from.
@@ -100,9 +117,6 @@ export async function deleteComment({
 			}
 		});
 
-		// After the row is gone, best-effort delete of the media objects; a
-		// storage failure must not fail the action (the video-delete prefix sweep
-		// reclaims any stragglers).
 		if (deletedMedia) {
 			const { videoId: mediaVideoId, mediaKey, thumbnailKey } = deletedMedia;
 			await Effect.gen(function* () {
