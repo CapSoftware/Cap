@@ -11,6 +11,8 @@ struct TransitionUniforms {
     outgoing: [f32; 4],
     incoming: [f32; 4],
     wipe: [f32; 4],
+    frame_size: [f32; 2],
+    _padding1: [f32; 2],
 }
 
 /// Where one side of a layered transition is drawn: shifted by `offset`
@@ -195,6 +197,8 @@ impl TransitionComposite {
             outgoing: TransitionLayer::IDENTITY.packed(),
             incoming: TransitionLayer::IDENTITY.packed(),
             wipe: [0.0; 4],
+            frame_size: [0.0; 2],
+            _padding1: [0.0; 2],
         };
         match *self {
             Self::Frames { dip, .. } => TransitionUniforms {
@@ -502,11 +506,12 @@ impl TransitionCompositor {
         queue.write_buffer(
             &self.uniforms_buffer,
             0,
-            bytemuck::bytes_of(
-                &parameters
+            bytemuck::bytes_of(&TransitionUniforms {
+                frame_size: [textures.width as f32, textures.height as f32],
+                ..parameters
                     .composite()
-                    .uniforms(parameters.progress, parameters.opaque),
-            ),
+                    .uniforms(parameters.progress, parameters.opaque)
+            }),
         );
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

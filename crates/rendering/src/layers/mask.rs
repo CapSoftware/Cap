@@ -338,6 +338,7 @@ impl MaskLayer {
                 );
                 let mut pass = composite(&copy, true, PIXELATE_MODE);
                 pass.uniforms.cells = cells;
+                pass.uniforms.source_size = size.map(|side| side as f32);
                 self.render_pass(device, queue, encoder, pass);
                 false
             }
@@ -359,8 +360,10 @@ impl MaskLayer {
                 let drawn = Region::of(mask).expanded_texels(READ_MARGIN, size);
                 let blurred_across = read;
                 self.reduce(device, queue, encoder, frame, mask, level, read);
+                let source_size = size.map(|side| side as f32);
                 let uniforms = |mode| MaskUniforms {
                     effect_size: reach,
+                    source_size,
                     ..MaskUniforms::from_mask(mask, mode)
                 };
                 self.render_pass(
@@ -381,12 +384,9 @@ impl MaskLayer {
                     encoder,
                     MaskPass::reduced(&scratch, &copy, size, drawn, uniforms(BLUR_VERTICAL_MODE)),
                 );
-                self.render_pass(
-                    device,
-                    queue,
-                    encoder,
-                    composite(&copy, true, BLUR_COMPOSITE_MODE),
-                );
+                let mut pass = composite(&copy, true, BLUR_COMPOSITE_MODE);
+                pass.uniforms.source_size = source_size;
+                self.render_pass(device, queue, encoder, pass);
                 false
             }
         }
@@ -430,6 +430,10 @@ impl MaskLayer {
             regions[index] = regions[index + 1].expanded_texels(READ_MARGIN, copies[index + 1].0);
         }
         for (index, (size, copy)) in copies.iter().enumerate() {
+            let mut uniforms = MaskUniforms::from_mask(mask, REDUCE_MODE);
+            if index != 0 {
+                uniforms.source_size = copies[index - 1].0.map(|side| side as f32);
+            }
             self.render_pass(
                 device,
                 queue,
@@ -445,7 +449,7 @@ impl MaskLayer {
                         copy,
                         *size,
                         regions[index],
-                        MaskUniforms::from_mask(mask, REDUCE_MODE),
+                        uniforms,
                     )
                 },
             );
@@ -538,6 +542,8 @@ struct MaskUniforms {
     padding0: u32,
     output_size: [f32; 2],
     cells: [f32; 2],
+    /// Size of the texture the pass reads.
+    source_size: [f32; 2],
 }
 
 impl Default for MaskUniforms {
@@ -559,6 +565,7 @@ impl MaskUniforms {
             padding0: 0,
             output_size: [mask.output_size.x as f32, mask.output_size.y as f32],
             cells: [1.0; 2],
+            source_size: [mask.output_size.x as f32, mask.output_size.y as f32],
         }
     }
 }

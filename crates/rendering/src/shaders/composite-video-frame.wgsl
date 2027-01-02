@@ -22,8 +22,8 @@ struct Uniforms {
     // the previous frame, with equal weights and the card's shadow trailing
     // too. 0 keeps the fixed 21-tap kernels.
     motion_blur_kernel: f32,
-    _padding1b: f32,
-    _padding1c: f32,
+    // Size of `frame_texture` when it isn't frame_size. Zero otherwise.
+    held_frame_size: vec2<f32>,
     border_color: vec4<f32>,
     // Per-corner multipliers on rounding_px: (tl, tr, bl, br). All 1s keeps
     // the uniform rounding; the display squares its top corners against
@@ -38,8 +38,8 @@ struct Uniforms {
     // Output-pixel rect (x, y, width, height) that `enhanced_texture` covers
     // one to one.
     enhance_region: vec4<f32>,
-    // (upscale mix, detail downscale flag, unused, unused). Zero leaves the
-    // plain sample.
+    // (upscale mix, detail downscale flag, enhanced texture width, height).
+    // Zero leaves the plain sample.
     enhance_params: vec4<f32>,
 };
 
@@ -403,7 +403,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         uniforms.mirror_x == 0.0 && uniforms.enhance_params.x == 0.0 &&
         all(uniforms.frame_size == uniforms.output_size) &&
         all(uniforms.crop_bounds == canvas) && all(uniforms.target_bounds == canvas) &&
-        all(textureDimensions(frame_texture) == vec2<u32>(uniforms.frame_size))
+        uniforms.held_frame_size.x == 0.0
     {
         var pixel = textureLoad(frame_texture, vec2<i32>(p), 0);
         pixel.a *= uniforms.opacity;
@@ -636,7 +636,7 @@ fn sample_texture(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     let enhanced = textureSampleLevel(
         enhanced_texture,
         frame_sampler,
-        texel / vec2<f32>(textureDimensions(enhanced_texture)),
+        texel / uniforms.enhance_params.zw,
         0.0
     );
     return vec4<f32>(mix(plain.rgb, enhanced.rgb, mix_amount), plain.a);
@@ -917,7 +917,8 @@ fn sample_clamped(uv: vec2<f32>, safe_min: vec2<f32>, safe_max: vec2<f32>) -> ve
 
 // Bilinear sample of the frame as premultiplied colour.
 fn sample_premultiplied(uv: vec2<f32>) -> vec4<f32> {
-    let size = vec2<i32>(textureDimensions(frame_texture));
+    let held = uniforms.held_frame_size.x > 0.0;
+    let size = vec2<i32>(select(uniforms.frame_size, uniforms.held_frame_size, held));
     let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
     let base = floor(position);
     let fraction = position - base;

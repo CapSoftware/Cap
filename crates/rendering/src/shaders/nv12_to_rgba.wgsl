@@ -10,21 +10,24 @@ override BU: f32 = 2.017232;
 @group(0) @binding(1) var uv_plane: texture_2d<f32>;
 @group(0) @binding(2) var output: texture_storage_2d<rgba8unorm, write>;
 
+// textureDimensions can return the wrong size on some Intel D3D12 drivers:
+// https://dawn.googlesource.com/dawn/+/39a595af6dc43a505359f27467ebaaa25f257c90
+// Stores past the edge are discarded, so no size is needed here.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
-    let coords = global_id.xy;
-    let dims = textureDimensions(output);
+    convert_pixel(global_id.xy, global_id.xy / 2u);
+}
 
-    if (coords.x >= dims.x || coords.y >= dims.y) {
-        return;
-    }
+// An odd-sized IOSurface binds its chroma plane one column or row short.
+@compute @workgroup_size(8, 8)
+fn main_iosurface(@builtin(global_invocation_id) global_id: vec3<u32>) {
+    let last = textureDimensions(uv_plane) - vec2<u32>(1u);
+    convert_pixel(global_id.xy, min(global_id.xy / 2u, last));
+}
 
+fn convert_pixel(coords: vec2<u32>, uv_coords: vec2<u32>) {
     let y_raw = textureLoad(y_plane, coords, 0).r;
-
-    let uv_coords = coords / 2;
-    let uv_dims = textureDimensions(uv_plane);
-    let uv_clamped = min(uv_coords, uv_dims - vec2<u32>(1, 1));
-    let uv_raw = textureLoad(uv_plane, uv_clamped, 0).rg;
+    let uv_raw = textureLoad(uv_plane, uv_coords, 0).rg;
 
     let y = (y_raw - 16.0 / 255.0) * (255.0 / 219.0);
     let u = uv_raw.r - 128.0 / 255.0;

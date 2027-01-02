@@ -9,6 +9,7 @@ struct Uniforms {
     padding0: u32,
     output_size: vec2<f32>,
     cells: vec2<f32>,
+    source_size: vec2<f32>,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -64,7 +65,7 @@ fn sensitive_mask(uv: vec2<f32>) -> f32 {
 }
 
 fn source_texel() -> vec2<f32> {
-    return 1.0 / vec2<f32>(textureDimensions(source_texture));
+    return 1.0 / uniforms.source_size;
 }
 
 fn box_half_size() -> vec2<f32> {

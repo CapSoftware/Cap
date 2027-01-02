@@ -47,6 +47,8 @@ impl ColorGradeLayer {
                 color_adjust_a: params.color_adjust_a,
                 color_adjust_b: params.color_adjust_b,
                 grain_params: params.grain_params,
+                frame_size: [uniforms.output_size.0 as f32, uniforms.output_size.1 as f32],
+                _padding: [0.0; 2],
             }]),
         );
     }
@@ -84,6 +86,8 @@ struct ColorGradeUniforms {
     color_adjust_a: [f32; 4],
     color_adjust_b: [f32; 4],
     grain_params: [f32; 4],
+    frame_size: [f32; 2],
+    _padding: [f32; 2],
 }
 
 struct ColorGradePipeline {

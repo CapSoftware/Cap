@@ -63,6 +63,8 @@ mod overlay_layers;
 mod project_recordings;
 mod readiness;
 mod recorded_cursor_assets;
+#[cfg(test)]
+mod reported_texture_size_tests;
 mod scene;
 pub mod screen_enhance;
 #[cfg(test)]
@@ -5807,7 +5809,7 @@ impl ProjectUniforms {
                         border_width: project.background.border.as_ref().map_or(5.0, |b| b.width),
                         preserve_source_alpha: 1.0,
                         motion_blur_kernel,
-                        _padding1: [0.0; 2],
+                        held_frame_size: [0.0; 2],
                         border_color,
                         corner_radii: [1.0; 4],
                         // Chrome is decoration, not video: never graded.
@@ -5878,7 +5880,7 @@ impl ProjectUniforms {
                             border_enabled: 0.0,
                             border_width: 0.0,
                             motion_blur_kernel: 0.0,
-                            _padding1: [0.0; 2],
+                            held_frame_size: [0.0; 2],
                             border_color: [0.0; 4],
                             frame_size: [1.0, 1.0],
                             crop_bounds: [0.0, 0.0, 1.0, 1.0],
@@ -5943,7 +5945,7 @@ impl ProjectUniforms {
                         0.0
                     },
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    held_frame_size: [0.0; 2],
                     border_color,
                     corner_radii: display_corner_radii,
                     color_adjust_a: screen_color_grade.color_adjust_a,
@@ -6175,7 +6177,7 @@ impl ProjectUniforms {
                     border_width: 0.0,
                     preserve_source_alpha: 0.0,
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    held_frame_size: [0.0; 2],
                     border_color: [0.0, 0.0, 0.0, 0.0],
                     corner_radii: [1.0; 4],
                     color_adjust_a: camera_color_grade.color_adjust_a,
@@ -6305,7 +6307,7 @@ impl ProjectUniforms {
                     border_width: 0.0,
                     preserve_source_alpha: 0.0,
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    held_frame_size: [0.0; 2],
                     border_color: [0.0, 0.0, 0.0, 0.0],
                     corner_radii: [1.0; 4],
                     color_adjust_a: camera_color_grade.color_adjust_a,

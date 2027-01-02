@@ -146,7 +146,6 @@ impl DisplayLayer {
             return uniforms;
         };
         uniforms.enhance_params = pending.frame.shader_params(0.0);
-        pending.uniforms = uniforms;
         pending.region = if pending.frame.upscales() {
             screen_enhance::upscale_region(&uniforms, device.limits().max_texture_dimension_2d)
         } else {
@@ -161,6 +160,7 @@ impl DisplayLayer {
             ];
             uniforms.enhance_params = pending.frame.shader_params(pending.frame.upscale_strength);
         }
+        pending.uniforms = uniforms;
         uniforms
     }
 
@@ -202,12 +202,16 @@ impl DisplayLayer {
         let views = enhancer.views();
         let upscaled = views
             .upscaled
-            .filter(|(_, region)| Some(*region) == pending.region)
-            .map(|(view, _)| view);
-        if pending.region.is_some() && upscaled.is_none() {
+            .filter(|(_, _, region)| Some(*region) == pending.region);
+        if pending.region.is_some() {
             let mut uniforms = pending.uniforms;
-            uniforms.enhance_region = [0.0; 4];
-            uniforms.enhance_params = pending.frame.shader_params(0.0);
+            if let Some((texture, ..)) = upscaled {
+                uniforms.enhance_params[2] = texture.width() as f32;
+                uniforms.enhance_params[3] = texture.height() as f32;
+            } else {
+                uniforms.enhance_region = [0.0; 4];
+                uniforms.enhance_params = pending.frame.shader_params(0.0);
+            }
             self.uniforms_buffer.write(queue, &uniforms);
         }
         if !produced {
@@ -220,7 +224,7 @@ impl DisplayLayer {
                 views
                     .source
                     .unwrap_or(&self.frame_texture_views[self.current_texture]),
-                upscaled,
+                upscaled.map(|(_, view, _)| view),
             ),
         );
     }
@@ -274,6 +278,12 @@ impl DisplayLayer {
         }
     }
 
+    fn write_uniforms(&mut self, queue: &wgpu::Queue, uniforms: CompositeVideoFrameUniforms) {
+        let texture = &self.frame_textures[self.current_texture];
+        self.uniforms_buffer
+            .write(queue, &uniforms.for_bound_texture(texture));
+    }
+
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -289,7 +299,7 @@ impl DisplayLayer {
                 "DisplayLayer::prepare - screen_frame is None, skipping display rendering"
             );
             self.pending_enhancement = None;
-            self.uniforms_buffer.write(queue, &uniforms);
+            self.write_uniforms(queue, uniforms);
             return (false, frame_size.x, frame_size.y);
         };
 
@@ -686,7 +696,7 @@ impl DisplayLayer {
         }
 
         let uniforms = self.resolve_enhancement(device, uniforms);
-        self.uniforms_buffer.write(queue, &uniforms);
+        self.write_uniforms(queue, uniforms);
         (
             (skipped && self.has_valid_frame) || frame_uploaded,
             actual_width,
@@ -709,7 +719,7 @@ impl DisplayLayer {
                 "DisplayLayer::prepare_with_encoder - screen_frame is None, skipping display rendering"
             );
             self.pending_enhancement = None;
-            self.uniforms_buffer.write(queue, &uniforms);
+            self.write_uniforms(queue, uniforms);
             return false;
         };
 
@@ -1101,7 +1111,7 @@ impl DisplayLayer {
         }
 
         let uniforms = self.resolve_enhancement(device, uniforms);
-        self.uniforms_buffer.write(queue, &uniforms);
+        self.write_uniforms(queue, uniforms);
         (skipped && self.has_valid_frame) || frame_uploaded
     }
 

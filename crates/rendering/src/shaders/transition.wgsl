@@ -6,6 +6,7 @@ struct TransitionUniforms {
     outgoing: vec4<f32>,
     incoming: vec4<f32>,
     wipe: vec4<f32>,
+    frame_size: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: TransitionUniforms;
@@ -53,7 +54,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 fn sample_layer(texture: texture_2d<f32>, uv: vec2<f32>, layer: vec4<f32>) -> vec4<f32> {
     let scale = max(layer.z, 0.0001);
     let source = (uv - vec2<f32>(0.5) - layer.xy) / scale + vec2<f32>(0.5);
-    let size = vec2<f32>(textureDimensions(texture));
+    let size = uniforms.frame_size;
     let inside = min(
         min(source.x, 1.0 - source.x) * size.x,
         min(source.y, 1.0 - source.y) * size.y,

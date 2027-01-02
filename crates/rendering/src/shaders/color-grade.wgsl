@@ -10,6 +10,7 @@ struct Uniforms {
     color_adjust_b: vec4<f32>,
     // (grain amount, per-frame grain seed, grade-active flag, unused).
     grain_params: vec4<f32>,
+    frame_size: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -74,8 +75,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     rgb = rgb * (1.0 - 0.18 * fade) + vec3<f32>(0.09 * fade);
 
     if vignette > 0.0 {
-        let dims = vec2<f32>(textureDimensions(frame_texture));
-        let r = length((frag_coord.xy / dims - vec2<f32>(0.5)) * 2.0);
+        let r = length((frag_coord.xy / uniforms.frame_size - vec2<f32>(0.5)) * 2.0);
         rgb = rgb * (1.0 - vignette * 0.65 * smoothstep(0.5, 1.5, r));
     }
 

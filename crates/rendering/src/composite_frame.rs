@@ -303,7 +303,7 @@ mod plain_pipeline_gate_tests {
             opacity: _,
             border_enabled: _,
             border_width: _,
-            _padding1: _,
+            held_frame_size: _,
             border_color: _,
             corner_radii: _,
             color_adjust_a: _,
@@ -770,7 +770,9 @@ pub struct CompositeVideoFrameUniforms {
     /// 1 blurs along each pixel's full frame-to-frame path with equal taps
     /// and trails the shadow with the card; 0 keeps the fixed 21-tap kernels.
     pub motion_blur_kernel: f32,
-    pub _padding1: [f32; 2],
+    /// Size of the bound texture when it isn't `frame_size`, because the layer
+    /// still shows an earlier frame of another size. Zero otherwise.
+    pub held_frame_size: [f32; 2],
     pub border_color: [f32; 4],
     /// Per-corner multipliers on `rounding_px` (top-left, top-right,
     /// bottom-left, bottom-right). All 1s = uniform rounding; the display
@@ -787,7 +789,8 @@ pub struct CompositeVideoFrameUniforms {
     pub grain_params: [f32; 4],
     /// Output-pixel rect (x, y, width, height) of the enhanced screen texture.
     pub enhance_region: [f32; 4],
-    /// (upscale mix, unused, unused, unused); zero samples the frame as is.
+    /// (upscale mix, detail downscale flag, enhanced texture width, height);
+    /// zero samples the frame as is.
     pub enhance_params: [f32; 4],
 }
 
@@ -814,7 +817,7 @@ impl Default for CompositeVideoFrameUniforms {
             border_width: 5.0,
             preserve_source_alpha: 0.0,
             motion_blur_kernel: 0.0,
-            _padding1: [0.0; 2],
+            held_frame_size: [0.0; 2],
             border_color: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [1.0; 4],
             color_adjust_a: [0.0; 4],
@@ -983,6 +986,16 @@ impl CompositeVideoFrameUniforms {
         pass.set_scissor_rect(x, y, width, height);
         draw(pass);
         pass.set_scissor_rect(0, 0, target.width, target.height);
+    }
+
+    pub(crate) fn for_bound_texture(mut self, texture: &wgpu::Texture) -> Self {
+        let size = [texture.width() as f32, texture.height() as f32];
+        self.held_frame_size = if size == self.frame_size {
+            [0.0; 2]
+        } else {
+            size
+        };
+        self
     }
 
     pub(crate) fn for_source_frame(mut self, source_size: XY<u32>) -> Self {
@@ -1313,7 +1326,7 @@ impl CompositeVideoFramePipeline {
         })
     }
 
-    fn build_with_shader(
+    pub(crate) fn build_with_shader(
         device: &wgpu::Device,
         plain: bool,
         full_in_background: bool,
