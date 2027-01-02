@@ -196,11 +196,12 @@ impl<'a> AudioFileDecoder<'a> {
         let mut next_source_sample = if use_timestamps { None } else { Some(0usize) };
         let mut complete = source_start_sample == covered_source_end_sample;
 
-        'packets: for (stream, packet) in self.input_ctx.packets() {
+        'packets: for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut self.input_ctx)
+        {
             if complete {
                 break;
             }
-            if stream.index() != self.index {
+            if stream != self.index {
                 continue;
             }
 
@@ -638,8 +639,8 @@ fn decode_all(input_ctx: &mut ffmpeg::format::context::Input) -> Result<(Vec<f32
     let mut frame = FFAudio::empty();
     let mut output = ResamplerOutput::new();
     let mut samples = Vec::new();
-    for (stream, packet) in input_ctx.packets() {
-        if stream.index() != index {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(input_ctx) {
+        if stream != index {
             continue;
         }
         decoder

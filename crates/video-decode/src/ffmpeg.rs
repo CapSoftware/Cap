@@ -1,7 +1,6 @@
+use cap_enc_ffmpeg::remux::{MAX_FAILED_READS, Packets};
 use ffmpeg::{
-    codec as avcodec,
-    format::{self as avformat, context::input::PacketIter},
-    frame as avframe,
+    codec as avcodec, format as avformat, frame as avframe,
     sys::{AVHWDeviceType, EAGAIN},
     util as avutil,
 };
@@ -366,8 +365,8 @@ impl DecoderInput {
 
     fn packets(&mut self) -> DecoderPackets<'_> {
         match self {
-            Self::File(input) => DecoderPackets::File(input.packets()),
-            Self::Segmented(input) => DecoderPackets::Segmented(input),
+            Self::File(input) => DecoderPackets::File(Packets::of(input)),
+            Self::Segmented(input) => DecoderPackets::Segmented(input, 0),
             #[cfg(feature = "scripted")]
             Self::Scripted(demuxer) => DecoderPackets::Scripted(demuxer),
         }
@@ -375,8 +374,8 @@ impl DecoderInput {
 }
 
 enum DecoderPackets<'a> {
-    File(PacketIter<'a>),
-    Segmented(&'a mut cap_enc_ffmpeg::SegmentedInput),
+    File(Packets<'a>),
+    Segmented(&'a mut cap_enc_ffmpeg::SegmentedInput, usize),
     #[cfg(feature = "scripted")]
     Scripted(&'a mut crate::scripted::Demuxer),
 }
@@ -388,13 +387,20 @@ impl Iterator for DecoderPackets<'_> {
         match self {
             Self::File(packets) => packets
                 .next()
-                .map(|(stream, packet)| Ok((stream.index(), packet))),
-            Self::Segmented(input) => {
+                .map(|(stream, _, packet)| Ok((stream, packet))),
+            Self::Segmented(_, failed) if *failed > MAX_FAILED_READS => None,
+            Self::Segmented(input, failed) => {
                 let mut packet = ffmpeg::Packet::empty();
                 match input.read_packet(&mut packet) {
-                    Ok(()) => Some(Ok((packet.stream(), packet))),
+                    Ok(()) => {
+                        *failed = 0;
+                        Some(Ok((packet.stream(), packet)))
+                    }
                     Err(ffmpeg::Error::Eof) => None,
-                    Err(error) => Some(Err(error)),
+                    Err(error) => {
+                        *failed += 1;
+                        Some(Err(error))
+                    }
                 }
             }
             #[cfg(feature = "scripted")]
@@ -1020,6 +1026,40 @@ mod tests {
             let expected = frames(&mut reference);
             assert!(!expected.is_empty());
             assert_eq!(frames(&mut candidate), expected);
+        }
+    }
+
+    #[test]
+    fn a_wrong_picture_size_ends_the_frames() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("segments");
+        encode_segments(&source);
+
+        // The size of the last picture of the first segment is the last one in its `trun` box.
+        let first = source.join("segment_001.m4s");
+        let mut segment = std::fs::read(&first).unwrap();
+        let run = segment.windows(4).position(|name| name == b"trun").unwrap();
+        let length = u32::from_be_bytes(segment[run - 4..run].try_into().unwrap()) as usize;
+        assert_ne!(segment[run + 6] & 0x02, 0, "every size is written");
+        let behind = 4 * (segment[run + 6] & 0x0c).count_ones() as usize;
+        segment[run + length - 8 - behind] = 0x65;
+        std::fs::write(&first, &segment).unwrap();
+        let mut film = std::fs::read(source.join("init.mp4")).unwrap();
+        film.extend(segment);
+        film.extend(std::fs::read(source.join("segment_002.m4s")).unwrap());
+        let whole = directory.path().join("film.mp4");
+        std::fs::write(&whole, film).unwrap();
+
+        for path in [whole, source] {
+            let (done, answer) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut decoder = FFmpegDecoder::new(path, None).unwrap();
+                done.send(decoder.frames().flatten().count())
+            });
+            let pictures = answer
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the frames end");
+            assert!((1..120).contains(&pictures), "{pictures}");
         }
     }
 

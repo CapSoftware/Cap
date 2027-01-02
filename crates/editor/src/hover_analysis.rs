@@ -169,14 +169,14 @@ pub fn analyze(
         Ok(())
     };
 
-    for (packet_stream, packet) in input.packets() {
+    for (packet_stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut input) {
         while should_pause() && !cancel.load(Ordering::Relaxed) {
             std::thread::sleep(PAUSE_POLL);
         }
         if cancel.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        if packet_stream.index() != stream_index {
+        if packet_stream != stream_index {
             continue;
         }
         decoder

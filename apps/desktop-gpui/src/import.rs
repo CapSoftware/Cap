@@ -885,8 +885,8 @@ fn probe_video_can_decode(path: &Path) -> Result<bool, String> {
     let mut packets_tried = 0;
     const MAX_PACKETS: usize = 100;
 
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut input) {
+        if stream != stream_index {
             continue;
         }
 
@@ -1019,7 +1019,7 @@ fn next_import_packet(
     project_path: &Path,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Option<ffmpeg::Packet>, String> {
-    loop {
+    for _ in 0..=cap_enc_ffmpeg::remux::MAX_FAILED_READS {
         check_editor_import_cancelled(project_path, cancelled)?;
         let mut packet = ffmpeg::Packet::empty();
         match packet.read(input) {
@@ -1032,6 +1032,7 @@ fn next_import_packet(
             Err(_) => {}
         }
     }
+    Ok(None)
 }
 
 fn transcode_video(
@@ -2330,8 +2331,8 @@ fn kept_color_reads_back(
     }
     let mut frame = ffmpeg::frame::Video::empty();
     let mut decoded = false;
-    for (stream, packet) in input.packets() {
-        if stream.index() != index {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut input) {
+        if stream != index {
             continue;
         }
         decoder
@@ -3319,7 +3320,7 @@ fn keyframes_within(
     };
     let mut last_keyframe = None;
     let mut end = None;
-    for (read, (stream, packet)) in input.packets().enumerate() {
+    for (read, (stream, _, packet)) in cap_enc_ffmpeg::remux::Packets::of(&mut input).enumerate() {
         // Library imports have no flag; deleting the bundle is how they cancel.
         if check_editor_import_cancelled(project_path, cancelled).is_err()
             || (cancelled.is_none()
@@ -3328,7 +3329,7 @@ fn keyframes_within(
         {
             return false;
         }
-        if stream.index() != stream_index {
+        if stream != stream_index {
             continue;
         }
         let Some(timestamp) = packet.pts().or(packet.dts()) else {
@@ -3738,8 +3739,8 @@ fn decode_image_with_ffmpeg(source_path: &Path) -> Result<(u32, u32, Vec<u8>), S
 
     let mut frame = ffmpeg::frame::Video::empty();
     let mut decoded = false;
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut input) {
+        if stream != stream_index {
             continue;
         }
         if decoder.send_packet(&packet).is_err() {

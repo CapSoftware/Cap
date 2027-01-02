@@ -717,8 +717,8 @@ fn scan_keyframes(
     fps: f64,
 ) -> Vec<(u32, f64)> {
     let mut keyframes = Vec::new();
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index || !packet.is_key() {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(input) {
+        if stream != stream_index || !packet.is_key() {
             continue;
         }
         let time_secs = ticks_to_secs(packet.pts().unwrap_or(0), time_base);

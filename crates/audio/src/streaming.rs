@@ -375,6 +375,7 @@ impl AudioStream {
     }
 
     fn produce_pcm(&mut self) -> Result<(), Failure> {
+        let mut failed_reads = 0;
         loop {
             if self.cancellation.is_cancelled() {
                 return Err(Failure {
@@ -387,6 +388,7 @@ impl AudioStream {
                     let mut packet = ffmpeg::Packet::empty();
                     match self.input.read_packet(&mut packet) {
                         Ok(()) => {
+                            failed_reads = 0;
                             if packet.stream() != self.stream_index {
                                 continue;
                             }
@@ -396,7 +398,10 @@ impl AudioStream {
                             })?;
                             self.phase = Phase::Receiving;
                         }
-                        Err(Error::Eof) => {
+                        Err(error)
+                            if error == Error::Eof
+                                || failed_reads > cap_enc_ffmpeg::remux::MAX_FAILED_READS =>
+                        {
                             self.decoder.send_eof().map_err(|e| Failure {
                                 stage: "send-eof",
                                 detail: e.to_string(),
@@ -416,6 +421,7 @@ impl AudioStream {
                                     detail: error.to_string(),
                                 });
                             }
+                            failed_reads += 1;
                             continue;
                         }
                     }
@@ -985,6 +991,57 @@ mod tests {
         );
         assert_eq!(Arc::strong_count(&user), 1);
         assert_eq!(Arc::strong_count(&abort), 1);
+    }
+
+    #[test]
+    fn a_wrong_packet_size_ends_the_sound() {
+        use ffmpeg::format::sample::{Sample, Type};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sound.m4a");
+        let info = cap_media_info::AudioInfo::new(Sample::F32(Type::Packed), 48_000, 1).unwrap();
+        let mut writer =
+            cap_enc_ffmpeg::fragmented_audio::FragmentedAudioFile::init(path.clone(), info)
+                .unwrap();
+        for block in 0..300u32 {
+            let mut frame = Audio::new(
+                Sample::F32(Type::Packed),
+                1_024,
+                ffmpeg::ChannelLayout::MONO,
+            );
+            frame.set_rate(48_000);
+            for (i, sample) in (0..).zip(frame.data_mut(0)[..1_024 * 4].as_chunks_mut::<4>().0) {
+                // Packets of different sizes: equal ones are written down only once.
+                let loud = (block % 7) as f32 / 14.0;
+                let noise = ((block * 1_024 + i) * 7_919 % 1_000) as f32 / 500.0 - 1.0;
+                *sample = (loud * noise).to_ne_bytes();
+            }
+            let time = std::time::Duration::from_secs_f64(f64::from(block) * 1_024.0 / 48_000.0);
+            writer.queue_frame(frame, time).unwrap();
+        }
+        writer.finish().unwrap().unwrap();
+
+        // The size of the last packet of the first fragment is the last one in its `trun` box.
+        let mut film = std::fs::read(&path).unwrap();
+        let run = film.windows(4).position(|name| name == b"trun").unwrap();
+        let length = u32::from_be_bytes(film[run - 4..run].try_into().unwrap()) as usize;
+        assert_ne!(film[run + 6] & 0x02, 0, "every size is written");
+        let behind = 4 * (film[run + 6] & 0x0c).count_ones() as usize;
+        film[run + length - 8 - behind] = 0x65;
+        std::fs::write(&path, film).unwrap();
+
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let whole = crate::AudioData::from_file(&path).map(|data| data.sample_count() as u64);
+            let mut stream = AudioStream::open(&path, Arc::new(AtomicBool::new(false))).unwrap();
+            done.send((whole, stream.validate_to_end()))
+        });
+        let (whole, streamed) = answer
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("reading ends");
+        let whole = whole.unwrap();
+        assert!((48_000..300 * 1_024).contains(&whole), "{whole}");
+        assert_eq!(streamed.unwrap(), whole);
     }
 
     #[test]

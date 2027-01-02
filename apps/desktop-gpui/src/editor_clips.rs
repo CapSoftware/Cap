@@ -2375,11 +2375,11 @@ fn decode_thumbnail_frame_with_budget(
     let mut packets_tried = 0usize;
     let decode_started = std::time::Instant::now();
 
-    'outer: for (packet_stream, packet) in ictx.packets() {
+    'outer: for (packet_stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut ictx) {
         if decode_started.elapsed() >= timeout {
             return Err("Thumbnail decode time budget exhausted".to_string());
         }
-        if packet_stream.index() != stream_index {
+        if packet_stream != stream_index {
             continue;
         }
 
@@ -2889,8 +2889,8 @@ fn probe_video_can_decode(path: &Path) -> Result<bool, String> {
     let mut packets_tried = 0;
     const MAX_PACKETS: usize = 100;
 
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut input) {
+        if stream != stream_index {
             continue;
         }
 

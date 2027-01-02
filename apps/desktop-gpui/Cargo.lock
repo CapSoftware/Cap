@@ -1702,6 +1702,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "cap-audio",
+ "cap-enc-ffmpeg",
  "cap-media",
  "cap-media-info",
  "cap-project",

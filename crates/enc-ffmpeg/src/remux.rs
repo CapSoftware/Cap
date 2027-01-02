@@ -365,12 +365,14 @@ impl StreamRemuxer {
 
 /// More reads than that do not fail one after the other in a damaged file. A list of files
 /// answers for ever with the error of one that it cannot read.
-const MAX_FAILED_READS: usize = 1_000_000;
+pub const MAX_FAILED_READS: usize = 1_000_000;
 
+/// Use this and not `Input::packets()`, which repeats a failed read for as long as it fails.
+///
 /// Reads every packet up to the end, or up to a read that the system refused. FFmpeg answers
 /// that with the end of the file, or with the same error for every packet after it, so whoever
 /// needs all of them asks [`Self::finish`] behind the last one.
-struct Packets<'a> {
+pub struct Packets<'a> {
     input: &'a mut avformat::context::Input,
     failed: usize,
     /// How many came whole, how many cut, and how long all of them last.
@@ -378,7 +380,7 @@ struct Packets<'a> {
 }
 
 impl<'a> Packets<'a> {
-    fn of(input: &'a mut avformat::context::Input) -> Self {
+    pub fn of(input: &'a mut avformat::context::Input) -> Self {
         Self {
             input,
             failed: 0,
@@ -1154,8 +1156,8 @@ fn probe_video_pts_ladder_inner(path: &Path, nominal_fps: u32) -> Option<LadderP
     };
     let mut prev_ts: Option<i64> = None;
 
-    for (stream, packet) in ictx.packets() {
-        if stream.index() != stream_index {
+    for (stream, _, packet) in Packets::of(&mut ictx) {
+        if stream != stream_index {
             continue;
         }
         let Some(ts) = packet.dts().or(packet.pts()) else {
@@ -1207,8 +1209,8 @@ fn get_video_capture_fps_inner(path: &Path) -> Option<u32> {
         )
     };
     let mut timestamps = Vec::new();
-    for (stream, packet) in ictx.packets() {
-        if stream.index() != stream_index {
+    for (stream, _, packet) in Packets::of(&mut ictx) {
+        if stream != stream_index {
             continue;
         }
         if let Some(pts) = packet.pts().or(packet.dts()) {
@@ -1729,6 +1731,42 @@ mod tests {
         path::{Path, PathBuf},
         time::Duration,
     };
+
+    #[test]
+    fn a_wrong_picture_size_does_not_stop_the_frame_rate_probes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_segments(temp.path());
+        let mut film = std::fs::read(init).unwrap();
+        let first = film.len();
+        for segment in segments {
+            film.extend(std::fs::read(segment).unwrap());
+        }
+        let probe = |film: &[u8]| {
+            let path = temp.path().join("film.mp4");
+            std::fs::write(&path, film).unwrap();
+            let (done, answer) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let ladder = probe_video_pts_ladder(&path, 30);
+                done.send((
+                    get_video_capture_fps(&path),
+                    ladder.map(|ladder| ladder.conforming),
+                ))
+            });
+            answer.recv_timeout(Duration::from_secs(60))
+        };
+        let (fps, whole) = probe(&film).unwrap();
+        assert_eq!(fps, Some(30));
+
+        // The size of the last picture of the first segment is the last one in its `trun` box.
+        let run = first + film[first..].windows(4).position(|b| b == b"trun").unwrap();
+        let length = u32::from_be_bytes(film[run - 4..run].try_into().unwrap()) as usize;
+        assert_ne!(film[run + 6] & 0x02, 0, "every size is written");
+        let behind = 4 * (film[run + 6] & 0x0c).count_ones() as usize;
+        film[run + length - 8 - behind] = 0x65;
+        let (fps, conforming) = probe(&film).expect("the probes end");
+        assert_eq!(fps, Some(30));
+        assert!(conforming.is_some_and(|pictures| pictures > 0 && Some(pictures) < whole));
+    }
 
     fn encode_test_segments(directory: &Path) -> (PathBuf, Vec<PathBuf>) {
         let (init, segments) = encode_test_frames(directory, 320);
