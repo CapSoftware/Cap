@@ -2760,6 +2760,7 @@ fn open_h264_with_codec(
     match name {
         "h264_videotoolbox" => {
             options.set("realtime", "false");
+            options.set("prio_speed", "true");
             options.set("profile", "main");
             options.set("allow_sw", "0");
         }
