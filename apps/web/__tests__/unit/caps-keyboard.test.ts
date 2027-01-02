@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Caps, type VideoData } from "@/app/(org)/dashboard/caps/Caps";
 
 const mocks = vi.hoisted(() => ({
+	orgId: "org-1",
 	mutate: vi.fn(),
 	mutateAsync: vi.fn(),
 	pending: false,
@@ -58,7 +59,10 @@ vi.mock("@/components/ChromeRecorderButton", () => ({
 	ChromeRecorderButton: () => null,
 }));
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
-	useDashboardContext: () => ({ user: { id: "user-1" } }),
+	useDashboardContext: () => ({
+		user: { id: "user-1" },
+		activeOrganization: { organization: { id: mocks.orgId } },
+	}),
 }));
 vi.mock("@/app/(org)/dashboard/caps/UploadingContext", () => ({
 	useUploadingStatus: () => [false, null],
@@ -141,6 +145,7 @@ beforeEach(async () => {
 	mocks.mutateAsync.mockReset();
 	mocks.mutations.length = 0;
 	mocks.pending = false;
+	mocks.orgId = "org-1";
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
@@ -363,5 +368,13 @@ describe("bulk delete toast", () => {
 		expect(mocks.toast.error).toHaveBeenCalledWith("Failed to delete 2 caps", {
 			id: "bulk-delete-toast",
 		});
+	});
+});
+
+describe("switching workspace", () => {
+	it("clears the selection made in the previous workspace", async () => {
+		mocks.orgId = "org-2";
+		await act(async () => render());
+		expect(selection.getAttribute("aria-pressed")).toBe("false");
 	});
 });
