@@ -10,7 +10,7 @@ import { Cause, Effect, Exit, Option } from "effect";
 import { AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import {
@@ -108,7 +108,7 @@ export const Caps = ({
 	const router = useRouter();
 	const params = useSearchParams();
 	const page = parsePageParam(params.get("page"));
-	const { user } = useDashboardContext();
+	const { user, activeOrganization } = useDashboardContext();
 	const isArchivedView = view === "archived";
 	const [openNewFolderDialog, setOpenNewFolderDialog] = useState(false);
 	const totalPages = Math.ceil(count / pageSize);
@@ -256,6 +256,16 @@ export const Caps = ({
 		},
 		onError: (_error: unknown) => toast.error("Failed to delete cap"),
 	});
+
+	// Switching workspace keeps this page mounted, and a selection from the
+	// previous workspace would reach Caps that are no longer listed.
+	const workspaceId = activeOrganization?.organization.id;
+	const selectionWorkspace = useRef(workspaceId);
+	useEffect(() => {
+		if (selectionWorkspace.current === workspaceId) return;
+		selectionWorkspace.current = workspaceId;
+		setSelectedCaps([]);
+	}, [workspaceId, setSelectedCaps]);
 
 	const isDeletingSelection =
 		isDeletingCaps ||
