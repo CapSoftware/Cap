@@ -256,14 +256,28 @@ fn agent_grants_path() -> Result<std::path::PathBuf, String> {
 }
 
 // A stalled Secret Service (headless box, locked keyring, no provider) must
-// not hang every CLI invocation: operations time out and existing fallbacks
+// not hang every CLI invocation: reads time out and existing fallbacks
 // (permission-restricted file on unix, then the desktop store) take over. The
 // detached worker may still complete against the store later; CLI processes
-// are short-lived and exit without it.
+// are short-lived and exit without it. Writes and deletes stay unbounded:
+// a timed-out write could land after a later store or a rollback delete.
 const KEYRING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn with_keyring<T: Send + 'static>(
     operation: impl FnOnce() -> keyring::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    with_keyring_timeout(operation, Some(KEYRING_TIMEOUT))
+}
+
+fn with_keyring_unbounded<T: Send + 'static>(
+    operation: impl FnOnce() -> keyring::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    with_keyring_timeout(operation, None)
+}
+
+fn with_keyring_timeout<T: Send + 'static>(
+    operation: impl FnOnce() -> keyring::Result<T> + Send + 'static,
+    timeout: Option<std::time::Duration>,
 ) -> Result<T, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -272,15 +286,20 @@ fn with_keyring<T: Send + 'static>(
             let _ = tx.send(operation().map_err(|error| error.to_string()));
         })
         .map_err(|error| error.to_string())?;
-    match rx.recv_timeout(KEYRING_TIMEOUT) {
-        Ok(result) => result,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            Err("The OS credential store timed out".to_string())
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            Err("The OS credential store panicked".to_string())
-        }
-    }
+    let received = match timeout {
+        Some(timeout) => rx.recv_timeout(timeout).map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => {
+                "The OS credential store timed out".to_string()
+            }
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                "The OS credential store panicked".to_string()
+            }
+        }),
+        None => rx
+            .recv()
+            .map_err(|_| "The OS credential store panicked".to_string()),
+    };
+    received?
 }
 
 fn load_agent_keyring() -> Result<StoredAgentCredential, String> {
@@ -416,7 +435,7 @@ pub fn store_agent_access_grant(
     );
     let serialized = serde_json::to_string(&grants).map_err(|error| error.to_string())?;
     let keyring_serialized = serialized.clone();
-    let keyring_result = with_keyring(move || {
+    let keyring_result = with_keyring_unbounded(move || {
         keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_GRANTS_KEYRING_USER)?
             .set_password(&keyring_serialized)
     });
@@ -448,7 +467,7 @@ pub fn store_agent(
     validate_agent_server(credential.server.clone())?;
     let serialized = serde_json::to_string(credential).map_err(|error| error.to_string())?;
     let keyring_serialized = serialized.clone();
-    let keyring_result = with_keyring(move || {
+    let keyring_result = with_keyring_unbounded(move || {
         keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_KEYRING_USER)?
             .set_password(&keyring_serialized)
     });
@@ -538,8 +557,9 @@ fn resolve_agent_from(
 pub fn delete_agent() -> Result<(), String> {
     require_stored_auth()?;
     for user in [AGENT_KEYRING_USER, AGENT_GRANTS_KEYRING_USER] {
-        let _ =
-            with_keyring(|| keyring::Entry::new(AGENT_KEYRING_SERVICE, user)?.delete_credential());
+        let _ = with_keyring_unbounded(move || {
+            keyring::Entry::new(AGENT_KEYRING_SERVICE, user)?.delete_credential()
+        });
     }
     for path in [agent_credential_path()?, agent_grants_path()?] {
         match std::fs::remove_file(path) {
@@ -899,13 +919,15 @@ mod tests {
 
     #[test]
     fn keyring_operations_time_out_instead_of_blocking_forever() {
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
         let started = std::time::Instant::now();
-        let result = with_keyring(|| {
-            std::thread::sleep(std::time::Duration::from_secs(5));
+        let result = with_keyring(move || {
+            let _ = gate_rx.recv();
             Ok(42)
         });
         assert_eq!(result, Err("The OS credential store timed out".to_string()));
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        drop(gate_tx);
     }
 
     #[test]
