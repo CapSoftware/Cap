@@ -194,6 +194,38 @@ describe("agent API normalization", () => {
 		expect(status.ai.status).toBe("queued");
 	});
 
+	it.each([
+		["NO_AUDIO", "NO_AUDIO"],
+		["SKIPPED", "TRANSCRIPTION_SKIPPED"],
+	])(
+		"marks unrequested AI unavailable when transcription ends in %s",
+		(transcriptionStatus, reason) => {
+			const cap = {
+				id: Video.VideoId.make("cap_silent"),
+				updatedAt: new Date("2026-07-18T12:00:00.000Z"),
+				transcriptionStatus,
+				uploadPhase: "complete",
+				uploadError: null,
+			};
+			expect(agentStatus({ ...cap, uploadPhase: "uploading" })).toMatchObject({
+				overall: "processing",
+				ai: { status: "not_started" },
+			});
+			expect(agentStatus({ ...cap, uploadPhase: "error" })).toMatchObject({
+				overall: "error",
+				upload: { status: "error", retryable: true },
+				ai: { status: "not_started", retryable: false },
+			});
+			expect(agentStatus(cap)).toMatchObject({
+				overall: "partial",
+				ai: { status: "unavailable", reason, retryable: false },
+			});
+			expect(
+				agentStatus({ ...cap, aiGenerationStatus: "COMPLETE" }).ai.status,
+			).toBe("complete");
+		},
+	);
+
 	it("reports stable upload error codes without raw processing details", () => {
 		const status = (uploadError: string | null) =>
 			agentStatus({

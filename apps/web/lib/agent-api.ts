@@ -432,7 +432,12 @@ export const agentStatus = ({
 		error: uploadError,
 	});
 	const transcript = normalizeTranscriptStatus(transcriptionStatus);
-	const ai = normalizeAiStatus(aiGenerationStatus);
+	const ai =
+		upload.status === "complete" &&
+		aiGenerationStatus == null &&
+		(transcript.status === "no_audio" || transcript.status === "skipped")
+			? processState("unavailable", transcript.reason)
+			: normalizeAiStatus(aiGenerationStatus);
 	const states = [upload.status, transcript.status, ai.status];
 	const overall = states.includes("error")
 		? "error"
