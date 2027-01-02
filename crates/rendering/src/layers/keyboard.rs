@@ -256,6 +256,7 @@ pub struct KeyboardLayer {
     keycap_buffers: Vec<Option<(ShapedKeyboardText, Buffer)>>,
     keycap_labels: Vec<PlacedLabel>,
     keycap_mode: bool,
+    segment_index: Option<KeyboardSegmentIndex>,
 }
 
 impl KeyboardLayer {
@@ -378,6 +379,7 @@ impl KeyboardLayer {
             keycap_buffers: Vec::new(),
             keycap_labels: Vec::new(),
             keycap_mode: false,
+            segment_index: None,
         }
     }
 
@@ -415,15 +417,22 @@ impl KeyboardLayer {
         let current_time = uniforms.frame_number as f64 / uniforms.frame_rate as f64;
         let settings = &keyboard_data.settings;
 
-        let active_segment = find_active_keyboard_segment(
-            current_time,
-            &timeline.keyboard_segments,
+        let segments = &timeline.keyboard_segments;
+        let index = KeyboardSegmentIndex::for_project(
+            &mut self.segment_index,
+            &uniforms.project,
+            segments,
             settings.fade_duration,
+            uniforms.frame_rate,
         );
-
-        let Some(active) = active_segment else {
+        let Some(active_index) = index.active(current_time, segments) else {
             return;
         };
+        let active = ActiveKeyboardSegment {
+            segment: &segments[active_index],
+        };
+        let styled_keys_in_track = index.styled_keys;
+        let handoff = index.handoff(active_index, segments);
 
         let segment_fade = active
             .segment
@@ -517,10 +526,7 @@ impl KeyboardLayer {
         // project looks the same wherever it is exported. A key coloured on
         // its own keeps an older project on its styled label.
         let platform = constants.recording_meta.platform.as_ref();
-        let styled_keys = settings.style == "auto"
-            && timeline.keyboard_segments.iter().any(|segment| {
-                segment.color_override.is_some() || segment.background_color_override.is_some()
-            });
+        let styled_keys = settings.style == "auto" && styled_keys_in_track;
         let style = KeycapStyle::from_setting_for(
             settings.effective_style_for(platform, styled_keys),
             platform,
@@ -576,12 +582,8 @@ impl KeyboardLayer {
                 // Keys appearing, or taking over from the keys before them as
                 // those last stood.
                 _ => {
-                    let (previous, next_start) = keyboard_handoffs(
-                        active.segment,
-                        &timeline.keyboard_segments,
-                        settings,
-                        uniforms.frame_rate,
-                    );
+                    let previous = handoff.previous.map(|i| &segments[i as usize]);
+                    let next_start = handoff.next_start;
                     (
                         KeyChange {
                             from: previous
@@ -605,9 +607,8 @@ impl KeyboardLayer {
             };
             // Keys that hand straight over to the next keys stay up through
             // the gap; the rest leave once their segment ends.
-            let leaving = (current_time >= active.segment.end
-                && !handed_over(active.segment, &timeline.keyboard_segments, segment_fade))
-            .then_some(current_time - active.segment.end);
+            let leaving = (current_time >= active.segment.end && !handoff.handed_over)
+                .then_some(current_time - active.segment.end);
             self.prepare_keycaps(
                 KeycapFrame {
                     text: &visible_text,
@@ -1847,6 +1848,213 @@ struct ActiveKeyboardSegment<'a> {
     segment: &'a cap_project::KeyboardTrackSegment,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct KeyboardHandoff {
+    previous: Option<u32>,
+    next_start: f64,
+    handed_over: bool,
+}
+
+struct KeyboardSegmentIndex {
+    source: std::sync::Weak<cap_project::ProjectConfiguration>,
+    frame_rate: u32,
+    fade_duration: f32,
+    styled_keys: bool,
+    starts_before_ends: bool,
+    by_start: Vec<u32>,
+    end_reach: Vec<f64>,
+    fade_reach_by_start: Vec<f64>,
+    by_end: Vec<u32>,
+    fade_reach_by_end: Vec<f64>,
+    handoffs: Vec<Option<KeyboardHandoff>>,
+}
+
+impl KeyboardSegmentIndex {
+    fn for_project<'a>(
+        slot: &'a mut Option<Self>,
+        project: &std::sync::Arc<cap_project::ProjectConfiguration>,
+        segments: &[cap_project::KeyboardTrackSegment],
+        fade_duration: f32,
+        frame_rate: u32,
+    ) -> &'a mut Self {
+        let source = std::sync::Arc::downgrade(project);
+        let fresh = slot.as_ref().is_some_and(|index| {
+            index.source.ptr_eq(&source)
+                && index.frame_rate == frame_rate
+                && index.fade_duration.to_bits() == fade_duration.to_bits()
+                && index.handoffs.len() == segments.len()
+        });
+        if !fresh {
+            *slot = None;
+        }
+        slot.get_or_insert_with(|| Self::build(source, segments, fade_duration, frame_rate))
+    }
+
+    fn build(
+        source: std::sync::Weak<cap_project::ProjectConfiguration>,
+        segments: &[cap_project::KeyboardTrackSegment],
+        fade_duration: f32,
+        frame_rate: u32,
+    ) -> Self {
+        let fade_end = |i: u32| {
+            let segment = &segments[i as usize];
+            segment.end + segment.fade_duration_override.unwrap_or(fade_duration) as f64
+        };
+        let running_max = |order: &[u32], value: &dyn Fn(u32) -> f64| -> Vec<f64> {
+            order
+                .iter()
+                .scan(f64::NEG_INFINITY, |reach, &i| {
+                    *reach = reach.max(value(i));
+                    Some(*reach)
+                })
+                .collect()
+        };
+        let mut by_start: Vec<u32> = (0..segments.len() as u32)
+            .filter(|&i| !segments[i as usize].start.is_nan())
+            .collect();
+        by_start.sort_by(|&a, &b| {
+            segments[a as usize]
+                .start
+                .total_cmp(&segments[b as usize].start)
+        });
+        let mut by_end: Vec<u32> = (0..segments.len() as u32)
+            .filter(|&i| !segments[i as usize].end.is_nan())
+            .collect();
+        by_end.sort_by(|&a, &b| {
+            segments[a as usize]
+                .end
+                .total_cmp(&segments[b as usize].end)
+        });
+        Self {
+            source,
+            frame_rate,
+            fade_duration,
+            styled_keys: segments.iter().any(|segment| {
+                segment.color_override.is_some() || segment.background_color_override.is_some()
+            }),
+            starts_before_ends: segments
+                .iter()
+                .all(|segment| segment.start <= segment.end || segment.end.is_nan()),
+            end_reach: running_max(&by_start, &|i| segments[i as usize].end),
+            fade_reach_by_start: running_max(&by_start, &fade_end),
+            fade_reach_by_end: running_max(&by_end, &fade_end),
+            by_start,
+            by_end,
+            handoffs: vec![None; segments.len()],
+        }
+    }
+
+    fn fade_end(&self, segment: &cap_project::KeyboardTrackSegment) -> f64 {
+        segment.end + segment.fade_duration_override.unwrap_or(self.fade_duration) as f64
+    }
+
+    fn active(&self, time: f64, segments: &[cap_project::KeyboardTrackSegment]) -> Option<usize> {
+        let started = self
+            .by_start
+            .partition_point(|&i| segments[i as usize].start <= time);
+        let showing = (0..started)
+            .rev()
+            .take_while(|&k| self.end_reach[k] > time)
+            .map(|k| self.by_start[k] as usize)
+            .find(|&i| time < segments[i].end);
+        showing.or_else(|| {
+            if self.starts_before_ends
+                && started
+                    .checked_sub(1)
+                    .is_none_or(|k| self.fade_reach_by_start[k] <= time)
+            {
+                return None;
+            }
+            let ended = self
+                .by_end
+                .partition_point(|&i| segments[i as usize].end <= time);
+            (0..ended)
+                .rev()
+                .take_while(|&k| self.fade_reach_by_end[k] > time)
+                .map(|k| self.by_end[k] as usize)
+                .find(|&i| time < self.fade_end(&segments[i]))
+        })
+    }
+
+    fn handoff(
+        &mut self,
+        active: usize,
+        segments: &[cap_project::KeyboardTrackSegment],
+    ) -> KeyboardHandoff {
+        match self.handoffs[active] {
+            Some(handoff) => handoff,
+            None => {
+                let handoff = self.find_handoff(&segments[active], segments);
+                self.handoffs[active] = Some(handoff);
+                handoff
+            }
+        }
+    }
+
+    fn find_handoff(
+        &self,
+        segment: &cap_project::KeyboardTrackSegment,
+        segments: &[cap_project::KeyboardTrackSegment],
+    ) -> KeyboardHandoff {
+        if segment.start.is_nan() {
+            return KeyboardHandoff {
+                previous: None,
+                next_start: f64::INFINITY,
+                handed_over: false,
+            };
+        }
+        let start_of = |i: u32| segments[i as usize].start;
+        let before = self
+            .by_start
+            .partition_point(|&i| start_of(i) < segment.start);
+        let previous = (0..before)
+            .rev()
+            .take_while(|&k| self.fade_reach_by_start[k] > segment.start)
+            .map(|k| self.by_start[k])
+            .find(|&i| self.fade_end(&segments[i as usize]) > segment.start);
+
+        let fps = f64::from(self.frame_rate.max(1));
+        let takes_over = |&i: &u32| {
+            let other = &segments[i as usize];
+            other.end >= segment.end || (other.start * fps).ceil() / fps < other.end
+        };
+        let later = &self.by_start[self
+            .by_start
+            .partition_point(|&i| start_of(i) <= segment.start)..];
+        // Equal starts can differ in sign (-0.0 and 0.0); the linear scan
+        // keeps the earliest segment of them, so pick that one's start.
+        let next_start = later
+            .iter()
+            .position(takes_over)
+            .map_or(f64::INFINITY, |k| {
+                let first = start_of(later[k]);
+                later[k..]
+                    .iter()
+                    .take_while(|&&i| start_of(i) == first)
+                    .filter(|i| takes_over(i))
+                    .min()
+                    .map_or(first, |&i| start_of(i))
+            });
+
+        let fade = segment.fade_duration_override.unwrap_or(self.fade_duration) as f64;
+        let after = self.by_start.partition_point(|&i| {
+            let start = start_of(i);
+            start <= segment.start || start < segment.end
+        });
+        let handed_over = self
+            .by_start
+            .get(after)
+            .is_some_and(|&i| start_of(i) < segment.end + fade);
+
+        KeyboardHandoff {
+            previous,
+            next_start,
+            handed_over,
+        }
+    }
+}
+
+#[cfg(test)]
 fn keyboard_handoffs<'a>(
     segment: &cap_project::KeyboardTrackSegment,
     segments: &'a [cap_project::KeyboardTrackSegment],
@@ -1877,6 +2085,7 @@ fn keyboard_handoffs<'a>(
 
 /// Whether other keys start before `segment` has faded out, taking over
 /// from it.
+#[cfg(test)]
 fn handed_over(
     segment: &cap_project::KeyboardTrackSegment,
     segments: &[cap_project::KeyboardTrackSegment],
@@ -1887,6 +2096,7 @@ fn handed_over(
     })
 }
 
+#[cfg(test)]
 fn find_active_keyboard_segment<'a>(
     time: f64,
     segments: &'a [cap_project::KeyboardTrackSegment],
@@ -3585,5 +3795,371 @@ mod short_chord_tests {
         let clipped = window_at(&timeline, 1.0, 1.0);
         assert!((clipped.last_frame() - 5.0 / 30.0).abs() < 1e-9);
         assert_eq!(chord_pace(1.0, 0.0, || clipped, &[], &keys), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod segment_index_tests {
+    use std::sync::Arc;
+
+    use cap_project::{KeyboardSettings, KeyboardTrackSegment, ProjectConfiguration};
+
+    use super::{
+        KeyboardHandoff, KeyboardSegmentIndex, find_active_keyboard_segment, handed_over,
+        keyboard_handoffs,
+    };
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            ((self.next() * n as f64) as usize).min(n.saturating_sub(1))
+        }
+
+        fn chance(&mut self, p: f64) -> bool {
+            self.next() < p
+        }
+    }
+
+    fn segment(index: usize, start: f64, end: f64) -> KeyboardTrackSegment {
+        KeyboardTrackSegment {
+            id: format!("s{index}"),
+            start,
+            end,
+            display_text: "a".to_string(),
+            keys: Vec::new(),
+            fade_duration_override: None,
+            position_override: None,
+            color_override: None,
+            background_color_override: None,
+            font_size_override: None,
+            uppercase_override: None,
+        }
+    }
+
+    fn random_timeline(rng: &mut Lcg, count: usize) -> Vec<KeyboardTrackSegment> {
+        let mut start = if rng.chance(0.2) { -1.0 } else { 0.0 };
+        (0..count)
+            .map(|index| {
+                if !rng.chance(0.2) {
+                    start += (rng.next() * 8.0).round() / 16.0;
+                }
+                let length = match rng.next() {
+                    roll if roll < 0.06 => 0.0,
+                    roll if roll < 0.1 => 0.004,
+                    roll if roll < 0.18 => rng.next() * 12.0,
+                    _ => (rng.next() * 32.0).round() / 16.0,
+                };
+                let mut segment = segment(index, start, start + length);
+                if rng.chance(0.3) {
+                    let fades = [0.0, 0.05, 0.15, 0.6, rng.next() as f32];
+                    segment.fade_duration_override = Some(fades[rng.below(fades.len())]);
+                }
+                if rng.chance(0.02) {
+                    segment.color_override = Some("#ff0000".to_string());
+                }
+                segment
+            })
+            .collect()
+    }
+
+    fn shuffle(rng: &mut Lcg, segments: &mut [KeyboardTrackSegment]) {
+        for i in (1..segments.len()).rev() {
+            segments.swap(i, rng.below(i + 1));
+        }
+    }
+
+    fn same<T>(a: Option<&T>, b: Option<&T>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    fn nudged(value: f64) -> [f64; 3] {
+        let step = value.abs().max(1.0) * f64::EPSILON;
+        [value - step, value, value + step]
+    }
+
+    fn assert_matches_linear(segments: &[KeyboardTrackSegment], fade: f32, rng: &mut Lcg) -> usize {
+        let project = Arc::new(ProjectConfiguration::default());
+        let span = segments
+            .iter()
+            .map(|segment| segment.end)
+            .filter(|end| end.is_finite())
+            .fold(0.0, f64::max)
+            + 2.0;
+        let mut times: Vec<f64> = (0..300).map(|_| rng.next() * (span + 2.0) - 2.0).collect();
+        times.extend([f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0]);
+        for segment in segments {
+            let fade_end = segment.end + segment.fade_duration_override.unwrap_or(fade) as f64;
+            for edge in [segment.start, segment.end, fade_end] {
+                times.extend(nudged(edge));
+            }
+        }
+        let mut checks = 0;
+        for frame_rate in [24, 30, 60] {
+            let mut index =
+                KeyboardSegmentIndex::build(Arc::downgrade(&project), segments, fade, frame_rate);
+            assert_eq!(
+                index.styled_keys,
+                segments.iter().any(|segment| {
+                    segment.color_override.is_some() || segment.background_color_override.is_some()
+                })
+            );
+            if frame_rate == 30 {
+                for &time in &times {
+                    let expected = find_active_keyboard_segment(time, segments, fade)
+                        .map(|active| active.segment);
+                    let actual = index.active(time, segments).map(|i| &segments[i]);
+                    assert!(same(expected, actual), "active segment differs at {time}");
+                    checks += 1;
+                }
+            }
+            let settings = KeyboardSettings {
+                fade_duration: fade,
+                ..Default::default()
+            };
+            for (i, segment) in segments.iter().enumerate() {
+                let (previous, next_start) =
+                    keyboard_handoffs(segment, segments, &settings, frame_rate);
+                let segment_fade = segment.fade_duration_override.unwrap_or(fade) as f64;
+                let handoff = index.handoff(i, segments);
+                assert!(
+                    same(previous, handoff.previous.map(|p| &segments[p as usize])),
+                    "previous differs for segment {i} at {frame_rate} fps"
+                );
+                assert_eq!(
+                    next_start.to_bits(),
+                    handoff.next_start.to_bits(),
+                    "next start differs for segment {i} at {frame_rate} fps"
+                );
+                assert_eq!(
+                    handed_over(segment, segments, segment_fade),
+                    handoff.handed_over,
+                    "handed over differs for segment {i}"
+                );
+                assert_eq!(index.handoff(i, segments), handoff);
+                checks += 3;
+            }
+        }
+        checks
+    }
+
+    #[test]
+    fn indexed_lookups_match_linear_scans() {
+        let mut rng = Lcg(0x5481);
+        let mut checks = 0;
+        for round in 0..600 {
+            let count = 1 + rng.below(120);
+            let fade = [0.0, 0.15, 0.4][round % 3];
+            let mut segments = random_timeline(&mut rng, count);
+            checks += assert_matches_linear(&segments, fade, &mut rng);
+
+            shuffle(&mut rng, &mut segments);
+            checks += assert_matches_linear(&segments, fade, &mut rng);
+
+            for _ in 0..1 + count / 10 {
+                let i = rng.below(count);
+                segments[i].end = segments[i].start - rng.next() * 2.0;
+            }
+            checks += assert_matches_linear(&segments, fade, &mut rng);
+
+            let i = rng.below(count);
+            segments[i].start = -0.0;
+            let j = rng.below(count);
+            segments[j].start = 0.0;
+            checks += assert_matches_linear(&segments, fade, &mut rng);
+
+            let i = rng.below(count);
+            segments[i].start = f64::NAN;
+            let j = rng.below(count);
+            segments[j].end = f64::NAN;
+            if rng.chance(0.3) {
+                let k = rng.below(count);
+                segments[k].fade_duration_override = Some(f32::NAN);
+            }
+            checks += assert_matches_linear(&segments, fade, &mut rng);
+        }
+        assert!(checks > 1_000_000, "only {checks} comparisons ran");
+    }
+
+    #[test]
+    fn index_is_rebuilt_only_when_the_project_changes() {
+        let mut rng = Lcg(7);
+        let segments = random_timeline(&mut rng, 12);
+        let project = Arc::new(ProjectConfiguration::default());
+        let mut slot = None;
+
+        KeyboardSegmentIndex::for_project(&mut slot, &project, &segments, 0.15, 30)
+            .handoff(3, &segments);
+        let cached = |slot: &Option<KeyboardSegmentIndex>| {
+            slot.as_ref()
+                .is_some_and(|index| index.handoffs[3].is_some())
+        };
+        KeyboardSegmentIndex::for_project(&mut slot, &project, &segments, 0.15, 30);
+        assert!(cached(&slot), "same snapshot kept its index");
+
+        KeyboardSegmentIndex::for_project(&mut slot, &project, &segments, 0.15, 60);
+        assert!(!cached(&slot), "frame rate change rebuilt the index");
+
+        KeyboardSegmentIndex::for_project(&mut slot, &project, &segments, 0.15, 60)
+            .handoff(3, &segments);
+        KeyboardSegmentIndex::for_project(&mut slot, &project, &segments, 0.4, 60);
+        assert!(!cached(&slot), "fade change rebuilt the index");
+
+        KeyboardSegmentIndex::for_project(&mut slot, &project, &segments, 0.4, 60)
+            .handoff(3, &segments);
+        let mut edited = Arc::clone(&project);
+        Arc::make_mut(&mut edited).keyboard = None;
+        KeyboardSegmentIndex::for_project(&mut slot, &edited, &segments, 0.4, 60);
+        assert!(!cached(&slot), "edited snapshot rebuilt the index");
+
+        KeyboardSegmentIndex::for_project(&mut slot, &edited, &segments, 0.4, 60)
+            .handoff(3, &segments);
+        drop(edited);
+        drop(project);
+        let replacement = Arc::new(ProjectConfiguration::default());
+        KeyboardSegmentIndex::for_project(&mut slot, &replacement, &segments, 0.4, 60);
+        assert!(
+            !cached(&slot),
+            "a new snapshot never matches a dropped one's index"
+        );
+    }
+
+    fn recording(minutes: f64, burst: usize, gap: f64) -> Vec<KeyboardTrackSegment> {
+        let words = [5usize, 4, 7, 3, 6, 2, 8, 4];
+        let mut segments = Vec::new();
+        let mut start = 1.0;
+        while start < minutes * 60.0 {
+            for _ in 0..burst {
+                let letters = words[segments.len() % words.len()] as f64;
+                segments.push(segment(segments.len(), start, start + letters * 0.12 + 0.8));
+                start += letters * 0.12 + 0.35;
+            }
+            start += gap;
+        }
+        segments
+    }
+
+    fn linear_frame(
+        time: f64,
+        segments: &[KeyboardTrackSegment],
+        settings: &KeyboardSettings,
+    ) -> u64 {
+        let Some(active) = find_active_keyboard_segment(time, segments, settings.fade_duration)
+        else {
+            return 0;
+        };
+        let segment = active.segment;
+        let styled = segments.iter().any(|other| {
+            other.color_override.is_some() || other.background_color_override.is_some()
+        });
+        let (previous, next_start) = keyboard_handoffs(segment, segments, settings, 60);
+        let fade = segment
+            .fade_duration_override
+            .unwrap_or(settings.fade_duration) as f64;
+        let over = handed_over(segment, segments, fade);
+        segment.start.to_bits()
+            ^ previous.map_or(0, |p| p.start.to_bits())
+            ^ next_start.to_bits()
+            ^ u64::from(styled)
+            ^ (u64::from(over) << 1)
+    }
+
+    fn indexed_frame(
+        time: f64,
+        segments: &[KeyboardTrackSegment],
+        index: &mut KeyboardSegmentIndex,
+    ) -> u64 {
+        let Some(active) = index.active(time, segments) else {
+            return 0;
+        };
+        let KeyboardHandoff {
+            previous,
+            next_start,
+            handed_over,
+        } = index.handoff(active, segments);
+        segments[active].start.to_bits()
+            ^ previous.map_or(0, |p| segments[p as usize].start.to_bits())
+            ^ next_start.to_bits()
+            ^ u64::from(index.styled_keys)
+            ^ (u64::from(handed_over) << 1)
+    }
+
+    #[test]
+    #[ignore = "benchmark: cargo test --release -p cap-rendering --lib benchmark_keyboard_segment_index -- --ignored --nocapture"]
+    fn benchmark_keyboard_segment_index() {
+        let settings = KeyboardSettings {
+            fade_duration: 0.15,
+            ..Default::default()
+        };
+        for (name, minutes, burst, gap) in [
+            ("30 min coding session", 30.0, 25, 10.0),
+            ("60 min coding session", 60.0, 25, 10.0),
+            ("60 min heavy typing", 60.0, 60, 2.0),
+        ] {
+            let segments = recording(minutes, burst, gap);
+            let project = Arc::new(ProjectConfiguration::default());
+            let probe = KeyboardSegmentIndex::build(Arc::downgrade(&project), &segments, 0.15, 60);
+            let (mut idle, mut showing) = (Vec::new(), Vec::new());
+            for frame in 0..(minutes * 3600.0) as u32 {
+                let time = f64::from(frame) / 60.0;
+                match probe.active(time, &segments) {
+                    Some(_) => showing.push(time),
+                    None => idle.push(time),
+                }
+            }
+
+            let built = std::time::Instant::now();
+            let mut index = std::hint::black_box(KeyboardSegmentIndex::build(
+                Arc::downgrade(&project),
+                &segments,
+                0.15,
+                60,
+            ));
+            let build = built.elapsed();
+
+            let mut per_frame = |times: &[f64], indexed: bool| {
+                let started = std::time::Instant::now();
+                let mut checksum = 0u64;
+                for &time in times {
+                    let time = std::hint::black_box(time);
+                    checksum = checksum.wrapping_add(if indexed {
+                        indexed_frame(time, &segments, &mut index)
+                    } else {
+                        linear_frame(time, &segments, &settings)
+                    });
+                }
+                (
+                    started.elapsed().as_secs_f64() * 1e9 / times.len().max(1) as f64,
+                    checksum,
+                )
+            };
+            let (linear_idle, linear_idle_sum) = per_frame(&idle, false);
+            let (linear_showing, linear_showing_sum) = per_frame(&showing, false);
+            let (first_showing, first_sum) = per_frame(&showing, true);
+            let (indexed_idle, indexed_idle_sum) = per_frame(&idle, true);
+            let (indexed_showing, indexed_showing_sum) = per_frame(&showing, true);
+            assert_eq!(linear_idle_sum, indexed_idle_sum);
+            assert_eq!(linear_showing_sum, indexed_showing_sum);
+            assert_eq!(linear_showing_sum, first_sum);
+            println!(
+                "BENCH {name}: {} segments | build {:.1} us | no keys ({} frames): linear {linear_idle:.0} ns, indexed {indexed_idle:.1} ns | keys showing ({} frames): linear {linear_showing:.0} ns, indexed first pass {first_showing:.1} ns, cached {indexed_showing:.1} ns",
+                segments.len(),
+                build.as_secs_f64() * 1e6,
+                idle.len(),
+                showing.len(),
+            );
+        }
     }
 }
