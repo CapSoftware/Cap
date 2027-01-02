@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Caps, type VideoData } from "@/app/(org)/dashboard/caps/Caps";
 
 const mocks = vi.hoisted(() => ({
+	orgId: "org-1",
 	mutate: vi.fn(),
 	mutateAsync: vi.fn(),
 	pending: false,
@@ -58,7 +59,9 @@ vi.mock("@/components/ChromeRecorderButton", () => ({
 	ChromeRecorderButton: () => null,
 }));
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
-	useDashboardContext: () => ({ user: { id: "user-1" } }),
+	useDashboardContext: () => ({
+		user: { id: "user-1" },
+	}),
 }));
 vi.mock("@/app/(org)/dashboard/caps/UploadingContext", () => ({
 	useUploadingStatus: () => [false, null],
@@ -126,6 +129,7 @@ let root: Root;
 const render = (videos = data) =>
 	root.render(
 		createElement(Caps, {
+			workspaceId: mocks.orgId,
 			data: videos,
 			count: videos.length,
 			folders: [],
@@ -141,6 +145,7 @@ beforeEach(async () => {
 	mocks.mutateAsync.mockReset();
 	mocks.mutations.length = 0;
 	mocks.pending = false;
+	mocks.orgId = "org-1";
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
@@ -176,7 +181,7 @@ describe("Cap selection keyboard shortcuts", () => {
 		},
 	);
 
-	it.each(["dialog", "alertdialog"])(
+	it.each(["dialog", "alertdialog", "menu"])(
 		"ignores Delete and Backspace on a button inside a %s",
 		(role) => {
 			const dialog = document.createElement("div");
@@ -363,5 +368,18 @@ describe("bulk delete toast", () => {
 		expect(mocks.toast.error).toHaveBeenCalledWith("Failed to delete 2 caps", {
 			id: "bulk-delete-toast",
 		});
+	});
+});
+
+describe("switching workspace", () => {
+	it("clears the selection made in the previous workspace", async () => {
+		mocks.orgId = "org-2";
+		await act(async () => render());
+		expect(selection.getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("keeps the selection when the same workspace renders again", async () => {
+		await act(async () => render());
+		expect(selection.getAttribute("aria-pressed")).toBe("true");
 	});
 });

@@ -1,6 +1,6 @@
 use super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, InstantVideoFinish, PipelineHealthEvent,
-    SharedHealthSender, combine_finish_errors, frame_timing_log_threshold_ms,
+    SharedHealthSender, combine_finish_errors, frame_timing_log_threshold_ms, report_lost_at_stop,
     wait_for_blocking_thread_finish,
 };
 use super::macos_frame_convert::{FramePool, fill_frame_from_sample_buf};
@@ -138,6 +138,7 @@ fn handle_encode_result(
             failed_encoder = %fallback.failed_encoder,
             error = %fallback.error,
             replacement = %fallback.replacement,
+            frames_lost = fallback.frames_lost,
             "Video encoder replaced mid-recording"
         );
         health_tx.emit(PipelineHealthEvent::EncoderRebuilt {
@@ -171,6 +172,7 @@ fn record_encode(
     if let Some(accounting) = accounting {
         accounting.record_encoded(repeat, encoded, Some(encoder.packets_written()));
         accounting.record_writer_lost(encoder.packets_lost());
+        accounting.record_lost_in_encoder(encoder.frames_lost());
     }
 }
 
@@ -324,6 +326,7 @@ fn finish_segmented_encoder(
     finish_label: &str,
     health_tx: &SharedHealthSender,
     instant_finish: Option<&InstantVideoFinish>,
+    accounting: Option<&ScreenFrameAccounting>,
 ) -> anyhow::Result<()> {
     if let Err(error) = state.video_tx.send(None) {
         trace!("{thread_label} channel already closed during finish: {error}");
@@ -339,6 +342,7 @@ fn finish_segmented_encoder(
 
     let finalize_error = match state.encoder.lock() {
         Ok(mut encoder) => {
+            let lost_before = encoder.frames_lost();
             let result = if let Some(finish) = instant_finish
                 && thread_error.is_none()
             {
@@ -368,6 +372,16 @@ fn finish_segmented_encoder(
                     _ => anyhow!(message),
                 }
             });
+            let lost = encoder.frames_lost();
+            match accounting {
+                Some(accounting) => accounting.record_lost_in_encoder(lost),
+                None => report_lost_at_stop(
+                    health_tx,
+                    thread_label,
+                    encoder.packets_written(),
+                    lost - lost_before,
+                ),
+            }
             if let Some(failure) = encoder.take_flush_failure() {
                 warn!(
                     encoder = %failure.encoder,
@@ -584,6 +598,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
                 "Failed to finish segmented encoder",
                 &self.health_tx,
                 self.instant_finish.as_ref(),
+                self.frame_accounting.as_deref(),
             ),
             None => Ok(()),
         };
@@ -751,6 +766,7 @@ impl MacOSFragmentedM4SMuxer {
 
                                 match encoder_clone.lock() {
                                     Ok(mut encoder) => {
+                                        encoder.count_losses(!repeat);
                                         let result = encoder
                                             .queue_frame(owned_frame, timestamp)
                                             .map_err(anyhow::Error::from);
@@ -811,6 +827,7 @@ impl MacOSFragmentedM4SMuxer {
                                         &mut fallback_armed_by,
                                     );
                                 }
+                                encoder.count_losses(!repeat);
                                 let result = match sample_buf.image_buf() {
                                     Some(image_buf) => {
                                         let ptr = (std::ptr::from_ref(image_buf)
@@ -1131,6 +1148,7 @@ impl Muxer for MacOSFragmentedM4SCameraMuxer {
                 "M4S camera encoder",
                 "Failed to finish camera segmented encoder",
                 &self.health_tx,
+                None,
                 None,
             )
         {

@@ -54,8 +54,8 @@ export async function acquireStreams(
 			};
 			try {
 				result.camera = await navigator.mediaDevices.getUserMedia(constraints);
-			} catch {
-				result.camera = null;
+			} catch (error) {
+				if (config.mode === "camera") throw error;
 			}
 			signal.throwIfAborted();
 		}

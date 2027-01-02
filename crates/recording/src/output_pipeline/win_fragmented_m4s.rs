@@ -1,6 +1,6 @@
 use super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    combine_finish_errors, wait_for_blocking_thread_finish,
+    combine_finish_errors, report_lost_at_stop, wait_for_blocking_thread_finish,
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::mjpeg::MjpegDecoder;
@@ -48,6 +48,7 @@ struct FrameDropTracker {
     frames_in_window: u32,
     total_drops: u64,
     total_frames: u64,
+    lost_in_encoder: u64,
     last_check: std::time::Instant,
     health_tx: SharedHealthSender,
     source: &'static str,
@@ -60,6 +61,7 @@ impl FrameDropTracker {
             frames_in_window: 0,
             total_drops: 0,
             total_frames: 0,
+            lost_in_encoder: 0,
             last_check: std::time::Instant::now(),
             health_tx,
             source,
@@ -75,6 +77,20 @@ impl FrameDropTracker {
     fn record_drop(&mut self) {
         self.drops_in_window += 1;
         self.total_drops += 1;
+        self.check_drop_rate();
+    }
+
+    fn record_lost_in_encoder(&mut self, total: u64) {
+        let lost = total.saturating_sub(self.lost_in_encoder);
+        if lost == 0 {
+            return;
+        }
+        self.lost_in_encoder = total;
+        let in_window = u32::try_from(lost).unwrap_or(u32::MAX);
+        self.frames_in_window = self.frames_in_window.saturating_sub(in_window);
+        self.drops_in_window = self.drops_in_window.saturating_add(in_window);
+        self.total_frames = self.total_frames.saturating_sub(lost);
+        self.total_drops += lost;
         self.check_drop_rate();
     }
 
@@ -133,12 +149,16 @@ fn report_encode_result(
     } else {
         encode_drops.borrow_mut().record_frame();
     }
+    encode_drops
+        .borrow_mut()
+        .record_lost_in_encoder(encoder.frames_lost());
     if let Some(fallback) = encoder.take_encoder_fallback() {
         warn!(
             track,
             failed_encoder = %fallback.failed_encoder,
             error = %fallback.error,
             replacement = %fallback.replacement,
+            frames_lost = fallback.frames_lost,
             "Video encoder replaced mid-recording"
         );
         health_tx.emit(PipelineHealthEvent::EncoderRebuilt {
@@ -214,9 +234,16 @@ fn finish_and_report_flush_failure(
     health_tx: &SharedHealthSender,
     limit: Duration,
 ) -> anyhow::Result<()> {
+    let lost_before = encoder.frames_lost();
     let result = encoder
         .finish_within(limit)
         .map_err(|error| anyhow!("{finish_label}: {error:#}"));
+    report_lost_at_stop(
+        health_tx,
+        "encoder",
+        encoder.packets_written(),
+        encoder.frames_lost() - lost_before,
+    );
     if let Some(failure) = encoder.take_flush_failure() {
         warn!(
             encoder = %failure.encoder,
@@ -1325,7 +1352,7 @@ impl AudioMuxer for WindowsFragmentedM4SCameraMuxer {
 #[cfg(test)]
 mod tests {
     use super::{
-        EncoderFinishWait, FinishableEncoderState, SharedHealthSender,
+        EncoderFinishWait, FinishableEncoderState, FrameDropTracker, SharedHealthSender,
         finish_segmented_encoder_impl, reference_video_frame,
     };
     use std::{thread::JoinHandle, time::Duration};
@@ -1371,6 +1398,25 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(2));
             assert!(format!("{error:#}").contains(expected), "{error:#}");
         }
+    }
+
+    #[test]
+    fn frames_lost_in_the_encoder_move_from_kept_to_dropped() {
+        let mut drops = FrameDropTracker::new(SharedHealthSender::new(), "test");
+        drops.last_check += Duration::from_secs(3_600);
+        for _ in 0..115 {
+            drops.record_frame();
+        }
+        for total in [2, 2, 6] {
+            drops.record_lost_in_encoder(total);
+        }
+        assert_eq!((drops.frames_in_window, drops.drops_in_window), (109, 6));
+        assert_eq!((drops.total_frames, drops.total_drops), (109, 6));
+
+        (drops.frames_in_window, drops.drops_in_window) = (1, 0);
+        drops.record_lost_in_encoder(9);
+        assert_eq!((drops.frames_in_window, drops.drops_in_window), (0, 3));
+        assert_eq!((drops.total_frames, drops.total_drops), (106, 9));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use cap_project::{CaptionWord, CaptionsData};
 
 use super::model::{Word, word_sources};
 
-const LOCATE_WINDOW: f64 = 1.0;
+pub(crate) const LOCATE_WINDOW: f64 = 1.0;
 
 fn is_spoken(text: &str) -> bool {
     !normalize_word(text).is_empty()

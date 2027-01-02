@@ -477,6 +477,75 @@ fn map_captions_to_edited_timeline(
     result
 }
 
+/// One piece of the timeline a caption is drawn through: the source range of
+/// that timeline segment and the indexes of the caption's words it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionPiece {
+    pub source_start: f64,
+    pub source_end: f64,
+    pub words: Vec<usize>,
+}
+
+/// The pieces [`derive_caption_track_segments`] draws `caption` through, in
+/// the order it numbers them (`<id>::edl<n>`). A caption without words gets
+/// one entry, with no word indexes, per piece it shows in.
+pub fn caption_pieces(
+    caption: &CaptionSegment,
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+) -> Vec<CaptionPiece> {
+    if timeline.segments.is_empty() || recording_durations.is_empty() {
+        return Vec::new();
+    }
+    let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    if caption.recording_clip.is_none() {
+        end_mappings_at_media(&mut mappings, timeline, recording_durations);
+    }
+    mappings
+        .iter()
+        .zip(&timeline.segments)
+        .filter(|(_, segment)| {
+            caption
+                .recording_clip
+                .is_none_or(|clip| segment.recording_clip == clip)
+        })
+        .filter_map(|(mapping, _)| {
+            let words = if caption.words.is_empty() {
+                map_time_range_within_mapping(
+                    f64::from(caption.start),
+                    f64::from(caption.end),
+                    mapping,
+                )?;
+                Vec::new()
+            } else {
+                let words: Vec<usize> = caption
+                    .words
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, word)| {
+                        map_time_range_within_mapping(
+                            f64::from(word.start),
+                            f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)),
+                            mapping,
+                        )
+                        .is_some()
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                if words.is_empty() {
+                    return None;
+                }
+                words
+            };
+            Some(CaptionPiece {
+                source_start: mapping.source_start,
+                source_end: mapping.source_end,
+                words,
+            })
+        })
+        .collect()
+}
+
 pub fn derive_caption_track_segments(
     source_segments: &[CaptionSegment],
     timeline: &TimelineConfiguration,
@@ -954,5 +1023,117 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("second-clip", 6.0, 6.5)]
         );
+    }
+
+    #[test]
+    fn caption_pieces_match_the_track_projection() {
+        let word = |text: &str, start: f32, end: f32| CaptionWord {
+            text: text.into(),
+            start,
+            end,
+        };
+        let caption =
+            |id: &str, start: f32, end: f32, words: Vec<CaptionWord>, clip| CaptionSegment {
+                id: id.into(),
+                start,
+                end,
+                text: caption_text_from_words(&words),
+                words,
+                recording_clip: clip,
+            };
+        let timeline = |segments: serde_json::Value| -> TimelineConfiguration {
+            serde_json::from_value(serde_json::json!({
+                "segments": segments,
+                "zoomSegments": []
+            }))
+            .unwrap()
+        };
+        let cases = [
+            (
+                timeline(serde_json::json!([
+                    {"start":0.0,"end":5.0,"timescale":1.0},
+                    {"start":6.0,"end":10.0,"timescale":2.0}
+                ])),
+                vec![10.0],
+                caption(
+                    "cut",
+                    4.0,
+                    7.5,
+                    vec![
+                        word("one", 4.0, 4.5),
+                        word("two", 4.8, 6.4),
+                        word("three", 7.0, 7.5),
+                    ],
+                    None,
+                ),
+            ),
+            (
+                timeline(serde_json::json!([
+                    {"start":6.0,"end":10.0,"timescale":1.0},
+                    {"start":0.0,"end":5.0,"timescale":0.5}
+                ])),
+                vec![10.0],
+                caption(
+                    "reordered",
+                    4.0,
+                    7.5,
+                    vec![word("late", 7.0, 7.5), word("early", 4.0, 4.5)],
+                    None,
+                ),
+            ),
+            (
+                timeline(serde_json::json!([
+                    {"recordingSegment":0,"start":0.0,"end":3.2,"timescale":1.0},
+                    {"recordingSegment":0,"start":4.8,"end":6.0,"timescale":1.0},
+                    {"recordingSegment":1,"start":0.0,"end":4.0,"timescale":1.0}
+                ])),
+                vec![4.0, 4.0],
+                caption(
+                    "tail",
+                    3.0,
+                    5.5,
+                    vec![word("held", 3.0, 3.1), word("tail", 5.0, 5.5)],
+                    Some(0),
+                ),
+            ),
+            (
+                timeline(serde_json::json!([
+                    {"start":0.0,"end":5.0,"timescale":1.0},
+                    {"start":6.0,"end":10.0,"timescale":1.0}
+                ])),
+                vec![10.0],
+                caption("plain", 4.0, 7.0, Vec::new(), None),
+            ),
+        ];
+
+        for (timeline, durations, caption) in cases {
+            let track = derive_caption_track_segments(
+                std::slice::from_ref(&caption),
+                &timeline,
+                &durations,
+            );
+            let pieces = caption_pieces(&caption, &timeline, &durations);
+            assert_eq!(pieces.len(), track.len(), "{}", caption.id);
+            assert!(pieces.len() > 1, "{}", caption.id);
+            for (nth, piece) in pieces.iter().enumerate() {
+                let item = track
+                    .iter()
+                    .find(|item| item.id == format!("{}::edl{nth}", caption.id))
+                    .unwrap();
+                if caption.words.is_empty() {
+                    assert!(piece.words.is_empty());
+                    assert_eq!(item.text, caption.text);
+                } else {
+                    assert_eq!(
+                        caption_text_from_words(
+                            piece.words.iter().map(|index| &caption.words[*index])
+                        ),
+                        item.text,
+                        "{} piece {nth}",
+                        caption.id
+                    );
+                }
+            }
+        }
     }
 }

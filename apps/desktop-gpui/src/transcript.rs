@@ -429,7 +429,26 @@ impl TranscriptState {
             self.caret = None;
             self.active = None;
             self.hovered_cut = None;
-            self.cleanup.ignored.clear();
+            let ignored = self.doc.as_deref().map_or_else(HashSet::new, |old| {
+                let follow = unedited_words(old, &doc);
+                self.cleanup
+                    .ignored
+                    .iter()
+                    .filter_map(|&start| {
+                        let kept = old.fillers.iter().find(|row| row.words.start == start)?;
+                        let first = follow(kept.words.start)?;
+                        let words = first..first + kept.words.len();
+                        (kept
+                            .words
+                            .clone()
+                            .zip(words.clone())
+                            .all(|(before, after)| follow(before) == Some(after))
+                            && doc.fillers.iter().any(|row| row.words == words))
+                        .then_some(first)
+                    })
+                    .collect()
+            });
+            self.cleanup.ignored = ignored;
             self.ignored_revision = self.ignored_revision.wrapping_add(1);
             self.doc = Some(Arc::new(doc));
             self.edl_key = 0;
@@ -610,6 +629,119 @@ pub(crate) fn has_words(project: &cap_project::ProjectConfiguration) -> bool {
             .iter()
             .any(|segment| !segment.words.is_empty())
     })
+}
+
+/// Most word edits between two transcripts [`unedited_words`] lines up;
+/// past it, only the ends that match word for word follow.
+const MAX_FOLLOWED_EDITS: usize = 256;
+
+/// Where each word of `old` is in `new`, when it is still there. A word with
+/// the same text and start is the same word; between those, refined timings
+/// move words, so the same text within [`word_edit::LOCATE_WINDOW`] counts.
+fn unedited_words(old: &TranscriptDoc, new: &TranscriptDoc) -> impl Fn(usize) -> Option<usize> {
+    let exact =
+        |x: &model::Word, y: &model::Word| x.text == y.text && (x.start - y.start).abs() < 1e-6;
+    let near = |x: &model::Word, y: &model::Word| {
+        x.text == y.text && (x.start - y.start).abs() <= word_edit::LOCATE_WINDOW
+    };
+    let (a, b) = (&old.words, &new.words);
+    let prefix = a.iter().zip(b).take_while(|&(x, y)| exact(x, y)).count();
+    let suffix = a[prefix..]
+        .iter()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|&(x, y)| exact(x, y))
+        .count();
+    let mut map = vec![None; a.len()];
+    for (word, slot) in map.iter_mut().enumerate().take(prefix) {
+        *slot = Some(word);
+    }
+    for (word, slot) in map.iter_mut().enumerate().skip(a.len() - suffix) {
+        *slot = Some(word + b.len() - a.len());
+    }
+    let (middle_a, middle_b) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
+    let anchors = matching_words(middle_a, middle_b, exact, MAX_FOLLOWED_EDITS).unwrap_or_default();
+    let mut from = (0, 0);
+    for &(x, y) in anchors
+        .iter()
+        .chain(std::iter::once(&(middle_a.len(), middle_b.len())))
+    {
+        let gap = matching_words(
+            &middle_a[from.0..x],
+            &middle_b[from.1..y],
+            near,
+            MAX_FOLLOWED_EDITS,
+        );
+        for (gap_x, gap_y) in gap.unwrap_or_default() {
+            map[prefix + from.0 + gap_x] = Some(prefix + from.1 + gap_y);
+        }
+        if x < middle_a.len() {
+            map[prefix + x] = Some(prefix + y);
+        }
+        from = (x + 1, y + 1);
+    }
+    move |word| map.get(word).copied().flatten()
+}
+
+/// The pairs of `same` words a shortest edit script keeps (Myers' diff), or
+/// `None` when the two need more than `max_edits` insertions and deletions.
+fn matching_words(
+    a: &[model::Word],
+    b: &[model::Word],
+    same: impl Fn(&model::Word, &model::Word) -> bool,
+    max_edits: usize,
+) -> Option<Vec<(usize, usize)>> {
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let limit = max_edits.min(a.len() + b.len()) as isize;
+    let offset = limit + 1;
+    let at = |k: isize| (k + offset) as usize;
+    let mut v = vec![0isize; (2 * limit + 3) as usize];
+    let mut trace = Vec::new();
+    for d in 0..=limit {
+        trace.push(v.clone());
+        for k in (-d..=d).step_by(2) {
+            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) {
+                v[at(k + 1)]
+            } else {
+                v[at(k - 1)] + 1
+            };
+            let mut y = x - k;
+            while x < n && y < m && same(&a[x as usize], &b[y as usize]) {
+                x += 1;
+                y += 1;
+            }
+            v[at(k)] = x;
+            if x >= n && y >= m {
+                let mut pairs = Vec::new();
+                let (mut x, mut y) = (n, m);
+                for d in (1..=d).rev() {
+                    let v = &trace[d as usize];
+                    let k = x - y;
+                    let previous = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) {
+                        k + 1
+                    } else {
+                        k - 1
+                    };
+                    let previous_x = v[at(previous)];
+                    let previous_y = previous_x - previous;
+                    while x > previous_x && y > previous_y {
+                        x -= 1;
+                        y -= 1;
+                        pairs.push((x as usize, y as usize));
+                    }
+                    (x, y) = (previous_x, previous_y);
+                }
+                while x > 0 && y > 0 {
+                    x -= 1;
+                    y -= 1;
+                    pairs.push((x as usize, y as usize));
+                }
+                pairs.reverse();
+                return Some(pairs);
+            }
+        }
+    }
+    None
 }
 
 fn timeline_key(
