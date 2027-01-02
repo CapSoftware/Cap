@@ -697,3 +697,24 @@ fn origin_turns_author_when_user_types_into_generated_line() {
         cap_notes::Origin::Generated
     );
 }
+
+#[test]
+fn code_indentation_preserves_a_reversed_selection_ending_at_a_line_start() {
+    let mut code = editor("```\n  é\n\tbc\n    tail\nkeep\n```");
+    select(&mut code, (0, 9), (0, 1));
+    code.outdent();
+    assert_eq!(texts(&code), vec!["é\nbc\ntail\nkeep"]);
+    assert_eq!(
+        code.selection(),
+        Selection::new(Pos::new(0, 6), Pos::new(0, 0))
+    );
+    code.indent();
+    assert_eq!(texts(&code), vec!["\té\n\tbc\n\ttail\nkeep"]);
+    assert_eq!(
+        code.selection(),
+        Selection::new(Pos::new(0, 9), Pos::new(0, 1))
+    );
+    code.undo();
+    code.undo();
+    assert_eq!(texts(&code), vec!["  é\n\tbc\n    tail\nkeep"]);
+}

@@ -274,27 +274,30 @@ impl Editor {
     fn shift_code_lines(&mut self, start: Pos, end: Pos, deeper: bool) -> Change {
         let block = self.block(start.block).clone();
         let first_line = block.text[..start.offset].rfind('\n').map_or(0, |i| i + 1);
-        let mut line_starts: Vec<usize> = vec![first_line];
-        for (i, c) in block.text[first_line..end.offset].char_indices() {
-            if c == '\n' {
-                line_starts.push(first_line + i + 1);
-            }
-        }
-        let mut text = block.text.clone();
+        let line_starts = std::iter::once(first_line).chain(
+            block.text[first_line..end.offset]
+                .match_indices('\n')
+                .map(|(offset, _)| first_line + offset + 1),
+        );
+        let mut text = String::with_capacity(block.text.len());
         let mut deltas: Vec<(usize, isize)> = Vec::new();
-        for &line in line_starts.iter().rev() {
+        let mut copied = 0;
+        for line in line_starts {
             if deeper {
-                text.insert(line, '\t');
+                text.push_str(&block.text[copied..line]);
+                text.push('\t');
+                copied = line;
                 deltas.push((line, 1));
             } else {
-                let rest = &text[line..];
+                let rest = &block.text[line..];
                 let remove = if rest.starts_with('\t') {
                     1
                 } else {
                     rest.bytes().take(4).take_while(|b| *b == b' ').count()
                 };
                 if remove > 0 {
-                    text.replace_range(line..line + remove, "");
+                    text.push_str(&block.text[copied..line]);
+                    copied = line + remove;
                     deltas.push((line, -(remove as isize)));
                 }
             }
@@ -302,6 +305,7 @@ impl Editor {
         if deltas.is_empty() {
             return self.commit_noop();
         }
+        text.push_str(&block.text[copied..]);
         let map = |pos: Pos| {
             let p = pos.offset;
             let mut offset = p as isize;
