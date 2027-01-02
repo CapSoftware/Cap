@@ -138,10 +138,9 @@ export const Caps = ({
 	);
 	const selection = useCapSelection({
 		pageIds,
-		// The Cap still uploading is hidden from the list, so it is not counted
-		// or selected.
-		totalCount: count - (data.length - listedVideos.length),
+		totalCount: count,
 		view: selectAllView,
+		uploading: !isArchivedView && isUploading,
 		hiddenId,
 	});
 	const selectedCaps = selection.selected;
