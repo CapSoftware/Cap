@@ -49,6 +49,8 @@ type TranscriptSidebarProps = {
 	videoRef: RefObject<HTMLVideoElement | null>;
 	keepRanges: VideoEditRange[];
 	onDeleteRanges: (ranges: VideoEditRange[]) => VideoEditRange[];
+	disabled?: boolean;
+	clearSelectionKey?: number;
 };
 
 const SIDEBAR_CLASS_NAME =
@@ -220,6 +222,8 @@ export function TranscriptSidebar({
 	videoRef,
 	keepRanges,
 	onDeleteRanges,
+	disabled = false,
+	clearSelectionKey = 0,
 }: TranscriptSidebarProps) {
 	const [response, setResponse] = useState<TranscriptResponse | null>(null);
 	const [isRequesting, setIsRequesting] = useState(false);
@@ -357,6 +361,13 @@ export function TranscriptSidebar({
 		setSelection(null);
 	}, []);
 
+	const lastClearSelectionKeyRef = useRef(clearSelectionKey);
+	useEffect(() => {
+		if (lastClearSelectionKeyRef.current === clearSelectionKey) return;
+		lastClearSelectionKeyRef.current = clearSelectionKey;
+		clearSelection();
+	}, [clearSelection, clearSelectionKey]);
+
 	const handleWordPointerDown = useCallback(
 		(index: number, event: ReactPointerEvent<HTMLButtonElement>) => {
 			if (event.button !== 0) return;
@@ -383,7 +394,7 @@ export function TranscriptSidebar({
 	);
 
 	const deleteSelection = useCallback(() => {
-		if (!transcript || !selection) return;
+		if (disabled || !transcript || !selection) return;
 		const plan = planTranscriptCut(
 			transcript.words,
 			selection.startIndex,
@@ -404,7 +415,62 @@ export function TranscriptSidebar({
 		clearSelection();
 		const nextWord = transcript.words[selection.endIndex + 1];
 		if (nextWord) seekToWord(selection.endIndex + 1);
-	}, [clearSelection, onDeleteRanges, seekToWord, selection, transcript]);
+	}, [
+		clearSelection,
+		disabled,
+		onDeleteRanges,
+		seekToWord,
+		selection,
+		transcript,
+	]);
+
+	useEffect(() => {
+		if (
+			disabled ||
+			!selection ||
+			!transcript ||
+			transcript.words.length === 0
+		) {
+			return;
+		}
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (
+				event.defaultPrevented ||
+				event.isComposing ||
+				!selectionRef.current
+			) {
+				return;
+			}
+			const target = event.target;
+			if (
+				target instanceof HTMLElement &&
+				(target.matches("input, textarea, select") || target.isContentEditable)
+			) {
+				return;
+			}
+			if (
+				document.querySelector(
+					'[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"])',
+				)
+			) {
+				return;
+			}
+			if (event.key === "Backspace" || event.key === "Delete") {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				if (!event.repeat) deleteSelection();
+				return;
+			}
+			if (event.key === "Escape") {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				clearSelection();
+			}
+		};
+		window.addEventListener("keydown", handleKeyDown, { capture: true });
+		return () =>
+			window.removeEventListener("keydown", handleKeyDown, { capture: true });
+	}, [selection, transcript, disabled, deleteSelection, clearSelection]);
 
 	const deleteFillers = useCallback(() => {
 		if (!transcript) return;
@@ -597,30 +663,7 @@ export function TranscriptSidebar({
 		: 0;
 
 	return (
-		<aside
-			onKeyDown={(event) => {
-				const target = event.target;
-				if (
-					target instanceof HTMLElement &&
-					(target.matches("input, textarea, select") ||
-						target.isContentEditable)
-				) {
-					return;
-				}
-				if (!selection) return;
-				if (event.key === "Backspace" || event.key === "Delete") {
-					event.preventDefault();
-					event.stopPropagation();
-					deleteSelection();
-					return;
-				}
-				if (event.key === "Escape") {
-					event.preventDefault();
-					clearSelection();
-				}
-			}}
-			className={SIDEBAR_CLASS_NAME}
-		>
+		<aside className={SIDEBAR_CLASS_NAME}>
 			<div className="border-b border-gray-3 px-4 pt-4 pb-3">
 				<div className="flex items-start justify-between gap-3">
 					<div className="min-w-0">
@@ -775,8 +818,9 @@ export function TranscriptSidebar({
 					<div className="flex animate-fadeIn items-center gap-1.5">
 						<button
 							type="button"
+							disabled={disabled}
 							onClick={deleteSelection}
-							className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-2 rounded-full bg-gray-12 px-4 text-xs font-semibold text-white transition hover:bg-gray-11 active:bg-gray-10"
+							className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-2 rounded-full bg-gray-12 px-4 text-xs font-semibold text-white transition hover:bg-gray-11 active:bg-gray-10 disabled:opacity-50"
 						>
 							<Trash2 className="size-3.5" aria-hidden />
 							<span className="truncate">
