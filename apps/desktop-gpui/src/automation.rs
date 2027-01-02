@@ -1257,6 +1257,7 @@ async fn render(
     destination: &ExportDestination,
 ) -> Result<PathBuf, String> {
     tracing::info!(project = %project_path.display(), format = ?profile.format, "automation: exporting");
+    let _user_activity = cap_rendering::UserActivity::begin();
     let mut builder = cap_export::ExporterBase::builder(project_path.to_path_buf());
     if let ExportDestination::CustomPath { dir } = destination {
         let folder = chosen_folder(dir)?;

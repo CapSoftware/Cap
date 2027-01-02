@@ -244,7 +244,7 @@ use camera3d::{Camera3DFrame, interpolate_camera3d};
 pub use cursor_interpolation::{
     CursorAnchors, CursorEventOrder, HoverChanges, PrecomputedCursorTimeline,
 };
-pub use export_activity::ExportActivity;
+pub use export_activity::{ExportActivity, UserActivity};
 use mask::interpolate_masks;
 use scene::*;
 pub use shape::PreparedShape;
