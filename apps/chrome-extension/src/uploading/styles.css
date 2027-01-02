@@ -179,7 +179,8 @@ body {
 	animation: fade-up 0.4s ease both;
 }
 
-.error-actions[hidden] {
+.error-actions[hidden],
+.action-button[hidden] {
 	display: none;
 }
 

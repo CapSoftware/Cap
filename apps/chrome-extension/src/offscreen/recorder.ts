@@ -28,6 +28,12 @@ import {
 import { toCameraDevices, toMicrophoneDevices } from "../shared/devices";
 import { isOffscreenRequest } from "../shared/messages";
 import { sendServiceWorkerMessage } from "../shared/runtime";
+import {
+	PARTIAL_RETRY_MESSAGE,
+	recoveryCompletionUncertain,
+	recoveryVerificationUrl,
+	UNCERTAIN_COMPLETION_MESSAGE,
+} from "../shared/storage";
 import type {
 	ConnectCameraPreviewRequest,
 	ExtensionSettings,
@@ -72,8 +78,6 @@ const PROGRESS_BROADCAST_INTERVAL_MS = 500;
 // healthy streaming upload). Overflow drops the local copy entirely — a
 // truncated backup cannot be retried — while the upload continues untouched.
 const MEMORY_BACKUP_MAX_BYTES = 256 * 1024 * 1024;
-const UNCERTAIN_COMPLETION_MESSAGE =
-	"Upload confirmation was interrupted. Open the video to verify it processed before retrying.";
 
 type ChunkingMode = "manual" | "timeslice";
 type RecordingSound = "start-recording" | "stop-recording";
@@ -1467,6 +1471,7 @@ const rememberFailedRecording = async (
 				totalBytes: recording.recordedBytes,
 				createdAt: Date.now(),
 				message: failure.message,
+				completionUncertain: failure.shareUrl !== undefined,
 				userId: recording.session.auth.userId,
 				apiOrigin: new URL(recording.session.settings.apiBaseUrl).origin,
 			},
@@ -1684,6 +1689,8 @@ const runFailedUploadRetry = async ({
 }: RetryUploadRequest): Promise<RecordingStatus> => {
 	if (!failed.videoId)
 		throw new Error("This recording is no longer available to retry.");
+	const priorUncertainty = recoveryCompletionUncertain(failed);
+	const priorVerificationUrl = recoveryVerificationUrl(failed);
 	const orphan = await recoverRecordingSpoolSession(failed.sessionId);
 	if (!orphan || orphan.blob.size === 0) {
 		await requestRecovery({
@@ -1698,19 +1705,19 @@ const runFailedUploadRetry = async ({
 		orphan.blob.size !== failed.totalBytes ||
 		orphan.blob.size !== orphan.totalBytes
 	) {
-		const message =
-			"Only part of this recording is available. Download it in Settings.";
 		await requestRecovery({
 			kind: "failure",
 			entry: {
 				...failed,
 				partial: true,
-				videoId: null,
+				// Keep the association so the upload page can reconcile this
+				// Settings-only recovery. Partial prevents further upload retry.
+				completionUncertain: priorUncertainty,
 				totalBytes: orphan.blob.size,
-				message,
+				message: PARTIAL_RETRY_MESSAGE,
 			},
 		}).catch(() => undefined);
-		throw new Error(message);
+		throw new Error(PARTIAL_RETRY_MESSAGE);
 	}
 	const typedVideoId = failed.videoId as VideoId;
 	const shareUrl =
@@ -1794,30 +1801,32 @@ const runFailedUploadRetry = async ({
 		});
 		return status;
 	} catch (error) {
-		if (error instanceof MultipartCompletionUncertainError) {
-			// Keep the spooled bytes and the entry: if the retried completion
-			// never reached the server, this is still the only copy. The user
-			// can verify via the share link, then retry again or download.
-			await requestRecovery({
-				kind: "failure",
-				entry: {
-					...failed,
-					message: UNCERTAIN_COMPLETION_MESSAGE,
-				},
-			}).catch(() => undefined);
-			setRetryStatus({
-				phase: "error",
-				message: UNCERTAIN_COMPLETION_MESSAGE,
-				videoId: typedVideoId,
-				shareUrl,
-				recoverable: true,
-			});
-			return status;
+		const uncertain = error instanceof MultipartCompletionUncertainError;
+		const verificationUrl = uncertain ? shareUrl : priorVerificationUrl;
+		let message = uncertain
+			? UNCERTAIN_COMPLETION_MESSAGE
+			: error instanceof Error
+				? error.message
+				: String(error);
+		if (!uncertain && priorUncertainty) {
+			message += verificationUrl
+				? " Open the video to verify the original upload processed before retrying again."
+				: " The original upload may have finished. Check your Caps before retrying again.";
 		}
+		await requestRecovery({
+			kind: "failure",
+			entry: {
+				...failed,
+				message,
+				completionUncertain: uncertain || priorUncertainty,
+				...(verificationUrl ? { shareUrl: verificationUrl } : {}),
+			},
+		}).catch(() => undefined);
 		setRetryStatus({
 			phase: "error",
-			message: error instanceof Error ? error.message : String(error),
+			message,
 			videoId: typedVideoId,
+			...(verificationUrl ? { shareUrl: verificationUrl } : {}),
 			recoverable: true,
 		});
 		return status;

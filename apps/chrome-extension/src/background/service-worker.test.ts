@@ -702,6 +702,39 @@ describe("signed-in requests", () => {
 				expect.any(Function),
 			);
 		});
+
+		it("returns Settings download instructions for a partial recovery retry", async () => {
+			stored[FAILED_RECORDINGS_KEY] = [
+				{
+					sessionId: "partial",
+					videoId: "v",
+					userId: oldAuth.userId,
+					apiOrigin: defaultOrigin,
+					mimeType: "video/webm",
+					createdAt: 1,
+					totalBytes: 10,
+					partial: true,
+				},
+			];
+			const result = await new Promise<ServiceWorkerResponse>((resolve) =>
+				onMessage(
+					{
+						target: "service-worker",
+						type: "retry-upload",
+						videoId: "v",
+						sessionId: "partial",
+					},
+					{},
+					resolve,
+				),
+			);
+			expect(result).toEqual({
+				ok: false,
+				error:
+					"Only part of this recording is available. Download it in Settings.",
+			});
+			expect(sendRuntimeMessage).not.toHaveBeenCalled();
+		});
 		it("keeps the server while a retry is preparing its upload", async () => {
 			offscreenPresent = true;
 			stored[FAILED_RECORDINGS_KEY] = [

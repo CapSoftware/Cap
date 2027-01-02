@@ -3,10 +3,14 @@ import { isRecordingStatusBroadcast } from "../shared/messages";
 import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
+	COMPLETED_SPOOLS_KEY,
+	FAILED_RECORDINGS_KEY,
 	type FailedRecording,
 	loadFailedRecordings,
 	loadSharedRecordingState,
+	PARTIAL_RETRY_MESSAGE,
 	RECORDING_STATE_KEY,
+	recoveryVerificationUrl,
 } from "../shared/storage";
 import type { RecordingStatus } from "../shared/types";
 import "./styles.css";
@@ -28,6 +32,7 @@ type ActiveStatus = Extract<
 	{ phase: "recording" | "paused" | "uploading" }
 >;
 type ErrorStatus = Extract<RecordingStatus, { phase: "error" }>;
+type RecoveryMatch = FailedRecording | null | "ambiguous";
 type StageMode = "waiting" | "uploading" | "finalizing" | "completed" | "error";
 
 const byId = <T extends Element>(id: string): T => {
@@ -65,6 +70,21 @@ let lastTitleKey = "";
 let consecutivePollFailures = 0;
 let currentErrorVideoId: string | null = null;
 let currentErrorSessionId: string | undefined;
+let currentErrorVerificationUrl: string | undefined;
+let recoveryLookup = 0;
+let restoredFromStorage = false;
+let restoredRecoveryKey: string | null = null;
+let recoveryReadPending = false;
+let liveRecovery: {
+	status: ErrorStatus;
+	sessionId?: string;
+	match?: RecoveryMatch;
+	ambiguous?: boolean;
+	retryMessage?: string;
+} | null = null;
+let partialRetrySessionId: string | undefined;
+let partialLiveVerificationUrl: string | undefined;
+let recoveryVideoId: string | null = null;
 let frameHandle: number | null = null;
 let lastPercentText: string | null = null;
 let lastDashOffset: string | null = null;
@@ -162,6 +182,8 @@ const getOverallPercent = (status: ActiveStatus) => {
 const hideErrorActions = () => {
 	currentErrorVideoId = null;
 	currentErrorSessionId = undefined;
+	currentErrorVerificationUrl = undefined;
+	retryButton.hidden = true;
 	errorActions.hidden = true;
 };
 
@@ -238,18 +260,19 @@ const renderCompleted = (
 	}
 };
 
+const matchingFailedRecordings = async (videoId: string | null) =>
+	videoId
+		? (await loadFailedRecordings()).filter(
+				(entry) => entry.videoId === videoId,
+			)
+		: [];
+
 const findFailedRecording = async (
 	videoId: string | null,
-): Promise<FailedRecording | null | "ambiguous"> => {
-	if (!videoId) return null;
-	const failed = await loadFailedRecordings().catch(
-		() => [] as FailedRecording[],
-	);
-	const matches = failed.filter(
-		(entry) =>
-			entry.videoId === videoId &&
-			(currentErrorSessionId === undefined ||
-				entry.sessionId === currentErrorSessionId),
+	sessionId?: string,
+): Promise<RecoveryMatch> => {
+	const matches = (await matchingFailedRecordings(videoId)).filter(
+		(entry) => sessionId === undefined || entry.sessionId === sessionId,
 	);
 	return matches.length > 1 ? "ambiguous" : (matches[0] ?? null);
 };
@@ -257,45 +280,61 @@ const findFailedRecording = async (
 const fileExtensionForMimeType = (mimeType: string) =>
 	mimeType.includes("webm") ? "webm" : "mp4";
 
-const syncErrorActions = (status: ErrorStatus, videoId: string | null) => {
-	if (!status.recoverable || !videoId) {
-		hideErrorActions();
+const applyErrorActions = (entry: RecoveryMatch) => {
+	if (entry === "ambiguous") {
+		currentErrorSessionId = undefined;
+		currentErrorVerificationUrl = undefined;
+		retryButton.hidden = true;
+		errorActions.hidden = true;
 		return;
 	}
-	if (currentErrorVideoId !== videoId) currentErrorSessionId = undefined;
-	currentErrorVideoId = videoId;
-	void findFailedRecording(videoId).then((entry) => {
-		if (mode !== "error" || currentErrorVideoId !== videoId) return;
-		if (entry === "ambiguous") {
-			errorActions.hidden = true;
-			detailElement.textContent =
-				"Choose the recording in Recovered recordings in Settings.";
-			return;
-		}
-		if (entry) currentErrorSessionId = entry.sessionId;
-		errorActions.hidden = !entry;
-	});
+	currentErrorSessionId = entry?.sessionId;
+	currentErrorVerificationUrl = entry
+		? recoveryVerificationUrl(entry)
+		: undefined;
+	retryButton.hidden =
+		!entry || Boolean(entry.partial || !entry.userId || !entry.apiOrigin);
+	errorActions.hidden = !entry;
 };
 
-const renderError = (status: ErrorStatus) => {
+const RECOVERY_CHOICE_MESSAGE =
+	"Choose the recording in Recovered recordings in Settings.";
+
+const renderError = (
+	status: ErrorStatus,
+	entry?: RecoveryMatch,
+	live = false,
+) => {
 	setMode("error");
-	applyStageState(
-		`error:${status.message}`,
-		"Upload needs attention",
-		status.message || "Something went wrong while uploading.",
-	);
-	const recordingId = status.videoId ?? urlVideoId;
+	const failureMessage =
+		status.message || "Something went wrong while uploading.";
+	const message =
+		entry === "ambiguous"
+			? live
+				? `${failureMessage} ${RECOVERY_CHOICE_MESSAGE}`
+				: RECOVERY_CHOICE_MESSAGE
+			: failureMessage;
+	applyStageState(`error:${message}`, "Upload needs attention", message);
+	const recordingId = status.videoId ?? urlVideoId ?? recoveryVideoId;
+	recoveryVideoId = recordingId;
 	metaElement.textContent = recordingId ? `Recording ID: ${recordingId}` : "";
 	metaElement.hidden = !recordingId;
 	// When the upload finished but the confirmation was lost, the video may
 	// still process server-side; the link lets the user verify.
-	if (status.shareUrl) {
+	if (status.shareUrl && (live || entry !== "ambiguous")) {
 		shareLink.href = status.shareUrl;
 		shareLink.hidden = false;
 	} else {
 		shareLink.hidden = true;
+		shareLink.removeAttribute("href");
 	}
-	syncErrorActions(status, recordingId ?? null);
+	if (!status.recoverable || !recordingId) {
+		hideErrorActions();
+		return;
+	}
+	if (currentErrorVideoId !== recordingId) hideErrorActions();
+	currentErrorVideoId = recordingId;
+	if (entry !== undefined) applyErrorActions(entry);
 };
 
 const renderWaiting = () => {
@@ -329,13 +368,77 @@ const beginRetryPending = () => {
 	}, RETRY_STATUS_TIMEOUT_MS);
 };
 
-const renderRetryFailure = (message: string) => {
-	setMode("error");
-	applyStageState(`error:${message}`, "Upload needs attention", message);
+const partialRetryMessage = (verificationUrl?: string) =>
+	verificationUrl
+		? `${PARTIAL_RETRY_MESSAGE} Open the video to check whether the original upload processed.`
+		: PARTIAL_RETRY_MESSAGE;
+
+const retryCopyUnavailable = (message?: string) =>
+	message === "The recorded data is no longer available." ||
+	message === "This recording is no longer available to retry.";
+
+const renderLiveRecovery = (recovery: NonNullable<typeof liveRecovery>) => {
+	const message =
+		recovery.retryMessage ??
+		(recovery.status.message || "Something went wrong while uploading.");
+	const missingLocalCopy =
+		recovery.sessionId !== undefined &&
+		recovery.match === null &&
+		!retryCopyUnavailable(recovery.retryMessage);
+	const localMessage = missingLocalCopy
+		? `${message} This recording's local copy is no longer available.`
+		: message;
+	const match = retryCopyUnavailable(recovery.retryMessage)
+		? null
+		: recovery.match;
+	renderError(
+		{
+			...recovery.status,
+			message:
+				recovery.ambiguous && match !== "ambiguous"
+					? `${localMessage} ${RECOVERY_CHOICE_MESSAGE}`
+					: localMessage,
+		},
+		match,
+		true,
+	);
+};
+
+const renderRetryFailure = (
+	message: string,
+	previousVerificationUrl?: string,
+	previousSessionId?: string,
+) => {
+	if (message === PARTIAL_RETRY_MESSAGE) {
+		// Partial retries are no longer uploadable from this page, but the
+		// remaining data is still downloadable in Settings.
+		partialRetrySessionId = previousSessionId;
+		partialLiveVerificationUrl = liveRecovery?.status.shareUrl;
+		liveRecovery = null;
+		restoredFromStorage = true;
+		restoredRecoveryKey = null;
+		recoveryReadPending = true;
+		retryButton.hidden = true;
+		renderError({
+			phase: "error",
+			message: partialRetryMessage(
+				partialLiveVerificationUrl ?? previousVerificationUrl,
+			),
+			shareUrl: partialLiveVerificationUrl ?? previousVerificationUrl,
+			recoverable: false,
+		});
+	} else if (liveRecovery) {
+		liveRecovery.retryMessage = message;
+		recoveryReadPending = true;
+		renderLiveRecovery(liveRecovery);
+	} else {
+		setMode("error");
+		applyStageState(`error:${message}`, "Upload needs attention", message);
+	}
 	syncTabTitle();
 };
 
-const renderStatus = (status: RecordingStatus) => {
+const renderStatus = (status: RecordingStatus, fromRetry = false) => {
 	if (urlVideoId && (!("videoId" in status) || status.videoId !== urlVideoId)) {
 		return;
 	}
@@ -353,6 +456,43 @@ const renderStatus = (status: RecordingStatus) => {
 			clearRetryPending();
 		}
 	}
+	// A partial retry did not launch a new upload. The previous live error
+	// may still be mirrored by the worker; storage now owns its recovery UI.
+	if (status.phase === "error" && partialRetrySessionId !== undefined) {
+		void restoreStoredFailure();
+		return;
+	}
+	// Live error copy and the verification URL are independent of the local
+	// recovery lookup; a retry result still belongs to this attempt.
+	if (
+		status.phase === "error" &&
+		liveRecovery &&
+		liveRecovery.status.videoId === status.videoId
+	) {
+		const previous = liveRecovery.status;
+		const changed =
+			previous.message !== status.message ||
+			previous.shareUrl !== status.shareUrl ||
+			Boolean(previous.recoverable) !== Boolean(status.recoverable);
+		liveRecovery.status = status;
+		if (!status.recoverable) {
+			liveRecovery.match = undefined;
+			liveRecovery.ambiguous = undefined;
+			recoveryLookup += 1;
+			recoveryReadPending = false;
+		}
+		if (changed || fromRetry) renderLiveRecovery(liveRecovery);
+		void restoreStoredFailure();
+		return;
+	}
+	restoredFromStorage = false;
+	restoredRecoveryKey = null;
+	recoveryReadPending = false;
+	liveRecovery = null;
+	partialRetrySessionId = undefined;
+	partialLiveVerificationUrl = undefined;
+	recoveryVideoId = null;
+	recoveryLookup += 1;
 	if (status.phase === "completed") {
 		renderCompleted(status);
 	} else if (
@@ -362,7 +502,9 @@ const renderStatus = (status: RecordingStatus) => {
 	) {
 		renderActiveStatus(status);
 	} else if (status.phase === "error") {
-		renderError(status);
+		liveRecovery = { status };
+		renderLiveRecovery(liveRecovery);
+		void restoreStoredFailure();
 	} else {
 		renderWaiting();
 	}
@@ -370,9 +512,129 @@ const renderStatus = (status: RecordingStatus) => {
 	ensureFrameLoop();
 };
 
+const hasRecoveryContext = () =>
+	!redirecting &&
+	(mode === "waiting" ||
+		(mode === "error" &&
+			(restoredFromStorage || liveRecovery?.status.recoverable)));
+const canRestoreStoredFailure = () =>
+	hasRecoveryContext() && !retrying && !retryPendingFreshStatus;
+
+const restoreStoredFailure = async () => {
+	const videoId = urlVideoId ?? recoveryVideoId;
+	if (!videoId) return;
+	if (!canRestoreStoredFailure()) {
+		if (hasRecoveryContext() && (retrying || retryPendingFreshStatus))
+			recoveryReadPending = true;
+		return;
+	}
+	const lookup = ++recoveryLookup;
+	recoveryReadPending = false;
+	let matches: FailedRecording[];
+	try {
+		matches = await matchingFailedRecordings(videoId);
+	} catch {
+		if (lookup === recoveryLookup) recoveryReadPending = true;
+		return;
+	}
+	if (lookup !== recoveryLookup) return;
+	if (!canRestoreStoredFailure()) {
+		if (hasRecoveryContext() && (retrying || retryPendingFreshStatus))
+			recoveryReadPending = true;
+		return;
+	}
+	// Resolve the pinned copy and overall ambiguity from the same storage snapshot.
+	// Ambiguity disables local actions, but must not hide a partial or removed copy.
+	const pinnedSessionId = liveRecovery?.sessionId ?? partialRetrySessionId;
+	const ambiguous = matches.length > 1;
+	const selected =
+		pinnedSessionId !== undefined
+			? (matches.find((item) => item.sessionId === pinnedSessionId) ?? null)
+			: ambiguous
+				? null
+				: (matches[0] ?? null);
+	const entry: RecoveryMatch =
+		ambiguous && (selected || pinnedSessionId === undefined)
+			? "ambiguous"
+			: selected;
+
+	const partialRetry =
+		!retryCopyUnavailable(liveRecovery?.retryMessage) &&
+		selected &&
+		((selected.partial && selected.message === PARTIAL_RETRY_MESSAGE) ||
+			selected.sessionId === partialRetrySessionId);
+	if (partialRetry && selected) {
+		partialRetrySessionId = selected.sessionId;
+		partialLiveVerificationUrl = liveRecovery
+			? liveRecovery.status.shareUrl
+			: partialLiveVerificationUrl;
+		liveRecovery = null;
+	} else if (liveRecovery && !restoredFromStorage) {
+		if (selected) liveRecovery.sessionId = selected.sessionId;
+		liveRecovery.match = entry;
+		liveRecovery.ambiguous = ambiguous;
+		renderLiveRecovery(liveRecovery);
+		return;
+	}
+	if (!entry && !restoredFromStorage) return;
+	if (!selected) partialLiveVerificationUrl = undefined;
+	// A live remote verification link does not depend on the choice of
+	// local copies; a stored-only link does.
+	const shareUrl =
+		partialRetry && partialLiveVerificationUrl
+			? partialLiveVerificationUrl
+			: selected && !ambiguous
+				? recoveryVerificationUrl(selected)
+				: undefined;
+	const key = partialRetry
+		? JSON.stringify(["partial", selected?.sessionId, ambiguous, shareUrl])
+		: entry === "ambiguous"
+			? "ambiguous"
+			: entry
+				? JSON.stringify([
+						entry.sessionId,
+						entry.message,
+						Boolean(entry.partial),
+						Boolean(entry.userId),
+						Boolean(entry.apiOrigin),
+						shareUrl,
+					])
+				: ambiguous
+					? "missing:ambiguous"
+					: "missing";
+	if (restoredFromStorage && restoredRecoveryKey === key) return;
+	restoredFromStorage = true;
+	restoredRecoveryKey = key;
+	renderError(
+		{
+			phase: "error",
+			message: partialRetry
+				? ambiguous
+					? `${partialRetryMessage(shareUrl)} ${RECOVERY_CHOICE_MESSAGE}`
+					: partialRetryMessage(shareUrl)
+				: entry === "ambiguous"
+					? RECOVERY_CHOICE_MESSAGE
+					: entry
+						? (entry.message ??
+							"An interrupted upload is available to recover.")
+						: ambiguous
+							? `This recording is no longer available to recover. ${RECOVERY_CHOICE_MESSAGE}`
+							: "This recording is no longer available to recover.",
+			shareUrl,
+			recoverable: Boolean(entry) && !partialRetry,
+		},
+		partialRetry ? null : entry,
+	);
+	syncTabTitle();
+	ensureFrameLoop();
+};
+
 const retryUpload = async () => {
 	const videoId = currentErrorVideoId;
-	if (!videoId || retrying) return;
+	if (!videoId || retrying || retryButton.hidden) return;
+	const previousVerificationUrl = currentErrorVerificationUrl;
+	const previousSessionId = currentErrorSessionId;
+	if (liveRecovery) liveRecovery.retryMessage = undefined;
 	retrying = true;
 	retryButton.disabled = true;
 	downloadButton.disabled = true;
@@ -391,9 +653,13 @@ const retryUpload = async () => {
 		});
 		clearRetryPending();
 		if (response.ok && response.status) {
-			renderStatus(response.status);
-		} else if (!response.ok) {
-			renderRetryFailure(response.error);
+			renderStatus(response.status, true);
+		} else if (!response.ok && !redirecting && mode === "error") {
+			renderRetryFailure(
+				response.error,
+				previousVerificationUrl,
+				previousSessionId,
+			);
 		}
 	} catch {
 		// The message channel dies when the service worker restarts mid-retry,
@@ -408,15 +674,17 @@ const retryUpload = async () => {
 		retrying = false;
 		retryButton.disabled = false;
 		downloadButton.disabled = false;
+		if (recoveryReadPending) void restoreStoredFailure();
 	}
 };
 
 const downloadRecording = async () => {
 	const videoId = currentErrorVideoId;
-	if (!videoId) return;
+	const sessionId = currentErrorSessionId;
+	if (!videoId || !sessionId || errorActions.hidden) return;
 	downloadButton.disabled = true;
 	try {
-		const entry = await findFailedRecording(videoId);
+		const entry = await findFailedRecording(videoId, sessionId);
 		if (!entry) throw new Error("The recorded data is no longer available.");
 		if (entry === "ambiguous")
 			throw new Error(
@@ -479,8 +747,15 @@ chrome.runtime.onMessage.addListener((message) => {
 // The service worker mirrors every status change into session storage, so
 // the change events keep this page live without polling round trips.
 chrome.storage.onChanged.addListener((changes, areaName) => {
-	if (areaName !== "session" || !changes[RECORDING_STATE_KEY]) return;
 	if (redirecting) return;
+	if (
+		areaName === "local" &&
+		(changes[FAILED_RECORDINGS_KEY] || changes[COMPLETED_SPOOLS_KEY])
+	) {
+		void restoreStoredFailure();
+		return;
+	}
+	if (areaName !== "session" || !changes[RECORDING_STATE_KEY]) return;
 	void loadSharedRecordingState()
 		.then((state) => {
 			if (state && !redirecting) renderStatus(state.status);
@@ -501,9 +776,15 @@ const shouldPoll = () => {
 renderWaiting();
 syncTabTitle();
 ensureFrameLoop();
-void pollStatus();
-window.setInterval(() => {
-	if (shouldPoll()) {
-		void pollStatus();
+void pollStatus().then(() => {
+	if (mode === "waiting" && !recoveryReadPending) void restoreStoredFailure();
+});
+const retryRecoveryRead = () => {
+	if (recoveryReadPending) {
+		void restoreStoredFailure();
 	}
+};
+window.setInterval(() => {
+	if (shouldPoll()) void pollStatus().then(retryRecoveryRead);
+	else retryRecoveryRead();
 }, POLL_INTERVAL_MS);
