@@ -9065,7 +9065,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							path.folderId,
 						);
 						if (!access.canManage) return yield* forbidden(requestId);
-						if (payload.public) {
+						if (
+							payload.public === true ||
+							Object.keys(payload.settings?.publicPage ?? {}).length > 0
+						) {
 							const organization = normalizeOrganization(
 								yield* management.getOrganization(
 									principal.id,
