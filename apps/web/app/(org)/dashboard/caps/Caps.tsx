@@ -85,6 +85,7 @@ export type VideoData = {
 }[];
 
 export const Caps = ({
+	workspaceId,
 	data,
 	count,
 	analyticsEnabled,
@@ -95,6 +96,7 @@ export const Caps = ({
 	view = "library",
 	teamPath,
 }: {
+	workspaceId?: string | null;
 	data: VideoData;
 	count: number;
 	folders: FolderDataType[];
@@ -115,12 +117,13 @@ export const Caps = ({
 	const moveLocation = { type: "personal" } as const;
 
 	const [isUploading, uploadingCapId] = useUploadingStatus();
+	const hiddenId =
+		!isArchivedView && isUploading && uploadingCapId
+			? (uploadingCapId as Video.VideoId)
+			: null;
 	const listedVideos = useMemo(
-		() =>
-			!isArchivedView && isUploading && uploadingCapId
-				? data.filter((video) => video.id !== uploadingCapId)
-				: data,
-		[data, isArchivedView, isUploading, uploadingCapId],
+		() => (hiddenId ? data.filter((video) => video.id !== hiddenId) : data),
+		[data, hiddenId],
 	);
 	const leavingCaps = useLeavingCaps(listedVideos);
 	const visibleVideos = leavingCaps.present;
@@ -139,9 +142,19 @@ export const Caps = ({
 		pageIds,
 		totalCount: count,
 		view: selectAllView,
+		uploading: !isArchivedView && isUploading,
+		hiddenId,
 	});
 	const selectedCaps = selection.selected;
 	const setSelectedCaps = selection.setSelected;
+	// Switching workspace keeps this page mounted, and a selection from the
+	// previous workspace would reach Caps that are no longer listed. Cleared
+	// while rendering, so the bar never shows it in the new workspace.
+	const [selectionWorkspace, setSelectionWorkspace] = useState(workspaceId);
+	if (workspaceId !== selectionWorkspace) {
+		setSelectionWorkspace(workspaceId);
+		if (selectedCaps.length > 0) setSelectedCaps([]);
+	}
 
 	useCapsMoved((ids) =>
 		setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
@@ -271,8 +284,9 @@ export const Caps = ({
 			) {
 				const active = document.activeElement;
 				// Deleting is immediate and permanent, so the key only counts on the
-				// page itself: not inside an open dialog (Move, Share), not while a
-				// held key repeats, and not while the previous delete is running.
+				// page itself: not inside an open dialog (Move, Share) or menu (a
+				// card's "…" menu), not while a held key repeats, and not while the
+				// previous delete is running.
 				// The shortcut skips the confirmation dialog, so it only acts on
 				// Caps the viewer can see; "Select all" can reach thousands of
 				// Caps across pages, which must go through the confirmed button.
@@ -283,7 +297,9 @@ export const Caps = ({
 					selectedCaps.every((id) => pageIdSet.has(id)) &&
 					!["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName || "") &&
 					!(active instanceof HTMLElement && active.isContentEditable) &&
-					!active?.closest('[role="dialog"], [role="alertdialog"]')
+					!active?.closest(
+						'[role="dialog"], [role="alertdialog"], [role="menu"]',
+					)
 				) {
 					if (e.key === "Backspace") {
 						e.preventDefault();

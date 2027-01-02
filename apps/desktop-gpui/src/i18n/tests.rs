@@ -1456,3 +1456,16 @@ fn windows_force_ffmpeg_description_drops_the_parenthetical() {
         );
     }
 }
+
+#[test]
+fn typed_numbers_take_the_decimal_comma_of_the_language() {
+    for locale in [Locale::Fr, Locale::Es, Locale::De] {
+        assert_eq!(parse_decimal_in(locale, " 5,5 "), Some(5.5));
+        assert_eq!(parse_decimal_in(locale, "5.5"), Some(5.5));
+        assert_eq!(parse_decimal_in(locale, "1.000,5"), None);
+        assert_eq!(parse_decimal_in(locale, "1,000"), Some(1.));
+        assert_eq!(parse_decimal_in(locale, ","), None);
+    }
+    assert_eq!(parse_decimal_in(Locale::En, "5.5"), Some(5.5));
+    assert_eq!(parse_decimal_in(Locale::En, "1,000"), None);
+}

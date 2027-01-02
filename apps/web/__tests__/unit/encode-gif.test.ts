@@ -98,3 +98,57 @@ it.each([
 		expect(await encodeOutOfOrder(count)).toBe(workers);
 	},
 );
+
+async function sentDelays(count: number, delay: number) {
+	const delays: number[] = [];
+	class DelayWorker {
+		onmessage?: (event: MessageEvent) => void;
+		terminate() {}
+		postMessage(frame: { index: number; delay: number }) {
+			delays[frame.index] = frame.delay;
+			const data = [new Uint8Array([0])];
+			queueMicrotask(() =>
+				this.onmessage?.(
+					new MessageEvent("message", {
+						data: { index: frame.index, data, cursor: 1 },
+					}),
+				),
+			);
+		}
+	}
+	vi.stubGlobal("Worker", DelayWorker);
+	const pixels = {
+		canvas: { width: 1, height: 1 },
+		getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+	} as unknown as CanvasRenderingContext2D;
+	await encodeGif(
+		pixels,
+		count,
+		{ delay, quality: 10, dither: false },
+		async () => {},
+		vi.fn(),
+		new AbortController().signal,
+	);
+	return delays;
+}
+
+it.each([
+	[15, 3],
+	[24, 10],
+	[29, 7],
+	[30, 3],
+	[30, 15],
+])(
+	"plays a %i fps GIF of a %i s clip at its real length",
+	async (fps, seconds) => {
+		const count = fps * seconds;
+		const delays = await sentDelays(count, 1000 / fps);
+
+		expect(delays).toHaveLength(count);
+		expect(delays.every((delay) => delay % 10 === 0 && delay >= 30)).toBe(true);
+		expect(delays.reduce((total, delay) => total + delay, 0)).toBe(
+			seconds * 1000,
+		);
+		expect(Math.max(...delays) - Math.min(...delays)).toBeLessThanOrEqual(10);
+	},
+);

@@ -382,6 +382,13 @@ fn screen_enhancement(enhance: bool) -> cap_project::ScreenEnhancement {
     }
 }
 
+/// The newest progress, and whether the sender is gone. The sender is looked
+/// at first, so what it sent just before it left is still read.
+fn latest_progress<T>(progress: &flume::Receiver<T>) -> (Option<T>, bool) {
+    let ended = progress.is_disconnected();
+    (progress.try_iter().last(), ended)
+}
+
 pub struct ExportUi {
     pub destination: ExportDestination,
     pub format: ExportFormatKind,
@@ -1563,10 +1570,7 @@ impl EditorWindow {
             });
 
             loop {
-                let mut latest: Option<(u32, u32)> = None;
-                while let Ok((rendered, total)) = progress_rx.try_recv() {
-                    latest = Some((rendered, total));
-                }
+                let (latest, ended) = latest_progress(&progress_rx);
                 if let Some((rendered, total)) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
@@ -1577,7 +1581,7 @@ impl EditorWindow {
                         cx.notify();
                     });
                 }
-                if progress_rx.is_disconnected() {
+                if ended {
                     break;
                 }
                 cx.background_executor()
@@ -1774,7 +1778,7 @@ impl EditorWindow {
             });
 
             loop {
-                let latest = progress_rx.try_iter().last();
+                let (latest, ended) = latest_progress(&progress_rx);
                 if let Some(progress) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
@@ -1785,7 +1789,7 @@ impl EditorWindow {
                         cx.notify();
                     });
                 }
-                if progress_rx.is_disconnected() {
+                if ended {
                     break;
                 }
                 cx.background_executor()
@@ -1957,7 +1961,7 @@ impl EditorWindow {
             });
 
             loop {
-                let latest = progress_rx.try_iter().last();
+                let (latest, ended) = latest_progress(&progress_rx);
                 if let Some(progress) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
@@ -1968,7 +1972,7 @@ impl EditorWindow {
                         cx.notify();
                     });
                 }
-                if progress_rx.is_disconnected() {
+                if ended {
                     break;
                 }
                 cx.background_executor()
@@ -2304,10 +2308,7 @@ impl EditorWindow {
             });
 
             loop {
-                let mut latest: Option<(u32, u32)> = None;
-                while let Ok((rendered, total)) = progress_rx.try_recv() {
-                    latest = Some((rendered, total));
-                }
+                let (latest, ended) = latest_progress(&progress_rx);
                 if let Some((rendered, total)) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
@@ -2318,7 +2319,7 @@ impl EditorWindow {
                         cx.notify();
                     });
                 }
-                if progress_rx.is_disconnected() {
+                if ended {
                     break;
                 }
                 cx.background_executor()
@@ -4278,6 +4279,8 @@ impl EditorWindow {
         let editor = theme.editor;
         let fraction = if ui.phase == ExportPhase::Uploading {
             Some(ui.upload_progress.clamp(0.0, 1.0))
+        } else if ui.phase == ExportPhase::Done {
+            Some(1.0)
         } else if ui.total_frames == 0 {
             None
         } else {
@@ -5197,6 +5200,39 @@ mod tests {
                 "{label} text width {text_width:?} exceeds cell width {:?}",
                 stat.size.width
             );
+        }
+    }
+
+    #[test]
+    fn the_last_export_progress_is_read_after_the_sender_has_left() {
+        let (sender, receiver) = flume::unbounded();
+        sender.send((99, 100)).unwrap();
+        assert_eq!(super::latest_progress(&receiver), (Some((99, 100)), false));
+        assert_eq!(super::latest_progress(&receiver), (None, false));
+        sender.send((100, 100)).unwrap();
+        drop(sender);
+        assert_eq!(super::latest_progress(&receiver), (Some((100, 100)), true));
+    }
+
+    #[test]
+    fn an_export_that_ends_between_two_looks_keeps_its_last_progress() {
+        for _ in 0..2000 {
+            let (sender, receiver) = flume::unbounded();
+            let export = std::thread::spawn(move || {
+                for rendered in 1..=100 {
+                    sender.send(rendered).unwrap();
+                }
+            });
+            let mut shown = 0;
+            loop {
+                let (latest, ended) = super::latest_progress(&receiver);
+                shown = latest.unwrap_or(shown);
+                if ended {
+                    break;
+                }
+            }
+            export.join().unwrap();
+            assert_eq!(shown, 100);
         }
     }
 
