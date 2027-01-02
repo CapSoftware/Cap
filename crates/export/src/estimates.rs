@@ -196,7 +196,7 @@ async fn estimate(
     }) {
         return Err("An export clip is still preparing".into());
     }
-    let total_frames = (duration * f64::from(settings.fps())).ceil() as u32;
+    let total_frames = cap_rendering::frame_count(duration, settings.fps());
     let key = estimate_key(&editor.project_path, &mut project, &settings, turbo)?;
     if let Ok(cache) = CACHE.lock()
         && let Some(cached) = cache

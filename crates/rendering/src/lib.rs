@@ -1440,7 +1440,7 @@ pub async fn render_video_to_channel(
 
     let duration = get_duration(recordings, recording_meta, meta, project);
 
-    let total_frames = (fps as f64 * duration).ceil() as u32;
+    let total_frames = frame_count(duration, fps);
     let selection = selection.into();
     let frame_windows = selection.windows(total_frames);
 
@@ -2047,7 +2047,7 @@ pub async fn render_video_to_channel_nv12(
 
     let duration = get_duration(recordings, recording_meta, meta, project);
 
-    let total_frames = (fps as f64 * duration).ceil() as u32;
+    let total_frames = frame_count(duration, fps);
     let frame_windows = frame_windows
         .unwrap_or_else(|| FrameWindows::all(total_frames))
         .clamped_to(total_frames);
@@ -3124,6 +3124,15 @@ pub fn get_duration(
         tracing::debug!(max_duration, "Using recording duration without timeline");
         max_duration
     }
+}
+
+const FRAME_COUNT_TOLERANCE: f64 = 1e-6;
+
+/// Frames an export renders for a timeline of `duration` seconds. A duration
+/// that is a whole number of frames up to floating-point noise, as every trim
+/// between frame times is, must not render the following frame as well.
+pub fn frame_count(duration: f64, fps: u32) -> u32 {
+    (f64::from(fps) * duration - FRAME_COUNT_TOLERANCE).ceil() as u32
 }
 
 pub struct RenderVideoConstants {
@@ -6426,6 +6435,31 @@ impl ProjectUniforms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trim_between_frame_times_renders_exactly_those_frames() {
+        for fps in [24, 25, 30, 60] {
+            let frame = f64::from(fps).recip();
+            for first in 0..240u32 {
+                for length in 1..=90u32 {
+                    let duration = f64::from(first + length) * frame - f64::from(first) * frame;
+                    assert_eq!(
+                        frame_count(duration, fps),
+                        length,
+                        "{first}+{length} at {fps}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_partial_frame_still_renders_a_whole_one() {
+        assert_eq!(frame_count(0.0, 30), 0);
+        assert_eq!(frame_count(1.0 / 30.0 + 0.001, 30), 2);
+        assert_eq!(frame_count(0.001, 60), 1);
+        assert_eq!(frame_count(2.0, 30), 60);
+    }
 
     #[test]
     fn path_blur_kernel_runs_only_for_new_screen_motion() {

@@ -3,7 +3,9 @@
 //! Written for the tests from the project's documented rules, not by calling
 //! the production mapping:
 //! - Output frame `i` at `fps` is output time `i / fps`; an export has
-//!   `ceil(fps * duration)` frames.
+//!   `ceil(fps * duration)` frames, where a `fps * duration` within
+//!   `FRAME_COUNT_TOLERANCE` of a whole number counts as that number (a trim
+//!   between frame times is a whole number of frames up to float noise).
 //! - Timeline segments play back to back; segment `k` covers
 //!   `(end - start) / timescale` output seconds and maps output time `u`
 //!   inside it to recording time `start + u * timescale`. A clip transition
@@ -41,6 +43,8 @@ use crate::{
 const MIN_TRANSITION: f64 = 0.05;
 const BOUNDARY_EPSILON: f64 = 1e-9;
 const SLOT_EPSILON: f64 = 2e-3;
+/// Frames of float noise `output_frames` ignores, as the export does.
+const FRAME_COUNT_TOLERANCE: f64 = 1e-6;
 
 #[derive(Clone, Debug)]
 struct ModelSegment {
@@ -272,7 +276,7 @@ impl ReferenceModel {
     }
 
     pub fn output_frames(&self, fps: u32) -> u32 {
-        (f64::from(fps) * self.duration()).ceil() as u32
+        (f64::from(fps) * self.duration() - FRAME_COUNT_TOLERANCE).ceil() as u32
     }
 
     fn map(&self, t: f64) -> Option<Mapping> {

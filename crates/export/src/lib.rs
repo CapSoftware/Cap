@@ -751,7 +751,7 @@ impl ExporterBase {
             &self.project_config,
         );
 
-        (fps as f64 * duration).ceil() as u32
+        cap_rendering::frame_count(duration, fps)
     }
 
     pub fn builder(project_path: PathBuf) -> ExporterBuilder {
