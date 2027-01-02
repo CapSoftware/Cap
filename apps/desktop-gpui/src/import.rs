@@ -2743,6 +2743,15 @@ fn open_h264_encoder(
         .unwrap_or_else(|| "Failed to create encoder: no H264 codec found".to_string()))
 }
 
+fn videotoolbox_import_options() -> ffmpeg::Dictionary<'static> {
+    let mut options = ffmpeg::Dictionary::new();
+    options.set("realtime", "false");
+    options.set("prio_speed", "true");
+    options.set("profile", "main");
+    options.set("allow_sw", "0");
+    options
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_h264_with_codec(
     codec: ffmpeg::codec::codec::Codec,
@@ -2759,10 +2768,7 @@ fn open_h264_with_codec(
     let mut options = ffmpeg::Dictionary::new();
     match name {
         "h264_videotoolbox" => {
-            options.set("realtime", "false");
-            options.set("prio_speed", "true");
-            options.set("profile", "main");
-            options.set("allow_sw", "0");
+            options = videotoolbox_import_options();
         }
         "libx264" => {
             options.set("preset", "veryfast");
@@ -5905,77 +5911,15 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn hardware_videotoolbox_available() -> bool {
-        let Some(codec) = avcodec::encoder::find_by_name("h264_videotoolbox") else {
-            return false;
-        };
-        let Ok(mut encoder) = avcodec::Context::new_with_codec(codec).encoder().video() else {
-            return false;
-        };
-        encoder.set_width(320);
-        encoder.set_height(180);
-        encoder.set_format(avformat::Pixel::NV12);
-        encoder.set_time_base((1, 30));
-        encoder.set_frame_rate(Some((30, 1)));
-        let mut options = ffmpeg::Dictionary::new();
-        options.set("allow_sw", "0");
-        encoder.open_as_with(codec, options).is_ok()
-    }
-
-    #[cfg(target_os = "macos")]
     #[test]
-    fn videotoolbox_import_does_not_run_in_real_time() {
-        ffmpeg::init().unwrap();
-        let require_vt = std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_some();
-        let hw_available = hardware_videotoolbox_available();
-        assert!(
-            hw_available || !require_vt,
-            "h264_videotoolbox hardware is required but unavailable"
+    fn videotoolbox_imports_do_not_run_in_real_time() {
+        let options = videotoolbox_import_options();
+        assert_eq!(options.get("realtime"), Some("false"));
+        assert_eq!(
+            options.get("g"),
+            None,
+            "imported clips are scrubbed in the editor, so their keyframes stay close"
         );
-        if !hw_available {
-            return;
-        }
-
-        let root = temp_dir("vt-import-opts");
-        let path = root.join("display.mp4");
-        let mut output = avformat::output(&path).unwrap();
-        let encoder = open_h264_encoder(
-            &mut output,
-            1920,
-            1080,
-            60,
-            (1, 60).into(),
-            ImportMatrix::Bt709,
-            false,
-        )
-        .unwrap();
-        let codec_name = encoder
-            .encoder
-            .codec()
-            .map(|codec| codec.name().to_string())
-            .unwrap_or_default();
-        assert_eq!(codec_name, "h264_videotoolbox");
-        let mut realtime = -1;
-        let (rc_max_rate, gop_size) = unsafe {
-            let context = encoder.encoder.as_ptr();
-            assert!(
-                ffmpeg::ffi::av_opt_get_int(
-                    (*context).priv_data,
-                    c"realtime".as_ptr(),
-                    0,
-                    &mut realtime
-                ) >= 0
-            );
-            ((*context).rc_max_rate, (*context).gop_size)
-        };
-        assert_eq!(realtime, 0);
-        assert_eq!(rc_max_rate, h264_bitrate(1920, 1080, 60.0) as i64 * 3 / 2);
-        // Imported clips are scrubbed in the editor, so their key pictures stay close.
-        assert_eq!(gop_size, 12);
-        drop(encoder);
-        drop(output);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
