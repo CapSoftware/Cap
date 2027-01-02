@@ -473,6 +473,31 @@ pub fn click_sounds_enabled(project: &ProjectConfiguration) -> bool {
 /// How long a key added by hand is held down before it springs back.
 const MANUAL_KEY_HOLD_SECS: f64 = 0.085;
 
+fn manual_key_window<'a, 'clip>(
+    windows: &'a [ClipWindow<'clip>],
+    ordered: bool,
+    edited: f64,
+) -> Option<&'a ClipWindow<'clip>> {
+    if ordered {
+        // An overlap still belongs to the outgoing clip until its exclusive end.
+        let index = windows.partition_point(|window| window.edited_end <= edited);
+        windows
+            .get(index)
+            .filter(|window| window.edited_start <= edited && edited < window.edited_end)
+    } else {
+        windows
+            .iter()
+            .find(|window| window.edited_start <= edited && edited < window.edited_end)
+    }
+}
+
+fn ordered_key_windows(windows: &[ClipWindow<'_>]) -> bool {
+    windows.len() >= 16
+        && windows.windows(2).all(|pair| {
+            pair[0].edited_start <= pair[1].edited_start && pair[0].edited_end <= pair[1].edited_end
+        })
+}
+
 /// Every key and click sound the edited timeline plays, sorted by output
 /// time. Recording time maps to output time exactly as the keyboard track
 /// does, so sounds stay on the frames that show them through cuts, speed
@@ -637,6 +662,7 @@ pub fn input_sound_events(
     // text strikes them, each key down and back up, over whatever clip lies
     // beneath (silent where that clip is).
     if keys {
+        let ordered = std::cell::LazyCell::new(|| ordered_key_windows(&windows));
         for (index, segment) in timeline
             .keyboard_segments
             .iter()
@@ -677,17 +703,13 @@ pub fn input_sound_events(
                 let edited = down - crate::configuration::held_time_before(&holds, down);
                 // A closing title starts at the clips' exclusive end and holds
                 // their last instant, as `get_frame_mapping` has it.
-                let Some(window) = windows
-                    .iter()
-                    .find(|window| window.edited_start <= edited && edited < window.edited_end)
-                    .or_else(|| {
-                        windows.last().filter(|last| {
-                            crate::configuration::active_hold_window(&holds, down).is_some()
-                                && (edited - last.edited_end).abs()
-                                    <= crate::configuration::CLOSING_HOLD_TOLERANCE
-                        })
+                let Some(window) = manual_key_window(&windows, *ordered, edited).or_else(|| {
+                    windows.last().filter(|last| {
+                        crate::configuration::active_hold_window(&holds, down).is_some()
+                            && (edited - last.edited_end).abs()
+                                <= crate::configuration::CLOSING_HOLD_TOLERANCE
                     })
-                else {
+                }) else {
                     continue;
                 };
                 if window.clip.speed_audio_muted() {

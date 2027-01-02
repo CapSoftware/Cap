@@ -990,6 +990,36 @@ fn assert_times(actual: &[f64], expected: &[f64]) {
 }
 
 #[test]
+#[ignore = "release benchmark"]
+fn bench_manual_key_sounds() {
+    let mut project = one_clip(true);
+    let timeline = project.timeline.as_mut().unwrap();
+    timeline.segments = (0..4096)
+        .map(|i| crate::TimelineSegment {
+            start: f64::from(i),
+            end: f64::from(i + 1),
+            timescale: 1.,
+            ..Default::default()
+        })
+        .collect();
+    timeline.keyboard_segments = (0..1024)
+        .map(|i| {
+            let start = f64::from(i * 4);
+            manual(&i.to_string(), start, start + 3., "show example")
+        })
+        .collect();
+    let mut runs = [std::time::Duration::ZERO; 7];
+    for run in &mut runs {
+        let start = std::time::Instant::now();
+        let events = input_sound_events(std::hint::black_box(&project), &[]);
+        *run = start.elapsed();
+        assert_eq!(events.len(), 1024 * 12 * 2);
+    }
+    runs.sort_unstable();
+    eprintln!("manual key sounds median {:?}", runs[3]);
+}
+
+#[test]
 fn only_the_keyboard_segment_on_screen_makes_sound_where_two_overlap() {
     let keyboard = KeyboardEvents {
         presses: [3_000.0, 4_050.0, 6_000.0]
@@ -1187,4 +1217,40 @@ fn a_shift_shortcut_added_by_hand_sounds_once_per_key() {
         );
         assert_eq!(key_times(&events, false).len(), 2, "{typed}");
     }
+}
+
+#[test]
+fn manual_sound_lookup_keeps_outgoing_crossfade_volume_and_exclusive_ends() {
+    let mut project = one_clip(true);
+    let timeline = project.timeline.as_mut().unwrap();
+    timeline.segments = (0..40)
+        .map(|i| crate::TimelineSegment {
+            end: 2.,
+            timescale: 1.,
+            volume: Some(if i % 2 == 0 { 0.25 } else { 1. }),
+            ..Default::default()
+        })
+        .collect();
+    timeline.transitions = vec![crate::ClipTransition {
+        segment_index: 1,
+        kind: crate::ClipTransitionType::CrossFade,
+        duration: 0.5,
+    }];
+    timeline.keyboard_segments = vec![manual("a", 1.75, 1.9, "a"), manual("b", 2., 2.2, "b")];
+    let mut windows = clip_windows(timeline);
+    assert!(ordered_key_windows(&windows));
+    for tick in -1..=650 {
+        let edited = f64::from(tick) / 8.;
+        assert_eq!(
+            manual_key_window(&windows, true, edited).map(|window| window.index),
+            manual_key_window(&windows, false, edited).map(|window| window.index)
+        );
+    }
+    windows.reverse();
+    assert!(!ordered_key_windows(&windows));
+    let events = input_sound_events(&project, &[]);
+    assert_eq!(
+        events.iter().map(|event| event.gain).collect::<Vec<_>>(),
+        [0.25, 0.25, 1., 1.]
+    );
 }
