@@ -15,6 +15,7 @@ import type { VideoMetadata } from "@cap/database/types";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { serverEnv } from "@cap/env";
 import { userIsPro } from "@cap/utils";
+import { defaultTitleDate, VISITOR_TIME_ZONE_HEADER } from "@cap/utils/helpers";
 import { makeCurrentUserLayer, Storage, Videos } from "@cap/web-backend";
 import { Organisation, Video } from "@cap/web-domain";
 import { and, count, eq, lte } from "drizzle-orm";
@@ -144,10 +145,10 @@ app.get(
 			});
 
 			const date = new Date();
-			const formattedDate = `${date.getDate()} ${date.toLocaleString(
-				"default",
-				{ month: "long" },
-			)} ${date.getFullYear()}`;
+			const formattedDate = defaultTitleDate(
+				c.req.header(VISITOR_TIME_ZONE_HEADER),
+				date,
+			);
 
 			if (videoId !== undefined) {
 				const [video] = await db()
