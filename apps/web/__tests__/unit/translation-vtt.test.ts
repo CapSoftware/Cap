@@ -81,7 +81,9 @@ describe("translation VTT completeness", () => {
 		const cached = withSourceFingerprint(source, translated);
 		if (!cached) throw new Error("Expected cache body");
 
-		expect(readCachedTranslation(source, cached)).toBe(translated);
+		expect(readCachedTranslation(source, cached)?.translatedVtt).toBe(
+			translated,
+		);
 		expect(
 			readCachedTranslation(source.replace("See you soon", "Bye"), cached),
 		).toBeNull();

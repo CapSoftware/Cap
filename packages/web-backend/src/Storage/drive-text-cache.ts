@@ -22,16 +22,18 @@ export const isCacheableDriveTextKey = (key: string) => key.endsWith(".vtt");
 // (randomly salted, encrypted) URL on the row, copies get a new file id and
 // recovery rewrites the row, so any write gives a new version. The TTL only bounds
 // edits made directly in Google Drive, which Cap cannot see.
+export const driveObjectVersion = (object: StorageObjectRow) =>
+	JSON.stringify([
+		object.id,
+		object.providerObjectId,
+		object.uploadSessionUrl,
+		object.uploadStatus,
+		object.contentLength,
+		object.updatedAt.getTime(),
+	]);
+
 export const driveTextVersion = (object: StorageObjectRow) =>
-	object.uploadStatus === "complete"
-		? JSON.stringify([
-				object.id,
-				object.providerObjectId,
-				object.uploadSessionUrl,
-				object.contentLength,
-				object.updatedAt.getTime(),
-			])
-		: null;
+	object.uploadStatus === "complete" ? driveObjectVersion(object) : null;
 
 const cacheKey = (integrationId: string, key: string) =>
 	`${integrationId}\u0000${key}`;

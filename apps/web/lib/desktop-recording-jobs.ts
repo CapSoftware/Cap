@@ -317,6 +317,17 @@ export async function ensureSegmentProcessingJob({
 					.update(videoProcessingJobs)
 					.set(job)
 					.where(eq(videoProcessingJobs.videoId, videoId));
+				if (replacesArtifact && verification.artifact.kind === "segments") {
+					await tx
+						.update(videos)
+						.set({ transcriptionStatus: null })
+						.where(
+							and(
+								eq(videos.id, videoId),
+								eq(videos.transcriptionStatus, "COMPLETE"),
+							),
+						);
+				}
 			}
 			const upload = {
 				phase: "processing" as const,

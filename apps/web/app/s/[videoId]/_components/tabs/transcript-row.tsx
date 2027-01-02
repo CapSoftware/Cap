@@ -1,5 +1,5 @@
 import { Edit3, LoaderCircle } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, type RefObject, useState } from "react";
 import type { TranscriptEntry } from "../utils/parse-transcript-vtt";
 
 export const TranscriptRow = memo(function TranscriptRow({
@@ -55,24 +55,27 @@ export const TranscriptRow = memo(function TranscriptRow({
 });
 
 export function TranscriptEditor({
-	entry,
+	draft,
 	isSaving,
 	onSave,
 	onCancel,
 }: {
-	entry: TranscriptEntry;
+	draft: RefObject<string>;
 	isSaving: boolean;
 	onSave: (text: string) => Promise<void>;
 	onCancel: () => void;
 }) {
-	const [editText, setEditText] = useState(entry.text);
+	const [editText, setEditText] = useState(() => draft.current);
 
 	return (
 		<div className="min-w-0 flex-1 py-2">
 			<textarea
 				disabled={isSaving}
 				value={editText}
-				onChange={(e) => setEditText(e.target.value)}
+				onChange={(e) => {
+					draft.current = e.target.value;
+					setEditText(draft.current);
+				}}
 				className="w-full resize-none rounded-lg border border-gray-4 bg-gray-1 p-2.5 text-[13px] leading-[22px] text-gray-12 outline-none transition placeholder:text-gray-8 focus:border-blue-500/60 focus:ring-2 focus:ring-blue-500/20"
 				rows={Math.max(2, Math.ceil(editText.length / 60))}
 				onClick={(e) => e.stopPropagation()}

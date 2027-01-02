@@ -33,6 +33,7 @@ import {
 	GoogleDriveRequestError,
 	type GoogleDriveTokenStore,
 	getGoogleDriveFileMetadata,
+	getGoogleDriveObjectChecksums,
 	getGoogleDriveObjectResponse,
 	getGoogleDriveObjectText,
 	getGoogleDriveRecordingDownload,
@@ -612,6 +613,12 @@ const parseGoogleDriveContentLength = (file: GoogleDriveFile) => {
 	return Number.isFinite(contentLength) ? contentLength : null;
 };
 
+const parseGoogleDriveModifiedTime = (file: GoogleDriveFile) => {
+	if (!file.modifiedTime) return undefined;
+	const modifiedAt = Date.parse(file.modifiedTime);
+	return Number.isFinite(modifiedAt) ? new Date(modifiedAt) : undefined;
+};
+
 const parseObjectKeyVideoId = (key: string) =>
 	parseVideoIdFromObjectKey(key).pipe(
 		Option.map((id) => id as Video.VideoId),
@@ -1048,6 +1055,16 @@ const makeGoogleDriveAccess = ({
 					};
 				}),
 			),
+		getObjectChecksums: (keys: readonly [string, string]) =>
+			mapStorageError(
+				getGoogleDriveObjectChecksums({
+					repo,
+					integrationId,
+					config,
+					keys,
+					tokenStore,
+				}),
+			),
 		headObject: (key: string) =>
 			getObjectRecord(key).pipe(
 				Effect.flatMap((object) =>
@@ -1061,6 +1078,7 @@ const makeGoogleDriveAccess = ({
 									: (object.contentLength ?? undefined),
 								ContentType:
 									metadata.mimeType ?? object.contentType ?? undefined,
+								LastModified: parseGoogleDriveModifiedTime(metadata),
 								Metadata: object.metadata ?? undefined,
 								ETag: metadata.version
 									? `"${metadata.id}:${metadata.version}"`
@@ -1245,6 +1263,8 @@ function withPublishedRecordingOutput<
 	};
 	if (access.provider === "googleDrive") {
 		return Object.assign({}, access, shared, {
+			getObjectChecksums: ([first, second]: readonly [string, string]) =>
+				access.getObjectChecksums([resolve(first), resolve(second)]),
 			getInternalDownload: (
 				key: string,
 				verification: { objectIdentity?: string; signal?: AbortSignal },

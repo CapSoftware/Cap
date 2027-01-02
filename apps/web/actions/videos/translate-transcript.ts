@@ -1,27 +1,34 @@
 "use server";
 
 import { db } from "@cap/database";
-import { videos } from "@cap/database/schema";
+import { videoProcessingJobs, videos } from "@cap/database/schema";
 import { provideOptionalAuth, Storage, VideosPolicy } from "@cap/web-backend";
-import { Policy, type Video } from "@cap/web-domain";
+import { Policy, Video } from "@cap/web-domain";
 import { generateText } from "ai";
 import { eq } from "drizzle-orm";
 import { Effect, Exit, Option } from "effect";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { runWithAiProviders } from "@/lib/ai/run";
-import { hasCurrentCaptions } from "@/lib/current-captions";
+import {
+	getCaptionReuploadKey,
+	hasCurrentCaptions,
+} from "@/lib/current-captions";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import * as EffectRuntime from "@/lib/server";
 import { runPromise } from "@/lib/server";
+import { isStorageObjectNotFound } from "@/lib/storage-not-found";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import {
+	isLanguageCode,
 	type LanguageCode,
 	SUPPORTED_LANGUAGES,
 } from "./translation-languages";
 import {
+	hasTranscriptCues,
 	isCompleteTranslation,
 	joinTranslationChunks,
 	readCachedTranslation,
+	readStandaloneTranslation,
 	sourceDigest,
 	splitTranslationChunks,
 	withSourceFingerprint,
@@ -35,6 +42,9 @@ interface TranslateResult {
 	rateLimited?: boolean;
 }
 
+// Drive can spend 30 seconds honoring Retry-After on each object.
+const withRecordingReadTimeout = Effect.timeout("40 seconds");
+
 export async function translateTranscript(
 	videoId: Video.VideoId,
 	targetLanguage: LanguageCode,
@@ -46,17 +56,10 @@ export async function translateTranscript(
 		};
 	}
 
-	if (!SUPPORTED_LANGUAGES[targetLanguage]) {
+	if (!isLanguageCode(targetLanguage)) {
 		return {
 			success: false,
 			message: "Unsupported language",
-		};
-	}
-
-	if (!isAiConfigured()) {
-		return {
-			success: false,
-			message: "Translation service not configured",
 		};
 	}
 
@@ -68,7 +71,17 @@ export async function translateTranscript(
 		const videosPolicy = yield* VideosPolicy;
 
 		return yield* Effect.promise(() =>
-			db().select({ video: videos }).from(videos).where(eq(videos.id, videoId)),
+			db()
+				.select({
+					video: videos,
+					manifestSha256: videoProcessingJobs.manifestSha256,
+				})
+				.from(videos)
+				.leftJoin(
+					videoProcessingJobs,
+					eq(videoProcessingJobs.videoId, videos.id),
+				)
+				.where(eq(videos.id, videoId)),
 		).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
@@ -82,27 +95,285 @@ export async function translateTranscript(
 		return { success: false, message: "Video not found" };
 	}
 
-	const { video } = query[0];
+	const { video, manifestSha256: jobManifest } = query[0];
+
+	if (video.transcriptionStatus !== "COMPLETE") {
+		return { success: false, message: "Transcript is not ready yet" };
+	}
 
 	const storedVideo = decodeStorageVideo(video);
 	const [bucket] =
 		await Storage.getAccessForVideo(storedVideo).pipe(runPromise);
 
-	const captionsKey = `${video.ownerId}/${videoId}/transcription.vtt`;
-	const originalVtt = (await hasCurrentCaptions(
-		storedVideo,
-		captionsKey,
-		bucket.headObject,
-	).pipe(runPromise))
-		? await bucket.getObject(captionsKey).pipe(runPromise)
-		: Option.none<string>();
+	// The desktop client can replace the manifest before recording-complete updates the job.
+	const liveSegments =
+		video.source.type === "desktopSegments"
+			? new Video.SegmentsSource({ videoId, ownerId: video.ownerId })
+			: null;
+	const readLiveManifest = liveSegments
+		? bucket.getObject(liveSegments.getManifestKey()).pipe(
+				Effect.retry({ times: 1 }),
+				// Drive must finish releasing a refresh lease even if the caller stops waiting.
+				Effect.disconnect,
+				Effect.map((manifest) =>
+					Option.isSome(manifest) ? sourceDigest(manifest.value) : null,
+				),
+			)
+		: null;
+	const initialManifest =
+		!jobManifest && readLiveManifest
+			? await EffectRuntime.runPromiseExit(
+					readLiveManifest.pipe(withRecordingReadTimeout),
+				)
+			: Exit.succeed(jobManifest);
+	if (Exit.isFailure(initialManifest)) {
+		console.warn(
+			"[translateTranscript] Failed to read the live manifest:",
+			initialManifest.cause,
+		);
+		return TRANSLATION_FAILED;
+	}
+	const manifestSha256 = initialManifest.value;
+	if (liveSegments && manifestSha256 === null) return TRANSLATION_FAILED;
 
-	if (Option.isNone(originalVtt)) {
-		return { success: false, message: "Original transcript not found" };
+	const readRecording = Effect.tryPromise(async () => {
+		const [row] = await db()
+			.select({
+				video: {
+					ownerId: videos.ownerId,
+					bucket: videos.bucket,
+					storageIntegrationId: videos.storageIntegrationId,
+					transcriptionStatus: videos.transcriptionStatus,
+					source: videos.source,
+				},
+				...(video.source.type === "desktopSegments" && {
+					metadata: videos.metadata,
+					manifestSha256: videoProcessingJobs.manifestSha256,
+				}),
+			})
+			.from(videos)
+			.leftJoin(videoProcessingJobs, eq(videoProcessingJobs.videoId, videos.id))
+			.where(eq(videos.id, videoId));
+		const current = row?.video;
+		if (
+			!current ||
+			current.ownerId !== video.ownerId ||
+			current.bucket !== video.bucket ||
+			current.storageIntegrationId !== video.storageIntegrationId ||
+			current.transcriptionStatus !== "COMPLETE" ||
+			(video.source.type === "desktopSegments" &&
+				row.manifestSha256 &&
+				row.manifestSha256 !== manifestSha256)
+		)
+			return null;
+		if (liveSegments && current.source.type !== "desktopSegments") {
+			const receipt = row.metadata?.desktopRecordingUpload;
+			if (
+				current.source.type !== "desktopMP4" ||
+				manifestSha256 === null ||
+				receipt?.artifact.kind !== "segments" ||
+				receipt.artifact.manifestSha256 !== manifestSha256 ||
+				receipt.outputKey !== current.source.outputKey
+			)
+				return null;
+		}
+		return row;
+	});
+
+	const prefix = `${video.ownerId}/${videoId}/transcription`;
+	const originalKey = `${prefix}.vtt`;
+	const pollRecording = (waitingFor: "original" | "segments") =>
+		Effect.gen(function* () {
+			for (;;) {
+				yield* Effect.sleep("2 seconds");
+				const poll = yield* readRecording.pipe(
+					Effect.tapError((error) =>
+						Effect.logWarning("Failed to check recording publication", error),
+					),
+					Effect.option,
+				);
+				if (Option.isNone(poll)) continue;
+				if (!poll.value) return "changed" as const;
+				if (
+					waitingFor === "segments" &&
+					poll.value.video.source.type !== "desktopSegments"
+				)
+					return "published" as const;
+			}
+		});
+
+	const originalMatches = bucket.getObject(originalKey).pipe(
+		Effect.disconnect,
+		withRecordingReadTimeout,
+		Effect.map(
+			(latest) => Option.getOrNull(latest) === Option.getOrNull(originalVtt),
+		),
+	);
+	const matchesDriveOriginal = (checksum: string | null) => {
+		if (checksum === null) return Option.isNone(originalVtt);
+		if (Option.isNone(originalVtt)) return false;
+		// Response.text() strips the optional WebVTT BOM, but Drive hashes the raw bytes.
+		return (
+			checksum === sourceDigest(originalVtt.value) ||
+			checksum === sourceDigest(`\uFEFF${originalVtt.value}`)
+		);
+	};
+	const confirmPublishedOriginal = Effect.gen(function* () {
+		if (bucket.provider === "googleDrive") {
+			const checksum = yield* bucket.headObject(originalKey).pipe(
+				Effect.map((head) => head.RecordingContentSHA256),
+				Effect.disconnect,
+				withRecordingReadTimeout,
+				Effect.catchAll((error) =>
+					isStorageObjectNotFound(error)
+						? Effect.succeed(null)
+						: Effect.logWarning("Failed to read Drive checksum", error).pipe(
+								Effect.as(undefined),
+							),
+				),
+			);
+			if (checksum !== undefined) return matchesDriveOriginal(checksum);
+		}
+		return yield* originalMatches;
+	});
+
+	const verifyLiveFiles = Effect.gen(function* () {
+		if (!readLiveManifest || !liveSegments) return null;
+		const manifest = yield* Effect.exit(
+			readLiveManifest.pipe(withRecordingReadTimeout),
+		);
+		if (Exit.isFailure(manifest)) return manifest;
+		if (manifest.value !== null && manifest.value !== manifestSha256)
+			return "changed" as const;
+
+		// A retry must refresh both checksums. Two independent requests can
+		// return the pre-edit transcript and the post-edit manifest.
+		if (bucket.provider === "googleDrive") {
+			const manifestKey = liveSegments.getManifestKey();
+			const checksums = yield* bucket
+				.getObjectChecksums([manifestKey, originalKey])
+				.pipe(
+					Effect.catchAll((error) =>
+						Effect.logWarning("Failed to read Drive checksums", error).pipe(
+							Effect.as(undefined),
+						),
+					),
+				);
+			const [recording, original] = checksums ?? [];
+			if (
+				original !== undefined &&
+				!matchesDriveOriginal(original?.sha256 ?? null)
+			)
+				return "changed" as const;
+			if (recording && recording.sha256 !== manifestSha256)
+				return "changed" as const;
+			// A mismatch always proves a change. A match proves both files were
+			// current when Drive listed them, unless a write overlapped the listing.
+			if (recording?.settled && (original === null || original?.settled))
+				return Exit.succeed(recording.sha256);
+		}
+		if (!(yield* originalMatches)) return "changed" as const;
+		return yield* Effect.exit(readLiveManifest.pipe(withRecordingReadTimeout));
+	});
+
+	const verifySegments = Effect.gen(function* () {
+		const original = yield* Effect.raceFirst(
+			originalMatches,
+			pollRecording("original"),
+		);
+		if (original !== true) return "changed" as const;
+		const verified = yield* Effect.raceFirst(
+			verifyLiveFiles,
+			pollRecording("segments"),
+		);
+		if (verified === "changed" || !verified) return verified;
+		if (
+			verified !== "published" &&
+			Exit.isSuccess(verified) &&
+			verified.value !== null
+		)
+			return verified.value === manifestSha256
+				? verified
+				: ("changed" as const);
+
+		// Publication proves which segments produced the MP4. It does not
+		// cover transcript edits made while the manifest was in flight.
+		const matches = yield* Effect.raceFirst(
+			confirmPublishedOriginal,
+			pollRecording("original"),
+		);
+		return matches === true ? verified : ("changed" as const);
+	});
+
+	const isCurrentRecording = () =>
+		Effect.gen(function* () {
+			const liveManifest = liveSegments ? yield* verifySegments : null;
+			if (liveManifest === "changed") return false;
+			const row = yield* readRecording.pipe(withRecordingReadTimeout);
+			if (!row) return false;
+			const current = row.video;
+
+			if (liveSegments) {
+				if (current.source.type === "desktopMP4") return true;
+				if (!liveManifest || liveManifest === "published") return false;
+				if (Exit.isFailure(liveManifest))
+					return yield* Effect.failCause(liveManifest.cause);
+				return liveManifest.value === manifestSha256;
+			}
+
+			return (
+				current.source.type === video.source.type &&
+				("outputKey" in current.source
+					? current.source.outputKey
+					: undefined) === storedVideo.source.outputKey
+			);
+		}).pipe(runPromise);
+
+	const confirmRecording = async (
+		result: TranslateResult,
+	): Promise<TranslateResult> => {
+		if (!result.success) return result;
+		try {
+			return (await isCurrentRecording()) ? result : TRANSCRIPT_CHANGED;
+		} catch (error) {
+			console.warn("[translateTranscript] Failed to confirm recording:", error);
+			return TRANSLATION_FAILED;
+		}
+	};
+
+	const readCurrentVtt = (key: string) =>
+		hasCurrentCaptions(storedVideo, key, bucket.headObject).pipe(
+			Effect.flatMap((current) =>
+				current ? bucket.getObject(key) : Effect.succeed(Option.none<string>()),
+			),
+			runPromise,
+		);
+	const reuploadKey = getCaptionReuploadKey(storedVideo);
+	const translatedKey = `${prefix}.${targetLanguage}.vtt`;
+	const originalVtt = await readCurrentVtt(originalKey);
+	if (Option.isNone(originalVtt) || !hasTranscriptCues(originalVtt.value)) {
+		const saved = await readCurrentVtt(translatedKey);
+		const translatedVtt = Option.isSome(saved)
+			? readStandaloneTranslation(saved.value, reuploadKey)
+			: null;
+		return translatedVtt
+			? confirmRecording({
+					success: true,
+					translatedVtt,
+					message: "Retrieved saved translation",
+				})
+			: { success: false, message: "Original transcript not found" };
 	}
 
-	const digest = sourceDigest(originalVtt.value);
-	const pairKey = `${videoId}:${targetLanguage}:${digest}`;
+	const source = originalVtt.value;
+	const digest = sourceDigest(source);
+	const pairKey = JSON.stringify([
+		translatedKey,
+		video.bucket,
+		video.storageIntegrationId,
+		reuploadKey ?? manifestSha256,
+		digest,
+	]);
 	const running = translationsInFlight.get(pairKey);
 	if (running) return waitForRunningTranslation(running);
 
@@ -110,11 +381,19 @@ export async function translateTranscript(
 		bucket,
 		pairKey,
 		digest,
-		source: originalVtt.value,
+		source,
+		reuploadKey,
+		canWrite: async () => {
+			if (readLiveManifest) return isCurrentRecording();
+			const current = await bucket.getObject(originalKey).pipe(runPromise);
+			return Option.contains(current, source) && isCurrentRecording();
+		},
 		targetLanguage,
-		translatedKey: `${video.ownerId}/${videoId}/transcription.${targetLanguage}.vtt`,
+		translatedKey,
 		attemptKey: `${video.ownerId}/${videoId}/translation-status/${targetLanguage}.${digest.slice(0, 16)}.json`,
-	}).finally(() => translationsInFlight.delete(pairKey));
+	})
+		.then(confirmRecording)
+		.finally(() => translationsInFlight.delete(pairKey));
 	translationsInFlight.set(pairKey, translation);
 	return translation;
 }
@@ -128,6 +407,8 @@ interface PairTranslation {
 	pairKey: string;
 	digest: string;
 	source: string;
+	reuploadKey?: string;
+	canWrite: () => Promise<boolean>;
 	targetLanguage: LanguageCode;
 	translatedKey: string;
 	attemptKey: string;
@@ -157,6 +438,11 @@ const TRANSLATION_WAIT_POLL_MS = 5 * 1000;
 const TRANSLATION_FAILED: TranslateResult = {
 	success: false,
 	message: "Translation failed",
+};
+
+const TRANSCRIPT_CHANGED: TranslateResult = {
+	success: false,
+	message: "Transcript changed during translation",
 };
 
 const TRANSLATION_IN_PROGRESS: TranslateResult = {
@@ -191,7 +477,11 @@ async function readStoredTranslation(translation: PairTranslation) {
 			.getObject(translation.translatedKey)
 			.pipe(runPromise);
 		return Option.isSome(existing)
-			? readCachedTranslation(translation.source, existing.value)
+			? readCachedTranslation(
+					translation.source,
+					existing.value,
+					translation.reuploadKey,
+				)
 			: null;
 	} catch (e) {
 		console.debug("[translateTranscript] No cached translation found:", e);
@@ -353,14 +643,11 @@ async function translateOnce(
 		if (round > 0) await sleep(TRANSLATION_WAIT_POLL_MS);
 
 		const stored = await readStoredTranslation(translation);
-		if (stored) {
-			return {
-				success: true,
-				translatedVtt: stored,
-				message: "Retrieved cached translation",
-			};
-		}
+		if (stored) return finishTranslation(translation, stored);
 
+		if (!isAiConfigured()) {
+			return { success: false, message: "Translation service not configured" };
+		}
 		if (hasRecentFailure(translation.pairKey)) return TRANSLATION_FAILED;
 
 		const claim = await claimTranslation(translation);
@@ -372,11 +659,7 @@ async function translateOnce(
 			const storedAfterClaim = await readStoredTranslation(translation);
 			if (storedAfterClaim) {
 				await releaseClaim(translation, claim);
-				return {
-					success: true,
-					translatedVtt: storedAfterClaim,
-					message: "Retrieved cached translation",
-				};
+				return finishTranslation(translation, storedAfterClaim);
 			}
 		}
 		if (claim.kind === "owned" || claim.kind === "untracked") {
@@ -404,28 +687,57 @@ async function runTranslation(
 		return TRANSLATION_FAILED;
 	}
 
-	const cacheBody = withSourceFingerprint(translation.source, translatedVtt);
-	if (cacheBody) {
-		try {
-			await translation.bucket
-				.putObject(translation.translatedKey, cacheBody, {
-					contentType: "text/vtt",
-				})
-				.pipe(runPromise);
-		} catch (error) {
-			console.error(
-				"[translateTranscript] Failed to cache translation:",
-				error,
-			);
-		}
-	}
-	await releaseClaim(translation, claim);
+	return finishTranslation(translation, {
+		translatedVtt,
+		kind: "generated",
+	}).finally(() => releaseClaim(translation, claim));
+}
 
-	return {
+async function finishTranslation(
+	translation: PairTranslation,
+	captions: {
+		translatedVtt: string;
+		kind: "cached" | "backfill" | "generated";
+	},
+): Promise<TranslateResult> {
+	const { translatedVtt, kind } = captions;
+	const result = {
 		success: true,
 		translatedVtt,
-		message: "Translation completed",
+		message:
+			kind === "generated"
+				? "Translation completed"
+				: "Retrieved cached translation",
 	};
+	if (kind === "cached") return result;
+
+	try {
+		if (!(await translation.canWrite())) return TRANSCRIPT_CHANGED;
+	} catch (error) {
+		console.warn("[translateTranscript] Failed to recheck transcript:", error);
+		return kind === "backfill" ? result : TRANSLATION_FAILED;
+	}
+
+	const cacheBody = withSourceFingerprint(
+		translation.source,
+		translatedVtt,
+		translation.reuploadKey,
+	);
+	if (cacheBody) {
+		await translation.bucket
+			.putObject(translation.translatedKey, cacheBody, {
+				contentType: "text/vtt",
+			})
+			.pipe(runPromise)
+			.catch((error) => {
+				console.error(
+					"[translateTranscript] Failed to cache translation:",
+					error,
+				);
+			});
+	}
+
+	return result;
 }
 
 async function translateVttContent(

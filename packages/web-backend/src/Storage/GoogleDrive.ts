@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { serverEnv } from "@cap/env";
 import { Storage, type User, type Video } from "@cap/web-domain";
 import { Cause, Effect, Either, Exit, Option, Runtime, Schedule } from "effect";
+import { driveObjectVersion } from "./drive-text-cache.ts";
 import { getGoogleDriveVideoNames } from "./google-drive-names.ts";
 import {
 	getGoogleDriveRecordingIdentity,
@@ -328,6 +329,7 @@ export const exchangeGoogleDriveCode = (code: string) =>
 
 const fetchGoogleDriveAccessToken = async (
 	config: GoogleDriveIntegrationConfig,
+	signal?: AbortSignal,
 ): Promise<GoogleDriveAccessTokenCache> => {
 	const env = serverEnv();
 	if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
@@ -336,6 +338,7 @@ const fetchGoogleDriveAccessToken = async (
 
 	const response = await fetch("https://oauth2.googleapis.com/token", {
 		method: "POST",
+		signal,
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		body: new URLSearchParams({
 			client_id: env.GOOGLE_CLIENT_ID,
@@ -423,46 +426,51 @@ const refreshPersistedGoogleDriveAccessToken = (
 		const leaseExpiresAt = new Date(
 			Date.now() + GOOGLE_DRIVE_TOKEN_REFRESH_LEASE_MS,
 		);
-		const claimed = yield* tokenStore.claimRefreshLease(
-			leaseId,
-			leaseExpiresAt,
+		const refreshed = yield* Effect.acquireUseRelease(
+			tokenStore.claimRefreshLease(leaseId, leaseExpiresAt),
+			(claimed) =>
+				Effect.gen(function* () {
+					if (!claimed) return null;
+					const token = yield* Effect.tryPromise({
+						try: (signal) => fetchGoogleDriveAccessToken(config, signal),
+						catch: (cause) => new Storage.StorageError({ cause }),
+					});
+					const saved = yield* tokenStore.saveAccessTokenCache(leaseId, token);
+					if (!saved) {
+						return yield* readFreshPersistedGoogleDriveAccessToken(
+							tokenStore,
+							cacheKey,
+							invalidAccessToken,
+						);
+					}
+					googleDriveAccessTokenCache.set(cacheKey, token);
+					return token;
+				}),
+			(claimed, exit) =>
+				claimed && Exit.isFailure(exit)
+					? tokenStore.releaseRefreshLease(leaseId).pipe(Effect.ignoreLogged)
+					: Effect.void,
 		);
 
-		if (!claimed) {
-			return yield* readFreshPersistedGoogleDriveAccessToken(
-				tokenStore,
-				cacheKey,
-				invalidAccessToken,
-			).pipe(
-				Effect.retry({
-					times: 8,
-					schedule: Schedule.exponential("100 millis"),
-				}),
-				Effect.catchAll(() =>
-					refreshPersistedGoogleDriveAccessToken(
-						config,
-						tokenStore,
-						cacheKey,
-						invalidAccessToken,
-					),
+		if (refreshed) return refreshed;
+		return yield* readFreshPersistedGoogleDriveAccessToken(
+			tokenStore,
+			cacheKey,
+			invalidAccessToken,
+		).pipe(
+			Effect.retry({
+				times: 8,
+				schedule: Schedule.exponential("100 millis"),
+			}),
+			Effect.catchAll(() =>
+				refreshPersistedGoogleDriveAccessToken(
+					config,
+					tokenStore,
+					cacheKey,
+					invalidAccessToken,
 				),
-			);
-		}
-
-		const token = yield* Effect.tryPromise({
-			try: () => fetchGoogleDriveAccessToken(config),
-			catch: (cause) => new Storage.StorageError({ cause }),
-		}).pipe(Effect.tapError(() => tokenStore.releaseRefreshLease(leaseId)));
-		const saved = yield* tokenStore.saveAccessTokenCache(leaseId, token);
-		if (!saved) {
-			return yield* readFreshPersistedGoogleDriveAccessToken(
-				tokenStore,
-				cacheKey,
-				invalidAccessToken,
-			);
-		}
-		googleDriveAccessTokenCache.set(cacheKey, token);
-		return token;
+			),
+		);
 	});
 
 const loadGoogleDriveAccessToken = (
@@ -1427,66 +1435,95 @@ export const createGoogleDriveResumableUpload = (
 		return uploadUrl;
 	});
 
+const interruptibleDriveRead = <A, E>(
+	read: (signal: AbortSignal) => Effect.Effect<A, E>,
+) =>
+	Effect.suspend(() => {
+		const controller = new AbortController();
+		return read(controller.signal).pipe(
+			Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+		);
+	});
+
 export const getGoogleDriveFileMetadata = (
 	config: GoogleDriveIntegrationConfig,
 	fileId: string,
 	tokenStore?: GoogleDriveTokenStore,
 	signal?: AbortSignal,
 ) =>
-	driveFetch(
-		config,
-		appendSharedDriveCreateParams(
-			`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size,version,md5Checksum,sha256Checksum,headRevisionId,parents,trashed,appProperties,capabilities(canRename)`,
-		),
-		{ signal },
-		tokenStore,
-	).pipe(
-		Effect.flatMap((response) =>
-			Effect.tryPromise({
-				try: () => parseDriveJson<GoogleDriveFile>(response),
-				catch: (cause) => new Storage.StorageError({ cause }),
-			}),
+	interruptibleDriveRead((cancel) =>
+		driveFetch(
+			config,
+			appendSharedDriveCreateParams(
+				`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size,modifiedTime,version,md5Checksum,sha256Checksum,headRevisionId,parents,trashed,appProperties,capabilities(canRename)`,
+			),
+			{ signal: signal ? AbortSignal.any([signal, cancel]) : cancel },
+			tokenStore,
+		).pipe(
+			Effect.flatMap((response) =>
+				Effect.tryPromise({
+					try: () => parseDriveJson<GoogleDriveFile>(response),
+					catch: (cause) => new Storage.StorageError({ cause }),
+				}),
+			),
 		),
 	);
+
+const googleDriveObjectKeyQuery = (key: string) => {
+	const property = getGoogleDriveObjectKeyProperty(key);
+	const legacyQuery = `appProperties has { key='capObjectKey' and value='${escapeDriveQueryValue(key)}' }`;
+	return property.name === "capObjectKey"
+		? legacyQuery
+		: `(${legacyQuery} or appProperties has { key='capObjectKeySha256' and value='${property.value}' })`;
+};
+
+const listGoogleDriveFilesByObjectKeys = (
+	config: GoogleDriveIntegrationConfig,
+	keys: readonly string[],
+	fields: string,
+	tokenStore?: GoogleDriveTokenStore,
+) => {
+	const params = new URLSearchParams({
+		q: `(${keys.map(googleDriveObjectKeyQuery).join(" or ")}) and trashed=false`,
+		fields: `files(id,appProperties,${fields})`,
+		orderBy: "modifiedTime desc",
+		pageSize: "10",
+		spaces: "drive",
+	});
+	return interruptibleDriveRead((signal) =>
+		driveFetch(
+			config,
+			appendSharedDriveListParams(
+				`${DRIVE_API_BASE}/files?${params.toString()}`,
+				config,
+			),
+			{ signal },
+			tokenStore,
+		).pipe(
+			Effect.flatMap((response) =>
+				Effect.tryPromise({
+					try: () => parseDriveJson<GoogleDriveListResponse>(response),
+					catch: (cause) => new Storage.StorageError({ cause }),
+				}),
+			),
+			Effect.map((body) => body.files ?? []),
+		),
+	);
+};
 
 export const findGoogleDriveFileByObjectKey = (
 	config: GoogleDriveIntegrationConfig,
 	key: string,
 	tokenStore?: GoogleDriveTokenStore,
-) => {
-	const property = getGoogleDriveObjectKeyProperty(key);
-	const legacyQuery = `appProperties has { key='capObjectKey' and value='${escapeDriveQueryValue(key)}' }`;
-	const query = [
-		property.name === "capObjectKey"
-			? legacyQuery
-			: `(${legacyQuery} or appProperties has { key='capObjectKeySha256' and value='${property.value}' })`,
-		"trashed=false",
-	].join(" and ");
-	const params = new URLSearchParams({
-		q: query,
-		fields: "files(id,name,mimeType,size,modifiedTime,appProperties)",
-		orderBy: "modifiedTime desc",
-		pageSize: "10",
-		spaces: "drive",
-	});
-
-	return driveFetch(
+) =>
+	listGoogleDriveFilesByObjectKeys(
 		config,
-		appendSharedDriveListParams(
-			`${DRIVE_API_BASE}/files?${params.toString()}`,
-			config,
-		),
-		undefined,
+		[key],
+		"name,mimeType,size,modifiedTime",
 		tokenStore,
 	).pipe(
-		Effect.flatMap((response) =>
-			Effect.tryPromise({
-				try: () => parseDriveJson<GoogleDriveListResponse>(response),
-				catch: (cause) => new Storage.StorageError({ cause }),
-			}),
-		),
-		Effect.map((body) => {
-			const files = (body.files ?? []).filter((file) =>
+		Effect.map((results) => {
+			const files = results.filter((file) =>
 				googleDriveFileMatchesObjectKey(file, key),
 			);
 			return Option.fromNullable(
@@ -1494,26 +1531,81 @@ export const findGoogleDriveFileByObjectKey = (
 			);
 		}),
 	);
-};
+
+export const getGoogleDriveObjectChecksums = ({
+	repo,
+	integrationId,
+	config,
+	keys,
+	tokenStore,
+}: {
+	repo: StorageRepo;
+	integrationId: Storage.StorageIntegrationId;
+	config: GoogleDriveIntegrationConfig;
+	keys: readonly string[];
+	tokenStore?: GoogleDriveTokenStore;
+}) =>
+	Effect.gen(function* () {
+		const readObjects = Effect.forEach(
+			keys,
+			(key) =>
+				repo
+					.getObjectByKey(integrationId, key)
+					.pipe(Effect.map(Option.getOrNull)),
+			{ concurrency: 2 },
+		);
+		const before = yield* readObjects;
+		const files = yield* listGoogleDriveFilesByObjectKeys(
+			config,
+			keys,
+			"sha256Checksum",
+			tokenStore,
+		);
+		const objects = yield* readObjects;
+		return keys.map((key, index) => {
+			const object = objects[index];
+			if (!object) return null;
+			const sha256 = files
+				.find(
+					(file) =>
+						file.id === object.providerObjectId &&
+						googleDriveFileMatchesObjectKey(file, key),
+				)
+				?.sha256Checksum?.toLowerCase();
+			if (!sha256 || !/^[a-f0-9]{64}$/.test(sha256)) return undefined;
+			const previous = before[index];
+			// Files uploaded straight to Drive stay pending in Cap, so a pending row
+			// is normal. A row that moved means a write overlapped the listing.
+			const settled =
+				!!previous &&
+				driveObjectVersion(previous) === driveObjectVersion(object);
+			return { sha256, settled };
+		});
+	}).pipe(
+		Effect.disconnect,
+		Effect.timeout(DRIVE_RATE_LIMIT_TOTAL_DELAY_MS + 10_000),
+	);
 
 export const getGoogleDriveObjectText = (
 	config: GoogleDriveIntegrationConfig,
 	fileId: string,
 	tokenStore?: GoogleDriveTokenStore,
 ) =>
-	driveFetch(
-		config,
-		appendSharedDriveCreateParams(
-			`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
-		),
-		undefined,
-		tokenStore,
-	).pipe(
-		Effect.flatMap((response) =>
-			Effect.tryPromise({
-				try: () => response.text(),
-				catch: (cause) => new Storage.StorageError({ cause }),
-			}),
+	interruptibleDriveRead((signal) =>
+		driveFetch(
+			config,
+			appendSharedDriveCreateParams(
+				`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
+			),
+			{ signal },
+			tokenStore,
+		).pipe(
+			Effect.flatMap((response) =>
+				Effect.tryPromise({
+					try: () => response.text(),
+					catch: (cause) => new Storage.StorageError({ cause }),
+				}),
+			),
 		),
 	);
 

@@ -25,6 +25,8 @@ import {
 	GOOGLE_DRIVE_FOLDER_MIME_TYPE,
 	GoogleDriveRequestError,
 	type GoogleDriveTokenStore,
+	getGoogleDriveFileMetadata,
+	getGoogleDriveObjectText,
 	getGoogleDriveRateLimitDelayMs,
 	getGoogleDriveRecordingDownload,
 	getGoogleDriveRecordingResponse,
@@ -343,6 +345,83 @@ const storedObjectInput = (
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
+});
+
+describe("Google Drive reads", () => {
+	it.each(["headers", "body", "metadata"])(
+		"aborts a stalled %s read on interruption",
+		async (stage) => {
+			const started = Promise.withResolvers<AbortSignal | null | undefined>();
+			vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+				if (stage === "headers") {
+					started.resolve(init?.signal);
+					return new Promise<Response>(() => {});
+				}
+				return Promise.resolve(
+					new Response(
+						new ReadableStream(
+							{
+								pull() {
+									started.resolve(init?.signal);
+								},
+							},
+							{ highWaterMark: 0 },
+						),
+					),
+				);
+			});
+			const controller = new AbortController();
+			const config = makeConfig();
+			const store = makeTokenStore();
+			const request =
+				stage === "metadata"
+					? getGoogleDriveFileMetadata(config, "manifest", store).pipe(
+							Effect.asVoid,
+						)
+					: getGoogleDriveObjectText(config, "manifest", store).pipe(
+							Effect.asVoid,
+						);
+			const read = Effect.runPromiseExit(request, {
+				signal: controller.signal,
+			});
+			const signal = await started.promise;
+			controller.abort();
+			expect(Exit.isInterrupted(await read)).toBe(true);
+			expect(signal?.aborted).toBe(true);
+		},
+	);
+
+	it("releases the refresh lease when a reader cancels during OAuth", async () => {
+		const started = Promise.withResolvers<AbortSignal | null | undefined>();
+		const store = makeTokenStore();
+		let lease: string | null = null;
+		store.getInitialAccessTokenCache = () => Effect.succeedNone;
+		store.claimRefreshLease = (id) =>
+			Effect.sync(() => {
+				if (lease) return false;
+				lease = id;
+				return true;
+			});
+		store.releaseRefreshLease = (id) =>
+			Effect.sync(() => {
+				if (lease === id) lease = null;
+			});
+		vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+			started.resolve(init?.signal);
+			return new Promise<Response>(() => {});
+		});
+		const controller = new AbortController();
+		const read = Effect.runPromiseExit(
+			getGoogleDriveObjectText(makeConfig(), "manifest", store),
+			{ signal: controller.signal },
+		);
+		const signal = await started.promise;
+		expect(lease).toBeTruthy();
+		controller.abort();
+		expect(Exit.isInterrupted(await read)).toBe(true);
+		expect(lease).toBeNull();
+		expect(signal?.aborted).toBe(true);
+	});
 });
 
 describe("Google Drive recording content identity", () => {
@@ -1704,6 +1783,7 @@ type DriveFileState = {
 	id: string;
 	name: string;
 	mimeType: string;
+	modifiedTime?: string;
 	size?: string;
 	version?: string;
 	md5Checksum?: string;
@@ -1860,6 +1940,18 @@ const getStorageObjectExit = async (harness: RepoHarness) => {
 
 describe("Google Drive transcript text cache", () => {
 	const transcriptKey = `${videoOwnerId}/${videoId}/transcription.vtt`;
+	const manifestKey = `${videoOwnerId}/${videoId}/segments/manifest.json`;
+	const manifestListing = (sha256Checksum: string) =>
+		jsonResponse({
+			files: [
+				{
+					id: "manifest",
+					appProperties: { capObjectKey: manifestKey },
+					sha256Checksum,
+				},
+			],
+		});
+
 	const stubDriveText = (files: Record<string, string>) => {
 		const reads: string[] = [];
 		vi.stubGlobal(
@@ -1889,6 +1981,175 @@ describe("Google Drive transcript text cache", () => {
 	afterEach(() => {
 		clearDriveTextCache();
 		vi.useRealTimers();
+	});
+
+	it("retries both checksums together and ignores older copies of the same Drive object", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const harness = makeRepoHarness();
+		harness.putObject(
+			storedObjectInput(manifestKey, "manifest", { status: "pending" }),
+		);
+		harness.putObject(storedObjectInput(transcriptKey, "original"));
+		const access = await getStorageAccess(harness);
+		if (access.provider !== "googleDrive") throw new Error("Expected Drive");
+		const queries: string[] = [];
+		vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+			const params = new URL(String(input)).searchParams;
+			queries.push(params.get("q") ?? "");
+			if (queries.length % 3 !== 0)
+				return response(429, { "Retry-After": "11" });
+			return jsonResponse({
+				files: [
+					{
+						id: "previous",
+						appProperties: { capObjectKey: transcriptKey },
+						sha256Checksum: "a".repeat(64),
+					},
+					{
+						id: "original",
+						appProperties: { capObjectKey: transcriptKey },
+						sha256Checksum: "b".repeat(64),
+					},
+					{
+						id: "manifest",
+						appProperties: { capObjectKey: manifestKey },
+						sha256Checksum: "c".repeat(64),
+					},
+				],
+			});
+		});
+		const reading = Effect.runPromise(
+			access.getObjectChecksums([manifestKey, transcriptKey]),
+		);
+		await vi.advanceTimersByTimeAsync(22_000);
+		expect(queries).toHaveLength(3);
+		for (const query of queries) {
+			expect(query).toContain(manifestKey);
+			expect(query).toContain(transcriptKey);
+		}
+		expect(await reading).toEqual([
+			{ sha256: "c".repeat(64), settled: true },
+			{ sha256: "b".repeat(64), settled: true },
+		]);
+	});
+
+	it("aborts a stalled Drive checksum listing", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const harness = makeRepoHarness();
+		harness.putObject(storedObjectInput(manifestKey, "manifest"));
+		const access = await getStorageAccess(harness);
+		if (access.provider !== "googleDrive") throw new Error("Expected Drive");
+		let signal: AbortSignal | null | undefined;
+		vi.stubGlobal(
+			"fetch",
+			async (_input: string | URL | Request, init?: RequestInit) => {
+				signal = init?.signal;
+				return new Promise<Response>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(signal?.reason), {
+						once: true,
+					});
+				});
+			},
+		);
+		const reading = Effect.runPromiseExit(
+			access.getObjectChecksums([manifestKey, transcriptKey]),
+		);
+		await vi.advanceTimersByTimeAsync(40_000);
+		expect(signal?.aborted).toBe(true);
+		expect(Exit.isFailure(await reading)).toBe(true);
+	});
+
+	it.each([
+		["stays pending", true],
+		["finishes", false],
+		["starts", false],
+		["starts and finishes", false],
+	])(
+		"when a manifest upload %s during the listing, its checksum is settled: %s",
+		async (upload, settled) => {
+			const harness = makeRepoHarness();
+			harness.putObject(
+				storedObjectInput(manifestKey, "manifest", {
+					status: upload.startsWith("starts") ? "complete" : "pending",
+					uploadSessionUrl: "first-session",
+				}),
+			);
+			const access = await getStorageAccess(harness);
+			if (access.provider !== "googleDrive") throw new Error("Expected Drive");
+			let listings = 0;
+			vi.stubGlobal(
+				"fetch",
+				async (_input: string | URL | Request, init?: RequestInit) => {
+					if (init?.method === "PATCH")
+						return response(200, { Location: "https://upload.test/second" });
+					listings++;
+					if (upload.startsWith("starts"))
+						await Effect.runPromise(
+							access.createUploadTarget(manifestKey, {
+								contentType: "application/json",
+								method: "put",
+							}),
+						);
+					if (upload.endsWith("finishes"))
+						await Effect.runPromise(
+							harness.repo.markObjectComplete(integrationId, manifestKey),
+						);
+					return manifestListing("a".repeat(64));
+				},
+			);
+			expect(
+				await Effect.runPromise(
+					access.getObjectChecksums([manifestKey, transcriptKey]),
+				),
+			).toStrictEqual([{ sha256: "a".repeat(64), settled }, null]);
+			expect(listings).toBe(1);
+		},
+	);
+
+	it("distinguishes a missing transcript from one restored during the listing", async () => {
+		const harness = makeRepoHarness();
+		harness.putObject(storedObjectInput(manifestKey, "manifest"));
+		const access = await getStorageAccess(harness);
+		if (access.provider !== "googleDrive") throw new Error("Expected Drive");
+		let restore = false;
+		vi.stubGlobal("fetch", async () => {
+			if (restore)
+				harness.putObject(storedObjectInput(transcriptKey, "restored"));
+			return manifestListing("c".repeat(64));
+		});
+		const read = access.getObjectChecksums([manifestKey, transcriptKey]);
+		const settled = { sha256: "c".repeat(64), settled: true };
+		expect(await Effect.runPromise(read)).toStrictEqual([settled, null]);
+		restore = true;
+		expect(await Effect.runPromise(read)).toStrictEqual([settled, undefined]);
+	});
+
+	it("reports when Drive last modified a translation independently of its storage row", async () => {
+		const key = `${videoOwnerId}/${videoId}/transcription.es.vtt`;
+		const harness = makeRepoHarness();
+		harness.putObject(
+			storedObjectInput(key, "es", { contentType: "text/vtt" }),
+		);
+		const file: DriveFileState = {
+			id: "es",
+			name: "transcription.es.vtt",
+			mimeType: "text/vtt",
+			modifiedTime: "2026-12-01T10:01:00.123Z",
+			parents: [],
+			trashed: false,
+			capabilities: { canRename: true },
+		};
+		vi.stubGlobal("fetch", makeDriveFileFetch(new Map([[file.id, file]])));
+		const access = await getStorageAccess(harness);
+		const head = () => Effect.runPromise(access.headObject(key));
+
+		expect((await head()).LastModified).toEqual(
+			new Date("2026-12-01T10:01:00.123Z"),
+		);
+		file.modifiedTime = "invalid";
+		expect((await head()).LastModified).toBeUndefined();
+		delete file.modifiedTime;
+		expect((await head()).LastModified).toBeUndefined();
 	});
 
 	it("reads a stored transcript from Drive once while its row is unchanged", async () => {

@@ -15,9 +15,14 @@ import type { VideoData } from "@/app/s/[videoId]/types";
 
 const mocks = vi.hoisted(() => ({
 	content: "",
+	original: undefined as string | undefined,
 	rowRenders: 0,
 	userId: "owner",
 	language: "original",
+	translating: false,
+	transcriptError: null as Error | null,
+	availableTranslations: [] as { code: string; name: string }[],
+	selectLanguage: vi.fn(),
 	edit: vi.fn(),
 	invalidate: vi.fn(),
 }));
@@ -27,7 +32,11 @@ vi.mock("hooks/use-retry-transcription", () => ({
 	useRetryTranscription: () => ({ isPending: false, isError: false }),
 }));
 vi.mock("hooks/use-transcript", () => ({
-	useTranscript: () => ({ data: mocks.content, isLoading: false }),
+	useTranscript: () => ({
+		data: mocks.original ?? mocks.content,
+		isLoading: false,
+		error: mocks.transcriptError,
+	}),
 	useInvalidateTranscript: () => mocks.invalidate,
 }));
 vi.mock("hooks/use-live-transcript", () => ({
@@ -39,8 +48,11 @@ vi.mock("@/app/Layout/AuthContext", () => ({
 vi.mock("@/app/s/[videoId]/_components/CaptionContext", () => ({
 	useCaptionContext: () => ({
 		selectedLanguage: mocks.language,
-		currentVttContent: mocks.content,
-		availableTranslations: [],
+		setSelectedLanguage: mocks.selectLanguage,
+		currentVttContent: mocks.translating ? null : mocks.content,
+		isTranslating: mocks.translating,
+		availableTranslations: mocks.availableTranslations,
+		translatedVttContent: new Map(),
 	}),
 }));
 vi.mock("@/actions/videos/edit-transcript", () => ({
@@ -111,8 +123,13 @@ const onRender: ProfilerOnRenderCallback = (_id, phase, actualDuration) => {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	mocks.content = transcript(1200);
+	mocks.original = undefined;
 	mocks.userId = "owner";
 	mocks.language = "original";
+	mocks.translating = false;
+	mocks.transcriptError = null;
+	mocks.availableTranslations = [];
+	mocks.selectLanguage.mockClear();
 	mocks.rowRenders = 0;
 	mocks.edit.mockResolvedValue({ success: true });
 	durations = [];
@@ -127,13 +144,13 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-async function render(seek = onSeek) {
+async function render(seek = onSeek, data = video) {
 	await act(async () => {
 		root.render(
 			createElement(
 				Profiler,
 				{ id: video.id, onRender },
-				createElement(Transcript, { data: video, onSeek: seek }),
+				createElement(Transcript, { data, onSeek: seek }),
 			),
 		);
 	});
@@ -180,6 +197,95 @@ async function type(text: string) {
 }
 
 describe("share transcript rendering", () => {
+	it("keeps a focused download option open when cues refresh in the same language", async () => {
+		mocks.content = transcript(2);
+		await render();
+		const download = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Download transcript"]',
+		);
+		if (!download) throw new Error("Missing download button");
+		await click(download);
+		const captions = Array.from(container.querySelectorAll("button")).find(
+			(option) => option.textContent?.includes("Captions file"),
+		);
+		if (!captions) throw new Error("Missing captions option");
+		captions.focus();
+
+		mocks.content = transcript(2).replace("Cue 1:", "Revised cue:");
+		await render();
+
+		expect(container.textContent).toContain("Revised cue:");
+		expect(document.activeElement).toBe(captions);
+	});
+
+	it("lets a viewer select a saved translation when Original fails", async () => {
+		mocks.userId = "viewer";
+		mocks.language = "es";
+		mocks.original = "";
+		mocks.transcriptError = new Error("Original not available");
+		mocks.availableTranslations = [{ code: "es", name: "Spanish" }];
+		mocks.content = transcript(2).replace("Cue 1:", "Buenos días");
+		await render();
+		await click(button("Spanish"));
+		expect(container.textContent).not.toContain("French");
+		await click(button("Original"));
+
+		mocks.language = "original";
+		mocks.content = "";
+		await render();
+		expect(container.textContent).toContain("No transcript available");
+		expect(container.textContent).not.toContain("Buenos días");
+
+		const original = button("Original");
+		expect(original.disabled).toBe(false);
+		await click(original);
+		await click(button("Spanish"));
+		expect(mocks.selectLanguage).toHaveBeenCalledWith("es");
+	});
+
+	it("does not offer the previous language for export during translation", async () => {
+		mocks.content = transcript(2);
+		await render();
+		const actions = container.querySelectorAll<HTMLButtonElement>(
+			'button[aria-label="Copy transcript"], button[aria-label="Download transcript"]',
+		);
+		expect(actions).toHaveLength(2);
+		const download = actions[1];
+		if (!download) throw new Error("Missing download button");
+		await click(download);
+		expect(container.textContent).toContain("Captions file");
+		mocks.language = "es";
+		mocks.translating = true;
+		await render();
+		for (const action of actions) expect(action.disabled).toBe(true);
+
+		mocks.language = "original";
+		await render();
+		for (const action of actions) expect(action.disabled).toBe(false);
+
+		expect(container.textContent).not.toContain("Captions file");
+		mocks.language = "es";
+		mocks.translating = false;
+		mocks.content = transcript(2).replace("Cue 1:", "Buenos días");
+		await render();
+		expect(container.textContent).toContain("Buenos días");
+		for (const action of actions) expect(action.disabled).toBe(false);
+	});
+
+	it("clears translated cues when the original transcript is missing", async () => {
+		mocks.language = "es";
+		mocks.content = transcript(2).replace("Cue 1:", "Buenos días");
+		await render();
+		expect(container.textContent).toContain("Buenos días");
+		mocks.language = "original";
+		mocks.content = "";
+		await render();
+		expect(container.textContent).not.toContain("Buenos días");
+		expect(
+			container.querySelector('button[title="Edit transcript entry"]'),
+		).toBeNull();
+	});
+
 	it.each(["original", "ja"])(
 		"preserves cue timing and text in the %s caption download",
 		async (language) => {
@@ -285,7 +391,11 @@ describe("share transcript rendering", () => {
 		expect(container.querySelector("textarea")?.value).toBe("Updated cue");
 		expect(mocks.rowRenders).toBe(0);
 		await click(button("Save"));
-		expect(mocks.edit).toHaveBeenCalledWith(video.id, 300, "Updated cue");
+		expect(mocks.edit).toHaveBeenCalledWith(
+			video.id,
+			expect.objectContaining({ id: 300, startTime: 897, endTime: 900 }),
+			"Updated cue",
+		);
 		expect(mocks.invalidate).toHaveBeenCalledWith(video.id);
 		expect(container.textContent).toContain("Updated cue");
 		expect(container.querySelector("textarea")).toBeNull();
@@ -311,6 +421,75 @@ describe("share transcript rendering", () => {
 		expect(cue(3).textContent).toContain("We reviewed the recording");
 		expect(mocks.invalidate).not.toHaveBeenCalled();
 	});
+
+	it.each(["draft", "pending save"])(
+		"does not apply a %s to a replacement cue with the same number",
+		async (state) => {
+			mocks.content = transcript(1);
+			mocks.original = mocks.content;
+			await render();
+			await editCue(1);
+			await type("Edited greeting");
+			const save = Promise.withResolvers<{ success: boolean }>();
+			if (state === "pending save") {
+				mocks.edit.mockReturnValueOnce(save.promise);
+				await click(button("Save"));
+			}
+
+			mocks.language = "es";
+			mocks.content = transcript(1).replace("Cue 1:", "Buenos días.");
+			await render();
+			mocks.language = "original";
+			mocks.original = "";
+			await render(onSeek, { ...video, transcriptionStatus: "ERROR" });
+			mocks.original = transcript(1).replace("Cue 1:", "Board meeting.");
+			await render();
+			if (state === "pending save") {
+				await act(async () => save.resolve({ success: true }));
+			}
+
+			expect(container.querySelector("textarea")).toBeNull();
+			expect(container.textContent).toContain("Board meeting.");
+			expect(container.textContent).not.toContain("Edited greeting");
+		},
+	);
+
+	it.each([true, false])(
+		"keeps a pending original edit out of a selected translation, success: %s",
+		async (success) => {
+			const save = Promise.withResolvers<{ success: boolean }>();
+			mocks.edit.mockReturnValueOnce(save.promise);
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			mocks.content = transcript(1);
+			mocks.original = mocks.content;
+			await render();
+			await editCue(1);
+			await type("Revised morning.");
+			await click(button("Save"));
+
+			mocks.language = "es";
+			mocks.content =
+				"WEBVTT\n\n1\n00:00:00.000 --> 00:00:03.000\nBuenos días.\n";
+			await render();
+			expect(container.querySelector("textarea")).toBeNull();
+			expect(container.textContent).toContain("Buenos días.");
+
+			await act(async () => save.resolve({ success }));
+			expect(container.textContent).toContain("Buenos días.");
+			expect(container.textContent).not.toContain("Revised morning.");
+
+			mocks.language = "original";
+			mocks.content = transcript(1);
+			await render();
+			if (success) {
+				expect(container.textContent).toContain("Revised morning.");
+			} else {
+				expect(container.querySelector("textarea")?.value).toBe(
+					"Revised morning.",
+				);
+			}
+		},
+	);
 
 	it("refreshes cue content, language, permissions and seek callbacks", async () => {
 		mocks.content = transcript(3);

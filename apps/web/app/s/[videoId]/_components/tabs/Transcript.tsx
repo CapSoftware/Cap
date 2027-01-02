@@ -25,8 +25,11 @@ import { formatTranscriptAsParagraphs } from "@/lib/transcript-text";
 import { normalizeTranscriptCueText } from "@/lib/transcript-vtt";
 import type { VideoData } from "../../types";
 import { type CaptionLanguage, useCaptionContext } from "../CaptionContext";
-import type { TranscriptEntry } from "../utils/parse-transcript-vtt";
-import { parseTranscriptVTT } from "../utils/parse-transcript-vtt";
+import {
+	isSameTranscriptCue,
+	parseTranscriptVTT,
+	type TranscriptEntry,
+} from "../utils/parse-transcript-vtt";
 import { formatTime } from "../utils/transcript-utils";
 import { TranscriptEditor, TranscriptRow } from "./transcript-row";
 
@@ -46,10 +49,13 @@ const lastLiveTranscript = new Map<
 export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const user = useCurrentUser();
 	const captionContext = useCaptionContext();
-	const [transcriptData, setTranscriptData] = useState<TranscriptEntry[]>([]);
+	const [originalEntries, setOriginalEntries] = useState<TranscriptEntry[]>([]);
 	const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
 	const [retryTriggered, setRetryTriggered] = useState(false);
-	const [editingEntry, setEditingEntry] = useState<number | null>(null);
+	const [editingEntry, setEditingEntry] = useState<TranscriptEntry | null>(
+		null,
+	);
+	const editDraft = useRef("");
 	const [isSaving, setIsSaving] = useState(false);
 	const [isCopying, setIsCopying] = useState(false);
 	const [copyPressed, setCopyPressed] = useState(false);
@@ -76,9 +82,24 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			? "original"
 			: captionContext.selectedLanguage;
 	const isTranslating = captionContext.isTranslating;
-	const _translatedContent = captionContext.translatedVttContent;
+	const canEdit = user?.id === data.owner.id && selectedLanguage === "original";
+	const translatedVtt =
+		selectedLanguage === "original" ? null : captionContext.currentVttContent;
+	const translatedEntries = useMemo(
+		() => (translatedVtt ? parseTranscriptVTT(translatedVtt) : []),
+		[translatedVtt],
+	);
+	const transcriptData =
+		selectedLanguage === "original" ? originalEntries : translatedEntries;
+	const isComplete = data.transcriptionStatus === "COMPLETE";
+	const transcriptReady = isComplete && transcriptData.length > 0;
 
 	useEffect(() => {
+		if (!isComplete) {
+			setShowLanguageMenu(false);
+			return;
+		}
+
 		const handleClickOutside = (event: MouseEvent) => {
 			if (
 				languageMenuRef.current &&
@@ -95,7 +116,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		return () => {
 			document.removeEventListener("mousedown", handleClickOutside);
 		};
-	}, [showLanguageMenu]);
+	}, [showLanguageMenu, isComplete]);
 
 	useEffect(() => {
 		const handleClickOutside = (event: MouseEvent) => {
@@ -177,13 +198,11 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 
 	const showLiveTranscript = liveTranscriptData.length > 0;
 
-	const canonicalTranscriptReady =
-		data.transcriptionStatus === "COMPLETE" && transcriptData.length > 0;
 	useEffect(() => {
-		if (canonicalTranscriptReady) {
+		if (transcriptReady) {
 			lastLiveTranscript.delete(data.id);
 		}
-	}, [canonicalTranscriptReady, data.id]);
+	}, [transcriptReady, data.id]);
 
 	const invalidateTranscript = useInvalidateTranscript();
 
@@ -193,16 +212,21 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		() => setRetryTriggered(true),
 	);
 
+	const menuScope = `${data.id}:${selectedLanguage}`;
+	const lastMenuScope = useRef(menuScope);
 	useEffect(() => {
-		const vttContent = captionContext.currentVttContent;
-		if (vttContent) {
-			const parsed = parseTranscriptVTT(vttContent);
-			setTranscriptData(parsed);
-		} else if (transcriptContent && selectedLanguage === "original") {
-			const parsed = parseTranscriptVTT(transcriptContent);
-			setTranscriptData(parsed);
+		if (lastMenuScope.current !== menuScope || !transcriptReady) {
+			setShowCopyMenu(false);
+			setShowDownloadMenu(false);
 		}
-	}, [captionContext.currentVttContent, transcriptContent, selectedLanguage]);
+		lastMenuScope.current = menuScope;
+	}, [menuScope, transcriptReady]);
+
+	useEffect(() => {
+		setOriginalEntries(
+			transcriptContent ? parseTranscriptVTT(transcriptContent) : [],
+		);
+	}, [transcriptContent]);
 
 	const handleLanguageChange = async (language: CaptionLanguage) => {
 		setShowLanguageMenu(false);
@@ -216,16 +240,15 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		) {
 			return false;
 		}
-		if (retryTriggered && data.transcriptionStatus !== "COMPLETE") {
+		if (retryTriggered && !isComplete) {
 			return true;
 		}
 		return (
 			data.transcriptionStatus === "PROCESSING" || !data.transcriptionStatus
 		);
-	}, [data.transcriptionStatus, retryTriggered]);
+	}, [data.transcriptionStatus, isComplete, retryTriggered]);
 
-	const isQueryLoading =
-		isTranscriptLoading && data.transcriptionStatus === "COMPLETE";
+	const isQueryLoading = isTranscriptLoading && isComplete;
 
 	const hasTimedOut = useMemo(() => {
 		const videoCreationTime = new Date(data.createdAt).getTime();
@@ -241,18 +264,15 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 
 	const handleTranscriptClick = useCallback(
 		(entry: TranscriptEntry) => {
-			if (editingEntry === entry.id) {
-				return;
-			}
-
 			setSelectedEntry(entry.id);
 			onSeek?.(entry.startTime);
 		},
-		[editingEntry, onSeek],
+		[onSeek],
 	);
 
 	const startEditing = useCallback((entry: TranscriptEntry) => {
-		setEditingEntry(entry.id);
+		editDraft.current = entry.text;
+		setEditingEntry(entry);
 	}, []);
 
 	const cancelEditing = () => {
@@ -275,9 +295,9 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			);
 
 			if (result.success) {
-				setTranscriptData((prev) =>
+				setOriginalEntries((prev) =>
 					prev.map((entry) =>
-						entry.id === editingEntry
+						isSameTranscriptCue(entry, editingEntry)
 							? { ...entry, text: normalizedEditText }
 							: entry,
 					),
@@ -286,7 +306,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 				invalidateTranscript(data.id);
 			} else {
 				console.error("[Transcript] Failed to save transcript edit:", {
-					entryId: editingEntry,
+					entryId: editingEntry.id,
 					videoId: data.id,
 					errorMessage: result.message,
 					result,
@@ -295,7 +315,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			}
 		} catch (error) {
 			console.error("[Transcript] Error saving transcript edit:", {
-				entryId: editingEntry,
+				entryId: editingEntry.id,
 				videoId: data.id,
 				error: error instanceof Error ? error.message : error,
 				stack: error instanceof Error ? error.stack : undefined,
@@ -394,8 +414,6 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		if (!content) return;
 		triggerTranscriptDownload("txt", `${content}\n`, "text/plain");
 	};
-
-	const canEdit = user?.id === data.owner.id && selectedLanguage === "original";
 
 	const liveTranscriptView = showLiveTranscript ? (
 		<div className="flex flex-col h-full">
@@ -546,45 +564,121 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const showRetryButton =
 		data.transcriptionStatus === "ERROR" ||
 		hasTimedOut ||
-		(data.transcriptionStatus === "COMPLETE" &&
+		(isComplete &&
 			!transcriptData.length &&
 			!isQueryLoading &&
 			transcriptError);
 
+	const hasSavedTranslations = captionContext.availableTranslations.length > 0;
+	const languagePicker = (
+		<div className="relative" ref={languageMenuRef}>
+			<button
+				onClick={() => setShowLanguageMenu(!showLanguageMenu)}
+				disabled={
+					isTranslating || (!transcriptData.length && !hasSavedTranslations)
+				}
+				className="inline-flex h-7 items-center gap-1.5 rounded-full border border-gray-4 bg-gray-1 pl-2.5 pr-2 text-[11px] font-medium text-gray-11 transition hover:bg-gray-2 hover:text-gray-12 disabled:cursor-not-allowed disabled:opacity-50"
+				type="button"
+			>
+				{isTranslating ? (
+					<LoaderCircle className="size-3 animate-spin text-gray-9" />
+				) : (
+					<Globe className="size-3 text-gray-9" />
+				)}
+				<span>
+					{isTranslating
+						? "Translating…"
+						: selectedLanguage === "original"
+							? "Original"
+							: SUPPORTED_LANGUAGES[selectedLanguage]}
+				</span>
+				<ChevronDown className="size-3 text-gray-9" />
+			</button>
+			{showLanguageMenu && (
+				<div className="absolute left-0 top-full z-50 mt-1 max-h-64 w-48 overflow-y-auto rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
+					<button
+						onClick={() => handleLanguageChange("original")}
+						className={`w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-gray-2 ${
+							selectedLanguage === "original"
+								? "font-medium text-blue-500"
+								: "text-gray-12"
+						}`}
+						type="button"
+					>
+						Original
+					</button>
+					<div className="my-1 border-t border-gray-3" />
+					{(Object.entries(SUPPORTED_LANGUAGES) as [LanguageCode, string][])
+						.filter(
+							([code]) =>
+								originalEntries.length > 0 ||
+								captionContext.availableTranslations.some(
+									(item) => item.code === code,
+								),
+						)
+						.map(([code, name]) => (
+							<button
+								key={code}
+								onClick={() => handleLanguageChange(code)}
+								className={`w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-gray-2 ${
+									selectedLanguage === code
+										? "font-medium text-blue-500"
+										: "text-gray-12"
+								}`}
+								type="button"
+							>
+								{name}
+								{captionContext.translatedVttContent.has(code) && (
+									<span className="ml-1.5 text-gray-9">(cached)</span>
+								)}
+							</button>
+						))}
+				</div>
+			)}
+		</div>
+	);
+
 	if (showRetryButton) {
 		return (
-			<div className="flex h-full items-center justify-center p-7">
-				<div className="text-center">
-					<div className="mx-auto mb-4 flex size-10 items-center justify-center rounded-full bg-gray-3 text-gray-9">
-						<MessageSquare className="size-[18px]" />
+			<div className="flex h-full flex-col">
+				{hasSavedTranslations && (
+					<div className="flex flex-none border-b border-gray-3 px-4 py-3">
+						{languagePicker}
 					</div>
-					<p className="mb-4 text-[13px] font-semibold text-gray-12">
-						{data.transcriptionStatus === "ERROR"
-							? "Transcript not available"
-							: "No transcript available"}
-					</p>
-					{canEdit && (
-						<>
-							<Button
-								onClick={() => {
-									retryTranscriptionMutation.mutate();
-								}}
-								disabled={retryTranscriptionMutation.isPending}
-								variant="primary"
-								size="sm"
-								spinner={retryTranscriptionMutation.isPending}
-							>
-								{retryTranscriptionMutation.isPending
-									? "Retrying..."
-									: "Retry Transcription"}
-							</Button>
-							{retryTranscriptionMutation.isError && (
-								<p className="mt-2 text-xs text-red-500">
-									Failed to retry. Please try again.
-								</p>
-							)}
-						</>
-					)}
+				)}
+				<div className="flex flex-1 items-center justify-center p-7">
+					<div className="text-center">
+						<div className="mx-auto mb-4 flex size-10 items-center justify-center rounded-full bg-gray-3 text-gray-9">
+							<MessageSquare className="size-[18px]" />
+						</div>
+						<p className="mb-4 text-[13px] font-semibold text-gray-12">
+							{data.transcriptionStatus === "ERROR"
+								? "Transcript not available"
+								: "No transcript available"}
+						</p>
+						{canEdit && (
+							<>
+								<Button
+									onClick={() => {
+										retryTranscriptionMutation.mutate();
+									}}
+									disabled={retryTranscriptionMutation.isPending}
+									variant="primary"
+									size="sm"
+									spinner={retryTranscriptionMutation.isPending}
+								>
+									{retryTranscriptionMutation.isPending
+										? "Retrying..."
+										: "Retry Transcription"}
+								</Button>
+								{retryTranscriptionMutation.isError && (
+									<p className="mt-2 text-xs text-red-500">
+										Failed to retry. Please try again.
+									</p>
+								)}
+							</>
+						)}
+					</div>
 				</div>
 			</div>
 		);
@@ -593,63 +687,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	return (
 		<div className="flex flex-col h-full">
 			<div className="flex flex-none items-center justify-between gap-2 border-b border-gray-3 px-4 py-3">
-				<div className="relative" ref={languageMenuRef}>
-					<button
-						onClick={() => setShowLanguageMenu(!showLanguageMenu)}
-						disabled={isTranslating || transcriptData.length === 0}
-						className="inline-flex h-7 items-center gap-1.5 rounded-full border border-gray-4 bg-gray-1 pl-2.5 pr-2 text-[11px] font-medium text-gray-11 transition hover:bg-gray-2 hover:text-gray-12 disabled:cursor-not-allowed disabled:opacity-50"
-						type="button"
-					>
-						{isTranslating ? (
-							<LoaderCircle className="size-3 animate-spin text-gray-9" />
-						) : (
-							<Globe className="size-3 text-gray-9" />
-						)}
-						<span>
-							{isTranslating
-								? "Translating…"
-								: selectedLanguage === "original"
-									? "Original"
-									: SUPPORTED_LANGUAGES[selectedLanguage]}
-						</span>
-						<ChevronDown className="size-3 text-gray-9" />
-					</button>
-					{showLanguageMenu && (
-						<div className="absolute left-0 top-full z-50 mt-1 max-h-64 w-48 overflow-y-auto rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
-							<button
-								onClick={() => handleLanguageChange("original")}
-								className={`w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-gray-2 ${
-									selectedLanguage === "original"
-										? "font-medium text-blue-500"
-										: "text-gray-12"
-								}`}
-								type="button"
-							>
-								Original
-							</button>
-							<div className="my-1 border-t border-gray-3" />
-							{(
-								Object.entries(SUPPORTED_LANGUAGES) as [LanguageCode, string][]
-							).map(([code, name]) => (
-								<button
-									key={code}
-									onClick={() => handleLanguageChange(code)}
-									className={`w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-gray-2 ${
-										selectedLanguage === code
-											? "font-medium text-blue-500"
-											: "text-gray-12"
-									}`}
-									type="button"
-								>
-									{name}
-									{captionContext.translatedVttContent.has(code) && (
-										<span className="ml-1.5 text-gray-9">(cached)</span>
-									)}
-								</button>
-							))}
-						</div>
-					)}
-				</div>
+				{languagePicker}
 
 				<div className="flex items-center gap-1">
 					<div className="relative" ref={copyMenuRef}>
@@ -658,7 +696,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 							aria-label="Copy transcript"
 							title="Copy transcript"
 							onClick={() => setShowCopyMenu((value) => !value)}
-							disabled={isCopying || transcriptData.length === 0}
+							disabled={isCopying || !transcriptReady}
 							className="inline-flex size-7 items-center justify-center rounded-full text-gray-9 transition hover:bg-gray-3 hover:text-gray-12 disabled:pointer-events-none disabled:opacity-40"
 						>
 							{isCopying ? (
@@ -669,7 +707,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 								<Copy className="size-3.5" />
 							)}
 						</button>
-						{showCopyMenu && (
+						{showCopyMenu && transcriptReady && (
 							<div className="absolute right-0 top-full z-50 mt-1 w-52 rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
 								<button
 									type="button"
@@ -710,7 +748,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 							aria-label="Download transcript"
 							title="Download transcript"
 							onClick={() => setShowDownloadMenu((value) => !value)}
-							disabled={transcriptData.length === 0}
+							disabled={!transcriptReady}
 							className="inline-flex size-7 items-center justify-center rounded-full text-gray-9 transition hover:bg-gray-3 hover:text-gray-12 disabled:pointer-events-none disabled:opacity-40"
 						>
 							{downloadPressed ? (
@@ -719,7 +757,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 								<Download className="size-3.5" />
 							)}
 						</button>
-						{showDownloadMenu && (
+						{showDownloadMenu && transcriptReady && (
 							<div className="absolute right-0 top-full z-50 mt-1 w-52 rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
 								<button
 									type="button"
@@ -770,13 +808,15 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 				)}
 				<div className="px-3 py-3">
 					{transcriptData.map((entry) =>
-						editingEntry === entry.id ? (
+						canEdit &&
+						editingEntry &&
+						isSameTranscriptCue(entry, editingEntry) ? (
 							<div
 								key={entry.id}
 								className="group flex items-start gap-1 rounded-lg bg-gray-2 px-2 transition-colors"
 							>
 								<TranscriptEditor
-									entry={entry}
+									draft={editDraft}
 									isSaving={isSaving}
 									onSave={saveEdit}
 									onCancel={cancelEditing}
