@@ -3588,6 +3588,9 @@ prompt = "为你的录制添加电影感 3D 镜头"
 [editor.window.clip_menu]
 delete = "删除片段"
 delete_only_clip = "无法删除唯一的片段"
+detach_audio = "分离音频"
+detach_audio_failed = "无法分离片段的音频"
+detached_audio_name = "{name} 的音频"
 hide_cursor = "隐藏光标"
 hide_cursor_description = "播放此片段时淡出"
 keep_pitch = "保持音调"
@@ -3611,6 +3614,10 @@ edge = "该侧没有片段"
 different_recording = "来自不同的录制"
 gap = "两者之间的素材已被剪掉"
 speed = "请先统一片段速度"
+
+[editor.window.clip_menu.detach_blocker]
+muted = "片段已静音"
+title = "标题会暂停此片段"
 
 [editor.window.frame]
 add_tooltip = "添加边框"

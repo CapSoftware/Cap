@@ -3590,6 +3590,9 @@ prompt = "Add cinematic 3D shots to your recording"
 [editor.window.clip_menu]
 delete = "Delete clip"
 delete_only_clip = "Can't delete the only clip"
+detach_audio = "Detach audio"
+detach_audio_failed = "Couldn't detach the clip's audio"
+detached_audio_name = { text = "{name} audio", context = "Name of the audio track item Detach audio makes; {name} is the clip's name, such as Clip 2." }
 hide_cursor = "Hide cursor"
 hide_cursor_description = "Fades out while this clip plays"
 keep_pitch = "Keep pitch"
@@ -3613,6 +3616,10 @@ edge = { text = "No clip on that side", context = "Grey hint next to a disabled 
 different_recording = { text = "Different recording", context = "Grey hint next to a disabled merge row: the neighbouring clip comes from another recording." }
 gap = { text = "Footage was cut between them", context = "Grey hint next to a disabled merge row." }
 speed = { text = "Match the clip speeds first", context = "Grey hint next to a disabled merge row." }
+
+[editor.window.clip_menu.detach_blocker]
+muted = { text = "Clip is muted", context = "Grey hint next to a disabled Detach audio row in the clip menu." }
+title = { text = "A title pauses this clip", context = "Grey hint next to a disabled Detach audio row: a fullscreen title holds the video in the middle of this clip." }
 
 [editor.window.frame]
 add_tooltip = "Add a frame"

@@ -3588,6 +3588,9 @@ prompt = "अपनी रिकॉर्डिंग में सिनेम�
 [editor.window.clip_menu]
 delete = "क्लिप हटाएँ"
 delete_only_clip = "इकलौती क्लिप नहीं हटाई जा सकती"
+detach_audio = "ऑडियो अलग करें"
+detach_audio_failed = "क्लिप का ऑडियो अलग नहीं हो सका"
+detached_audio_name = "{name} का ऑडियो"
 hide_cursor = "कर्सर छिपाएँ"
 hide_cursor_description = "यह क्लिप चलते समय फ़ेड हो जाता है"
 keep_pitch = "पिच बनाए रखें"
@@ -3611,6 +3614,10 @@ edge = "उस तरफ़ कोई क्लिप नहीं है"
 different_recording = "अलग रिकॉर्डिंग से है"
 gap = "इनके बीच की फ़ुटेज काटी गई है"
 speed = "पहले क्लिप की स्पीड एक जैसी करें"
+
+[editor.window.clip_menu.detach_blocker]
+muted = "क्लिप म्यूट है"
+title = "एक टाइटल इस क्लिप को रोकता है"
 
 [editor.window.frame]
 add_tooltip = "फ़्रेम जोड़ें"

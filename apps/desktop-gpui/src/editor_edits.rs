@@ -333,7 +333,10 @@ impl ProjectHistory {
 /// Compares the JSON the two configs save as, stopping at the first differing
 /// byte. Building two `serde_json::Value` trees instead took ~14 ms on every
 /// drag release in a captioned 20 minute project.
-fn serializes_equal(before: &ProjectConfiguration, after: &ProjectConfiguration) -> bool {
+pub(crate) fn serializes_equal(
+    before: &ProjectConfiguration,
+    after: &ProjectConfiguration,
+) -> bool {
     struct Unmatched<'a>(&'a [u8]);
 
     impl std::io::Write for Unmatched<'_> {
@@ -3347,6 +3350,95 @@ pub fn set_clip_muted(timeline: &mut TimelineConfiguration, index: usize, muted:
     }
     segment.speed_audio_mode = next;
     true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetachAudioBlocker {
+    Muted,
+    TitlePause,
+}
+
+impl DetachAudioBlocker {
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Muted => crate::i18n::tr::editor::window::clip_menu::detach_blocker::muted(),
+            Self::TitlePause => crate::i18n::tr::editor::window::clip_menu::detach_blocker::title(),
+        }
+    }
+}
+
+fn clip_output_range(timeline: &TimelineConfiguration, index: usize) -> Option<(f64, f64)> {
+    let segment = timeline.segments.get(index)?;
+    let offset = *editor_timeline::clip_timeline_offsets(timeline).get(index)?;
+    let start = effective_to_output(&timeline.hold_windows(), offset);
+    Some((start, start + segment.duration()))
+}
+
+pub fn detach_audio_blocker(
+    project: &ProjectConfiguration,
+    index: usize,
+) -> Option<DetachAudioBlocker> {
+    let timeline = project.timeline.as_ref()?;
+    let segment = timeline.segments.get(index)?;
+    if project.audio.mute || clip_is_muted(segment) {
+        return Some(DetachAudioBlocker::Muted);
+    }
+    let (start, end) = clip_output_range(timeline, index)?;
+    timeline
+        .hold_windows()
+        .iter()
+        .any(|(hold, _)| *hold > start && *hold < end)
+        .then_some(DetachAudioBlocker::TitlePause)
+}
+
+pub fn clip_audio_render_project(
+    project: &ProjectConfiguration,
+    index: usize,
+) -> Option<ProjectConfiguration> {
+    let mut render = project.clone();
+    let timeline = render.timeline.as_mut()?;
+    let clip = timeline.segments.get(index)?.clone();
+    timeline.segments = vec![clip];
+    timeline.transitions.clear();
+    timeline.audio_segments.clear();
+    timeline.text_segments.clear();
+    if let Some(keyboard) = render.keyboard.as_mut() {
+        keyboard.settings.key_sounds = false;
+    }
+    render.cursor.click_sounds = false;
+    Some(render)
+}
+
+pub fn attach_detached_clip_audio(
+    project: &mut ProjectConfiguration,
+    index: usize,
+    path: String,
+    name: String,
+    duration: f64,
+) -> Option<usize> {
+    if detach_audio_blocker(project, index).is_some() {
+        return None;
+    }
+    let timeline = project.timeline.as_mut()?;
+    let (start, end) = clip_output_range(timeline, index)?;
+    let fade = |at: usize| {
+        timeline
+            .effective_transition(at)
+            .map_or(0.0, |transition| transition.duration)
+    };
+    let mut audio = default_audio_segment(
+        start,
+        end,
+        free_lane(&timeline.audio_segments, start, end),
+        path,
+        name,
+        (duration.is_finite() && duration > 0.0).then_some(duration),
+    );
+    audio.fade_in = fade(index);
+    audio.fade_out = fade(index + 1);
+    let inserted = insert_audio_segment(timeline, audio);
+    set_clip_muted(timeline, index, true);
+    Some(inserted)
 }
 
 pub fn set_clip_segment_speed_audio_mode(
@@ -6464,6 +6556,166 @@ mod tests {
         assert!(set_clip_muted(timeline, 0, false));
         assert!(!clip_is_muted(&timeline.segments[0]));
         assert_eq!(timeline.segments[0].speed_audio_mode, None);
+    }
+
+    #[test]
+    fn detached_clip_audio_sits_where_the_clip_plays_on_a_free_lane_and_mutes_the_clip() {
+        let mut project = config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    {
+                        "recordingSegment": 0,
+                        "timescale": 2.0,
+                        "start": 20.0,
+                        "end": 26.0,
+                        "speedAudioMode": "maintainPitch"
+                    }
+                ],
+                "zoomSegments": [],
+                "audioSegments": [
+                    { "start": 11.0, "end": 12.0, "track": 0, "path": "assets/audio/music.mp3" }
+                ]
+            }
+        }));
+        let index = attach_detached_clip_audio(
+            &mut project,
+            1,
+            "assets/audio/detached.wav".into(),
+            "Clip 1 audio".into(),
+            3.0,
+        )
+        .unwrap();
+
+        let timeline = project.timeline.as_ref().unwrap();
+        let detached = &timeline.audio_segments[index];
+        assert_eq!(detached.path, "assets/audio/detached.wav");
+        assert_eq!(detached.track, 1);
+        assert_eq!((detached.start, detached.end), (10.0, 13.0));
+        assert_eq!(detached.trim_start, 0.0);
+        assert_eq!(detached.duration, Some(3.0));
+        assert!(clip_is_muted(&timeline.segments[1]));
+        assert!(!clip_is_muted(&timeline.segments[0]));
+    }
+
+    #[test]
+    fn detached_clip_audio_fades_across_the_clip_crossfades() {
+        let project = config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "transitions": [{ "segmentIndex": 1, "type": "cross-fade", "duration": 2.0 }],
+                "zoomSegments": []
+            }
+        }));
+
+        let mut first = project.clone();
+        let index =
+            attach_detached_clip_audio(&mut first, 0, "a.wav".into(), "a".into(), 10.0).unwrap();
+        let audio = &first.timeline.as_ref().unwrap().audio_segments[index];
+        assert_eq!((audio.start, audio.end), (0.0, 10.0));
+        assert_eq!((audio.fade_in, audio.fade_out), (0.0, 2.0));
+
+        let mut second = project;
+        let index =
+            attach_detached_clip_audio(&mut second, 1, "b.wav".into(), "b".into(), 10.0).unwrap();
+        let audio = &second.timeline.as_ref().unwrap().audio_segments[index];
+        assert_eq!((audio.start, audio.end), (8.0, 18.0));
+        assert_eq!((audio.fade_in, audio.fade_out), (2.0, 0.0));
+    }
+
+    #[test]
+    fn a_title_that_pauses_the_clip_blocks_detaching_and_one_before_it_shifts_the_audio() {
+        let mut project = config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "textSegments": [
+                    { "start": 3.0, "end": 6.0, "content": "title", "layout": "fullscreen" }
+                ],
+                "zoomSegments": []
+            }
+        }));
+        assert_eq!(
+            detach_audio_blocker(&project, 0),
+            Some(DetachAudioBlocker::TitlePause)
+        );
+        assert_eq!(
+            attach_detached_clip_audio(&mut project, 0, "a.wav".into(), "a".into(), 10.0),
+            None
+        );
+        assert!(!clip_is_muted(
+            &project.timeline.as_ref().unwrap().segments[0]
+        ));
+
+        assert_eq!(detach_audio_blocker(&project, 1), None);
+        let index =
+            attach_detached_clip_audio(&mut project, 1, "b.wav".into(), "b".into(), 10.0).unwrap();
+        let audio = &project.timeline.as_ref().unwrap().audio_segments[index];
+        assert_eq!((audio.start, audio.end), (13.0, 23.0));
+    }
+
+    #[test]
+    fn a_muted_clip_or_project_has_no_audio_to_detach() {
+        let mut project = zoom_fixture();
+        assert_eq!(detach_audio_blocker(&project, 0), None);
+        project.audio.mute = true;
+        assert_eq!(
+            detach_audio_blocker(&project, 0),
+            Some(DetachAudioBlocker::Muted)
+        );
+        project.audio.mute = false;
+        set_clip_muted(project.timeline.as_mut().unwrap(), 0, true);
+        assert_eq!(
+            detach_audio_blocker(&project, 0),
+            Some(DetachAudioBlocker::Muted)
+        );
+    }
+
+    #[test]
+    fn the_clip_audio_render_keeps_only_that_clip_and_its_own_sound() {
+        let mut project = config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    {
+                        "recordingSegment": 1,
+                        "timescale": 1.0,
+                        "start": 4.0,
+                        "end": 9.0,
+                        "volume": 1.5
+                    }
+                ],
+                "transitions": [{ "segmentIndex": 1, "type": "cross-fade", "duration": 1.0 }],
+                "textSegments": [
+                    { "start": 3.0, "end": 6.0, "content": "title", "layout": "fullscreen" }
+                ],
+                "audioSegments": [
+                    { "start": 0.0, "end": 5.0, "track": 0, "path": "assets/audio/music.mp3" }
+                ],
+                "zoomSegments": []
+            }
+        }));
+        project.cursor.click_sounds = true;
+
+        let render = clip_audio_render_project(&project, 1).unwrap();
+        let timeline = render.timeline.as_ref().unwrap();
+        assert_eq!(timeline.segments.len(), 1);
+        assert_eq!(timeline.segments[0].recording_clip, 1);
+        assert_eq!(
+            (timeline.segments[0].start, timeline.segments[0].end),
+            (4.0, 9.0)
+        );
+        assert_eq!(timeline.segments[0].volume, Some(1.5));
+        assert!(timeline.transitions.is_empty());
+        assert!(timeline.audio_segments.is_empty());
+        assert!(timeline.hold_windows().is_empty());
+        assert!(!render.cursor.click_sounds);
+        assert!(!cap_project::input_sounds::key_sounds_enabled(&render));
     }
 
     #[test]

@@ -3588,6 +3588,9 @@ prompt = "Fügen Sie Ihrer Aufnahme filmische 3D-Einstellungen hinzu"
 [editor.window.clip_menu]
 delete = "Clip löschen"
 delete_only_clip = "Der einzige Clip kann nicht gelöscht werden"
+detach_audio = "Audio abtrennen"
+detach_audio_failed = "Das Audio des Clips konnte nicht abgetrennt werden"
+detached_audio_name = "Audio von {name}"
 hide_cursor = "Cursor ausblenden"
 hide_cursor_description = "Wird ausgeblendet, während dieser Clip läuft"
 keep_pitch = "Tonhöhe beibehalten"
@@ -3611,6 +3614,10 @@ edge = "Auf dieser Seite ist kein Clip"
 different_recording = "Andere Aufnahme"
 gap = "Dazwischen wurde Material herausgeschnitten"
 speed = "Gleichen Sie zuerst die Clip-Geschwindigkeiten an"
+
+[editor.window.clip_menu.detach_blocker]
+muted = "Clip ist stummgeschaltet"
+title = "Ein Titel pausiert diesen Clip"
 
 [editor.window.frame]
 add_tooltip = "Rahmen hinzufügen"

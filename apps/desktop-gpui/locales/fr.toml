@@ -3588,6 +3588,9 @@ prompt = "Ajoutez des plans 3D cinématiques à votre enregistrement"
 [editor.window.clip_menu]
 delete = "Supprimer le clip"
 delete_only_clip = "Impossible de supprimer le seul clip"
+detach_audio = "Détacher l'audio"
+detach_audio_failed = "Impossible de détacher l'audio du clip"
+detached_audio_name = "Audio de {name}"
 hide_cursor = "Masquer le curseur"
 hide_cursor_description = "Disparaît pendant la lecture de ce clip"
 keep_pitch = "Conserver la tonalité"
@@ -3611,6 +3614,10 @@ edge = "Aucun clip de ce côté"
 different_recording = "Autre enregistrement"
 gap = "Des images ont été coupées entre les deux"
 speed = "Harmonisez d'abord la vitesse des clips"
+
+[editor.window.clip_menu.detach_blocker]
+muted = "Le clip est muet"
+title = "Un titre met ce clip en pause"
 
 [editor.window.frame]
 add_tooltip = "Ajouter un cadre"

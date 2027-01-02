@@ -3588,6 +3588,9 @@ prompt = "Añade tomas 3D cinematográficas a tu grabación"
 [editor.window.clip_menu]
 delete = "Eliminar clip"
 delete_only_clip = "No se puede eliminar el único clip"
+detach_audio = "Separar audio"
+detach_audio_failed = "No se pudo separar el audio del clip"
+detached_audio_name = "Audio de {name}"
 hide_cursor = "Ocultar cursor"
 hide_cursor_description = "Se desvanece mientras se reproduce este clip"
 keep_pitch = "Mantener tono"
@@ -3611,6 +3614,10 @@ edge = "No hay ningún clip a ese lado"
 different_recording = "Es de otra grabación"
 gap = "Se recortó metraje entre ellos"
 speed = "Iguala primero la velocidad de los clips"
+
+[editor.window.clip_menu.detach_blocker]
+muted = "El clip está silenciado"
+title = "Un título pausa este clip"
 
 [editor.window.frame]
 add_tooltip = "Añadir un marco"
