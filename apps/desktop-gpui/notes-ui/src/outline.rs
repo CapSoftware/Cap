@@ -77,25 +77,25 @@ fn simplify(points: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
         if n < 3 {
             return out;
         }
-        let mut removed = false;
-        let mut i = 0;
-        while i < out.len() && out.len() >= 3 {
-            let n = out.len();
-            let prev = out[(i + n - 1) % n];
+        let mut kept = 0;
+        let mut prev = out[n - 1];
+        for i in 0..n {
             let here = out[i];
             let next = out[(i + 1) % n];
             let collinear = ((prev.0 - here.0).abs() < 0.01 && (here.0 - next.0).abs() < 0.01)
                 || ((prev.1 - here.1).abs() < 0.01 && (here.1 - next.1).abs() < 0.01);
-            if collinear {
-                out.remove(i);
-                removed = true;
-            } else {
-                i += 1;
+            let live_len = kept + (n - i);
+            if collinear && live_len >= 3 {
+                continue;
             }
+            out[kept] = here;
+            kept += 1;
+            prev = here;
         }
-        if !removed {
+        if kept == n {
             return out;
         }
+        out.truncate(kept);
     }
 }
 
@@ -191,6 +191,20 @@ mod tests {
             band(0., 100., 40., 60.),
         ]);
         assert_eq!(points, vec![(0., 0.), (100., 0.), (100., 60.), (0., 60.)]);
+    }
+
+    #[test]
+    fn long_straight_edges_keep_the_step_between_widths() {
+        let bands: Vec<_> = (0..4096)
+            .map(|i| {
+                let width = if i < 2048 { 100. } else { 80. };
+                band(0., width, i as f32, (i + 1) as f32)
+            })
+            .collect();
+        assert_eq!(
+            outline(&bands),
+            outline(&[band(0., 100., 0., 2048.), band(0., 80., 2048., 4096.)])
+        );
     }
 
     #[test]
