@@ -1968,7 +1968,7 @@ const THUMBNAIL_JPEG_QUALITY: u8 = 80;
 /// to a GCD global queue and a decode never yields, so each worker occupies a
 /// pool thread until the queue drains -- capped so a cold library scan cannot
 /// crowd out the camera and recording tasks sharing that executor.
-const MAX_DECODE_WORKERS: usize = 8;
+pub(crate) const MAX_DECODE_WORKERS: usize = 8;
 
 /// Fan `jobs` out to the background executor through a bounded worker pool;
 /// results come back over the receiver in completion order.
