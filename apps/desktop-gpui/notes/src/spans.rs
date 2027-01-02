@@ -91,45 +91,43 @@ pub(crate) fn normalize_spans(text: &str, spans: &mut Vec<Span>) {
         span.range = start..end.max(start);
     }
     spans.retain(|span| !span.range.is_empty());
-    spans.sort_by(|a, b| a.mark.cmp(&b.mark).then(a.range.start.cmp(&b.range.start)));
-    let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
-    for span in spans.drain(..) {
-        if let Some(last) = merged.last_mut()
-            && last.mark == span.mark
-            && span.range.start <= last.range.end
-        {
-            last.range.end = last.range.end.max(span.range.end);
-            continue;
-        }
-        merged.push(span);
+    if spans.len() <= 1 {
+        return;
     }
-    merged.sort_by(|a, b| {
+    spans.sort_by(|a, b| a.mark.cmp(&b.mark).then(a.range.start.cmp(&b.range.start)));
+    spans.dedup_by(|span, previous| {
+        if previous.mark == span.mark && span.range.start <= previous.range.end {
+            previous.range.end = previous.range.end.max(span.range.end);
+            true
+        } else {
+            false
+        }
+    });
+    let by_range = |a: &Span, b: &Span| {
         a.range
             .start
             .cmp(&b.range.start)
             .then(a.range.end.cmp(&b.range.end))
             .then(a.mark.cmp(&b.mark))
-    });
+    };
+    spans.sort_by(by_range);
     let mut exclusive_end = 0;
-    let mut result: Vec<Span> = Vec::with_capacity(merged.len());
-    for mut span in merged {
+    let mut needs_sort = false;
+    spans.retain_mut(|span| {
         if span.mark.is_exclusive() {
-            span.range.start = span.range.start.max(exclusive_end);
-            if span.range.is_empty() {
-                continue;
+            let start = span.range.start.max(exclusive_end);
+            if start >= span.range.end {
+                return false;
             }
+            needs_sort |= start != span.range.start;
+            span.range.start = start;
             exclusive_end = span.range.end;
         }
-        result.push(span);
-    }
-    result.sort_by(|a, b| {
-        a.range
-            .start
-            .cmp(&b.range.start)
-            .then(a.range.end.cmp(&b.range.end))
-            .then(a.mark.cmp(&b.mark))
+        true
     });
-    *spans = result;
+    if needs_sort {
+        spans.sort_by(by_range);
+    }
 }
 
 pub(crate) fn is_normalized(text: &str, spans: &[Span]) -> bool {
@@ -375,5 +373,140 @@ impl Block {
             }
         }
         covered >= range.end
+    }
+}
+
+#[cfg(test)]
+mod normalization_tests {
+    use super::*;
+
+    fn reference_normalize_spans(text: &str, spans: &mut Vec<Span>) {
+        for span in spans.iter_mut() {
+            let start = floor_char(text, span.range.start);
+            let end = floor_char(text, span.range.end);
+            span.range = start..end.max(start);
+        }
+        spans.retain(|span| !span.range.is_empty());
+        spans.sort_by(|a, b| a.mark.cmp(&b.mark).then(a.range.start.cmp(&b.range.start)));
+        let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
+        for span in spans.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && last.mark == span.mark
+                && span.range.start <= last.range.end
+            {
+                last.range.end = last.range.end.max(span.range.end);
+                continue;
+            }
+            merged.push(span);
+        }
+        merged.sort_by(|a, b| {
+            a.range
+                .start
+                .cmp(&b.range.start)
+                .then(a.range.end.cmp(&b.range.end))
+                .then(a.mark.cmp(&b.mark))
+        });
+        let mut exclusive_end = 0;
+        let mut result: Vec<Span> = Vec::with_capacity(merged.len());
+        for mut span in merged {
+            if span.mark.is_exclusive() {
+                span.range.start = span.range.start.max(exclusive_end);
+                if span.range.is_empty() {
+                    continue;
+                }
+                exclusive_end = span.range.end;
+            }
+            result.push(span);
+        }
+        result.sort_by(|a, b| {
+            a.range
+                .start
+                .cmp(&b.range.start)
+                .then(a.range.end.cmp(&b.range.end))
+                .then(a.mark.cmp(&b.mark))
+        });
+        *spans = result;
+    }
+
+    fn sample_spans(count: usize, seed: u32) -> Vec<Span> {
+        let mut state = seed;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize
+        };
+        (0..count)
+            .map(|_| {
+                let start = next() % 200;
+                let end = start + next() % 35;
+                let mark = match next() % 7 {
+                    0 => Mark::Bold,
+                    1 => Mark::Italic,
+                    2 => Mark::Strike,
+                    3 => Mark::Link {
+                        url: format!("https://example.com/{}", next() % 5),
+                    },
+                    4 => Mark::Mention {
+                        id: (next() % 4).to_string(),
+                    },
+                    5 => Mark::Highlight,
+                    _ => Mark::Code,
+                };
+                Span {
+                    range: start..end,
+                    mark,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn in_place_normalization_matches_reference() {
+        for text in ["", "ascii text", &"aé👩‍💻中文 ".repeat(24)] {
+            for seed in 1..=128 {
+                for count in [0, 1, 2, 10, 80, 240] {
+                    let mut expected = sample_spans(count, seed);
+                    let mut actual = expected.clone();
+                    reference_normalize_spans(text, &mut expected);
+                    normalize_spans(text, &mut actual);
+                    assert_eq!(actual, expected, "count {count}, seed {seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_span_normalization() {
+        use std::{hint::black_box, time::Instant};
+        let text = "aé👩‍💻中文 ".repeat(24);
+        for count in [1, 8, 80, 240] {
+            let rounds = (400_000 / count).clamp(1_000, 20_000);
+            let source = sample_spans(count, 123);
+            let mut timings = [Vec::new(), Vec::new()];
+            let funcs = [
+                reference_normalize_spans as fn(&str, &mut Vec<Span>),
+                normalize_spans,
+            ];
+            for run in 0..9 {
+                for index in [run % 2, 1 - run % 2] {
+                    let mut inputs = vec![source.clone(); rounds];
+                    let start = Instant::now();
+                    for spans in &mut inputs {
+                        funcs[index](black_box(&text), black_box(spans));
+                    }
+                    timings[index].push(start.elapsed().as_nanos() / rounds as u128);
+                    black_box(inputs);
+                }
+            }
+            for times in &mut timings {
+                times.sort_unstable();
+            }
+            println!(
+                "spans={count} baseline_ns={} candidate_ns={}",
+                timings[0][4], timings[1][4]
+            );
+        }
     }
 }
