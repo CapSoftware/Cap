@@ -48,11 +48,7 @@ pub(super) fn find_matches(doc: &TranscriptDoc, query: &str) -> Vec<Range<usize>
     if needle.is_empty() {
         return Vec::new();
     }
-    let normalized: Vec<String> = doc
-        .words
-        .iter()
-        .map(|word| normalize_word(&word.text))
-        .collect();
+    let normalized = doc.normalized_words();
     let mut matches = Vec::new();
     let mut index = 0;
     while index + needle.len() <= normalized.len() {

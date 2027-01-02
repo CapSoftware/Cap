@@ -1,6 +1,7 @@
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
-use cap_project::disfluency::{Disfluency, DisfluencyToken, detect_disfluencies};
+use cap_project::disfluency::{Disfluency, DisfluencyToken, detect_disfluencies, normalize_word};
 use cap_project::{CaptionsData, TimelineConfiguration};
 use gpui::SharedString;
 
@@ -48,6 +49,7 @@ impl Paragraph {
 #[derive(Clone)]
 pub struct TranscriptDoc {
     pub words: Vec<Word>,
+    normalized_words: OnceLock<Arc<[String]>>,
     pub voiced: Vec<Range<f64>>,
     pub paragraphs: Vec<Paragraph>,
     pub paragraph_of: Vec<u32>,
@@ -152,7 +154,7 @@ fn flatten(
         .collect();
     raw.sort_by(|a, b| a.1.total_cmp(&b.1));
     for (text, start, end, source) in raw {
-        let spoken = !cap_project::disfluency::normalize_word(text).is_empty();
+        let spoken = !normalize_word(text).is_empty();
         match words.last_mut() {
             Some(previous) if !spoken || attaches_to_previous(text) => {
                 previous.text.push_str(text);
@@ -252,12 +254,22 @@ impl TranscriptDoc {
         Self {
             voiced: words.iter().map(|word| word.start..word.end).collect(),
             words,
+            normalized_words: OnceLock::new(),
             paragraphs,
             paragraph_of,
             fillers,
             filler_of,
             signature: captions_signature(Some(captions)),
         }
+    }
+
+    pub(super) fn normalized_words(&self) -> &[String] {
+        self.normalized_words.get_or_init(|| {
+            self.words
+                .iter()
+                .map(|word| normalize_word(&word.text))
+                .collect()
+        })
     }
 
     pub fn is_empty(&self) -> bool {
