@@ -93,6 +93,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Setup
         uses: ./.github/actions/engine-verify-setup
@@ -100,14 +101,14 @@ jobs:
           target: aarch64-apple-darwin
           tier: fast
 
+      # perf-build.py rebuilds every local crate, so only the dependencies are
+      # reused and one entry per lockfile is enough.
       - name: Perf build cache
         uses: actions/cache@v4
         with:
           path: target/perf-verify/
-          key: perf-verify-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
-          restore-keys: |
-            perf-verify-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            perf-verify-v1-
+          key: perf-verify-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: perf-verify-v1-
 
       - name: Base worktree
         env:
