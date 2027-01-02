@@ -22,19 +22,29 @@ const WAVEFORM_PEAK_LANES: usize = 6;
 
 pub fn waveform_peaks<'a>(slices: impl IntoIterator<Item = &'a [f32]>, channels: u16) -> Vec<f32> {
     let block_samples = AudioData::SAMPLE_RATE as usize / 10 * usize::from(channels.max(1));
+    let batch_samples = block_samples * WAVEFORM_PEAK_LANES;
     let mut peaks = Vec::new();
     let mut sum = 0.0_f32;
     let mut count = 0;
-    for mut slice in slices {
+    let mut slices = slices.into_iter().peekable();
+    while let Some(mut slice) = slices.next() {
         while !slice.is_empty() {
             // For eight or nine windows, two groups of four beat a group of six and a pair.
             if count == 0
-                && slice.len() >= block_samples * WAVEFORM_PEAK_LANES
+                && slice.len() >= batch_samples
                 && !(block_samples * 8..block_samples * 10).contains(&slice.len())
             {
-                let (group, rest) = slice.split_at(block_samples * WAVEFORM_PEAK_LANES);
+                let (group, rest) = slice.split_at(batch_samples);
                 push_waveform_peak_lanes(&mut peaks, group, block_samples);
                 slice = rest;
+            } else if count == 0
+                && slice.len() < batch_samples
+                && let Some(next) = slices.peek_mut()
+                && let Some((prefix, rest)) = next.split_at_checked(batch_samples - slice.len())
+            {
+                push_split_waveform_peak_lanes(&mut peaks, slice, prefix, block_samples);
+                *next = rest;
+                break;
             } else if count == 0 && slice.len() >= block_samples * 4 {
                 let (group, rest) = slice.split_at(block_samples * 4);
                 push_waveform_peak_four(&mut peaks, group, block_samples);
@@ -87,8 +97,57 @@ fn push_waveform_peak_lanes(peaks: &mut Vec<f32>, group: &[f32], block_samples: 
     let (third, rest) = rest.split_at(block_samples);
     let (fourth, rest) = rest.split_at(block_samples);
     let (fifth, sixth) = rest.split_at(block_samples);
-    let mut sums = [0.0_f32; WAVEFORM_PEAK_LANES];
-    for index in 0..block_samples {
+    let sums = sum_waveform_lanes(
+        [first, second, third, fourth, fifth, sixth],
+        [0.0; WAVEFORM_PEAK_LANES],
+    );
+    peaks.extend(sums.map(|sum| sum / block_samples as f32));
+}
+
+fn push_split_waveform_peak_lanes(
+    peaks: &mut Vec<f32>,
+    head: &[f32],
+    tail: &[f32],
+    block_samples: usize,
+) {
+    // Split every lane at the same sample offset so neither pass crosses the
+    // slice boundary and each sum keeps its original floating-point order.
+    let split = head.len() % block_samples;
+    let parts = |start: usize, end: usize| {
+        std::array::from_fn(|lane| {
+            let offset = lane * block_samples;
+            let from = offset + start;
+            let to = offset + end;
+            if to <= head.len() {
+                &head[from..to]
+            } else {
+                &tail[from - head.len()..to - head.len()]
+            }
+        })
+    };
+    let mut sums = [0.0; WAVEFORM_PEAK_LANES];
+    if split > 0 {
+        sums = sum_waveform_lanes(parts(0, split), sums);
+    }
+    sums = sum_waveform_lanes(parts(split, block_samples), sums);
+    peaks.extend(sums.map(|sum| sum / block_samples as f32));
+}
+
+#[inline(always)]
+fn sum_waveform_lanes(
+    windows: [&[f32]; WAVEFORM_PEAK_LANES],
+    mut sums: [f32; WAVEFORM_PEAK_LANES],
+) -> [f32; WAVEFORM_PEAK_LANES] {
+    let [first, second, third, fourth, fifth, sixth] = windows;
+    let len = first.len();
+    assert!(
+        second.len() == len
+            && third.len() == len
+            && fourth.len() == len
+            && fifth.len() == len
+            && sixth.len() == len
+    );
+    for index in 0..len {
         sums[0] += first[index].abs();
         sums[1] += second[index].abs();
         sums[2] += third[index].abs();
@@ -96,7 +155,7 @@ fn push_waveform_peak_lanes(peaks: &mut Vec<f32>, group: &[f32], block_samples: 
         sums[4] += fifth[index].abs();
         sums[5] += sixth[index].abs();
     }
-    peaks.extend(sums.map(|sum| sum / block_samples as f32));
+    sums
 }
 
 fn push_waveform_peak_four(peaks: &mut Vec<f32>, group: &[f32], block_samples: usize) {
@@ -1401,6 +1460,29 @@ mod tests {
                             block,
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn waveform_batches_match_sequential_bits_when_split_in_any_lane() {
+        let channels = 2;
+        let window = 4_800 * usize::from(channels);
+        let batch = WAVEFORM_PEAK_LANES * window;
+        let samples = xorshift_samples(2 * batch + 17);
+        let expected = sequential_waveform_peaks(&samples, channels);
+        for lane in 0..WAVEFORM_PEAK_LANES {
+            for offset in [0, 1, window / 2 + 1, window - 1] {
+                let split = lane * window + offset;
+                for end in [batch - 1, batch, batch + 23] {
+                    let blocks = [&samples[..split], &samples[split..end], &samples[end..]];
+                    assert_peak_bits(
+                        &waveform_peaks(blocks, channels),
+                        &expected,
+                        channels,
+                        split,
+                    );
                 }
             }
         }
