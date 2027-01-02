@@ -195,7 +195,9 @@ export async function searchDashboardVideos(
 				password: videos.password,
 				name: videos.name,
 				ownerName: users.name,
-				createdAt: videos.createdAt,
+				createdAt: sql`${videos.effectiveCreatedAt}`.mapWith(
+					videos.effectiveCreatedAt,
+				),
 				duration: videos.duration,
 				videoSettings: videos.settings,
 				organizationSettings: organizations.settings,

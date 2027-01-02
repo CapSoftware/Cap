@@ -605,6 +605,21 @@ describe.runIf(Boolean(databaseUrl))(
 			}
 		});
 
+		it("shows a Cap's edited date on title and transcript results", async () => {
+			const { orgId, ownerId } = await createOrg();
+			const editedDate = "2024-03-05T09:30:00.000Z";
+			const videoId = await createVideo(ownerId, orgId, {
+				name: "Stripe webhook review",
+				metadata: { customCreatedAt: editedDate },
+			});
+			await indexVideo(videoId, webhookTranscript);
+
+			expect(await searchDashboard(ownerId, "stripe webhook")).toMatchObject({
+				videos: [{ id: videoId, createdAt: editedDate }],
+				transcripts: [{ id: videoId, createdAt: editedDate }],
+			});
+		});
+
 		it("asks a colleague for the video password before showing what was said", async () => {
 			const { orgId, ownerId } = await createOrg();
 			const memberId = await addMember(orgId);
