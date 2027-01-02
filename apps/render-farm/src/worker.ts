@@ -833,6 +833,8 @@ let draining = false;
 // Slots holding a prefetched (already reserved) next task, once it is known.
 const reserved = new Map<number, WorkItem | null>();
 const busySince = new Map<number, number>();
+type Prefetch = { taskId?: string; cancelled: Set<string> };
+const prefetches = new Map<number, Prefetch>();
 
 function exitWhenIdle() {
 	if (draining && busy.size === 0 && reserved.size === 0) {
@@ -864,6 +866,7 @@ async function slotLoop(slot: number) {
 			continue;
 		}
 		let task: WorkItem | null = null;
+		const prefetch = prefetches.get(slot);
 		try {
 			task = next ? await next : await poll(kinds);
 		} catch (error) {
@@ -873,16 +876,21 @@ async function slotLoop(slot: number) {
 		} finally {
 			next = null;
 			reserved.delete(slot);
+			prefetches.delete(slot);
 		}
-		if (!task) continue;
+		if (!task || prefetch?.cancelled.has(task.taskId)) continue;
 		// Reserve the following task near the end of this one and start its
 		// source download (queued work only; never a hedge).
 		const prefetchNext = () => {
 			if (next || draining || PREFETCH_LEAD_MS <= 0) return;
+			const pending: Prefetch = { cancelled: new Set() };
+			prefetches.set(slot, pending);
 			reserved.set(slot, null);
 			next = poll(kinds, true)
 				.then((upcoming) => {
-					if (upcoming) {
+					pending.taskId = upcoming?.taskId;
+					if (!upcoming) prefetches.delete(slot);
+					if (upcoming && !pending.cancelled.has(upcoming.taskId)) {
 						reserved.set(slot, upcoming);
 						if (upcoming.kind !== "transcode") {
 							cacheFor(upcoming.jobId)
@@ -1024,6 +1032,11 @@ async function usage() {
 }
 
 function cancel(taskIds: string[]) {
+	for (const { taskId: expected, cancelled } of prefetches.values()) {
+		for (const taskId of taskIds) {
+			if (!expected || taskId === expected) cancelled.add(taskId);
+		}
+	}
 	for (const [slot, task] of busy) {
 		if (!taskIds.includes(task.taskId)) continue;
 		console.log(`cancelling ${task.taskId}`);
