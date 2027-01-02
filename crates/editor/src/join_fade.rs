@@ -1,4 +1,5 @@
 use cap_project::TimelineConfiguration;
+use std::ops::Range;
 
 /// Length of the fade on each side of a hard cut, in 48 kHz samples (5 ms).
 /// Long enough that the jump between two unrelated waveforms cannot click,
@@ -8,13 +9,18 @@ pub(crate) const JOIN_FADE_SAMPLES: usize = 240;
 /// Output sample positions where playback jumps from one clip to another that
 /// does not continue it in the source: a cut. Transitions already crossfade,
 /// and contiguous halves of a split (even at a speed change) play through, so
-/// neither is listed.
-pub(crate) fn hard_cut_joins(timeline: &TimelineConfiguration, sample_rate: u32) -> Vec<usize> {
+/// neither is listed. Only joins whose fades can touch the requested block
+/// need to be returned.
+pub(crate) fn hard_cut_joins(
+    timeline: &TimelineConfiguration,
+    sample_rate: u32,
+    block: Range<usize>,
+) -> Vec<usize> {
     if timeline.segments.len() < 2 {
         return Vec::new();
     }
     let holds = timeline.hold_windows();
-    let mut joins = Vec::new();
+    let mut cuts = Vec::new();
     let mut effective = 0.0;
     for (index, segment) in timeline.segments.iter().enumerate() {
         let transition = timeline
@@ -26,19 +32,38 @@ pub(crate) fn hard_cut_joins(timeline: &TimelineConfiguration, sample_rate: u32)
             let continues = previous.recording_clip == segment.recording_clip
                 && (previous.end - segment.start).abs() < 1e-6;
             if !continues {
-                let mut output = effective;
-                for (start, end) in &holds {
-                    if output >= *start {
-                        output += end - start;
-                    } else {
-                        break;
-                    }
-                }
-                joins.push((output * f64::from(sample_rate)).round() as usize);
+                cuts.push(effective);
             }
         }
         effective += segment.duration();
     }
+
+    let output_sample = |mut time: f64| {
+        for &(start, end) in &holds {
+            if time >= start {
+                time += end - start;
+            } else {
+                break;
+            }
+        }
+        (time * f64::from(sample_rate)).round() as usize
+    };
+
+    // Adding holds preserves cut order. Search using the original additions:
+    // summing hold lengths separately can shift a join by one sample.
+    if cuts.is_sorted() {
+        let first = cuts.partition_point(|&time| {
+            output_sample(time).saturating_add(JOIN_FADE_SAMPLES) <= block.start
+        });
+        return cuts[first..]
+            .iter()
+            .copied()
+            .map(output_sample)
+            .take_while(|&join| join < block.end.saturating_add(JOIN_FADE_SAMPLES))
+            .collect();
+    }
+
+    let mut joins: Vec<_> = cuts.into_iter().map(output_sample).collect();
     joins.sort_unstable();
     joins
 }
@@ -111,7 +136,10 @@ mod tests {
             segment(0, 2.5, 3.0),
             segment(1, 0.0, 1.0),
         ]);
-        assert_eq!(hard_cut_joins(&timeline, 48_000), [96_000, 120_000]);
+        assert_eq!(
+            hard_cut_joins(&timeline, 48_000, 0..usize::MAX),
+            [96_000, 120_000]
+        );
     }
 
     #[test]
@@ -122,7 +150,30 @@ mod tests {
             kind: ClipTransitionType::CrossFade,
             duration: 0.5,
         });
-        assert!(hard_cut_joins(&timeline, 48_000).is_empty());
+        assert!(hard_cut_joins(&timeline, 48_000, 0..usize::MAX).is_empty());
+    }
+
+    #[test]
+    fn joins_include_fades_overlapping_either_edge_after_holds() {
+        let mut timeline = timeline(vec![
+            segment(0, 0.0, 1.0),
+            segment(0, 2.0, 3.0),
+            segment(0, 4.0, 5.0),
+            segment(0, 6.0, 7.0),
+        ]);
+        timeline.text_segments = serde_json::from_value(serde_json::json!([
+            {"start": 0.5, "end": 0.75, "layout": "fullscreen", "enabled": true},
+            {"start": 2.25, "end": 2.75, "layout": "fullscreen", "enabled": true},
+        ]))
+        .unwrap();
+
+        let joins = |block| hard_cut_joins(&timeline, 48_000, block);
+        assert_eq!(joins(0..usize::MAX), [60_000, 132_000, 180_000]);
+        let left = 60_000 + JOIN_FADE_SAMPLES;
+        let right = 132_000 - JOIN_FADE_SAMPLES;
+        assert!(joins(left..right).is_empty());
+        assert_eq!(joins(left - 1..right + 1), [60_000, 132_000]);
+        assert_eq!(joins(left..180_000 - JOIN_FADE_SAMPLES), [132_000]);
     }
 
     #[test]
