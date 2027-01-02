@@ -1,3 +1,9 @@
+[main.upload_health]
+contact_support = "अपलोड जाँच विफल हुई। समस्या बनी रहे तो Cap सहायता से संपर्क करें।"
+unknown = "अपलोड जाँचा नहीं गया"
+failed = "अपलोड जाँच विफल"
+probe_description = "Cap API तक अपलोड गति; संग्रहण गंतव्य की स्थिति सत्यापित नहीं है।"
+
 [common]
 add = "जोड़ें"
 back = "वापस"

@@ -188,6 +188,7 @@ mod ui;
 mod unused_media;
 mod updates;
 mod upload;
+mod upload_health;
 mod url_api;
 mod url_commands;
 #[cfg(target_os = "linux")]
