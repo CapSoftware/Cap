@@ -293,6 +293,40 @@ pub fn find_all_meeting_links(text: &str) -> Vec<MeetingLink> {
     out
 }
 
+const MAX_CLASSIFIED_BYTES: usize = 8192;
+
+// Serializing grows a path, query or userinfo at most 3x (one byte to `%XX`),
+// and any meeting id is a decoded copy of at most that source. A host grows
+// more: one 3-byte character such as U+3316 maps to 6 characters, punycode
+// spends at most 10 digits on each, and `xn--` plus a hyphen add 5 per label,
+// so (6 * 10 + 5) / 3 < 24. The constant covers added schemes, rewritten Teams
+// hosts and expanded IP addresses.
+fn max_link_bytes(source_bytes: usize) -> usize {
+    source_bytes.saturating_mul(24).saturating_add(256)
+}
+
+/// Upper bound on the url and meeting id bytes of a link found in `texts`.
+pub(crate) fn max_text_link_bytes<'a>(texts: impl IntoIterator<Item = &'a str>) -> usize {
+    texts
+        .into_iter()
+        .map(|text| max_link_bytes(text.len().min(MAX_CLASSIFIED_BYTES)))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Upper bound on the url and meeting id bytes of a link built from
+/// `conference`, whose uris are kept at any length when no provider matches.
+pub(crate) fn max_conference_link_bytes(conference: &[ConferenceEntry]) -> usize {
+    conference
+        .iter()
+        .map(|entry| {
+            max_link_bytes(entry.uri.len())
+                .saturating_add(entry.meeting_code.as_ref().map_or(0, String::len))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 pub fn classify_url(url: &str) -> Option<MeetingLink> {
     classify_depth(url, 0)
 }
@@ -358,7 +392,7 @@ fn strip_trailing(s: &str) -> &str {
 }
 
 fn classify_depth(raw: &str, depth: u8) -> Option<MeetingLink> {
-    if depth > 4 || raw.len() > 8192 {
+    if depth > 4 || raw.len() > MAX_CLASSIFIED_BYTES {
         return None;
     }
     let trimmed = strip_trailing(raw.trim().trim_start_matches(['<', '(', '[']));

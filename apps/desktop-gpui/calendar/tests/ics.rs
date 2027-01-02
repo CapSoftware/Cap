@@ -959,3 +959,41 @@ fn durations_follow_rfc_5545_across_dst() {
         assert_eq!(e.end - e.start, Duration::days(2), "{}", e.id);
     }
 }
+
+#[test]
+fn ended_series_and_out_of_window_events_preserve_rdates_exdates_and_overrides() {
+    let feed = concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n",
+        "BEGIN:VEVENT\r\nUID:old-oneoff\r\nSUMMARY:Old One-Off\r\nDTSTART:20220110T100000Z\r\nDTEND:20220110T110000Z\r\nEND:VEVENT\r\n",
+        "BEGIN:VEVENT\r\nUID:ended-with-rdate\r\nSUMMARY:Ended With Rdate\r\nDTSTART:20220103T090000Z\r\nDTEND:20220103T093000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20220601T000000Z\r\nRDATE:20260318T090000Z\r\nEND:VEVENT\r\n",
+        "BEGIN:VEVENT\r\nUID:straddle-until\r\nSUMMARY:Straddle Until\r\nDTSTART:20260301T233000Z\r\nDTEND:20260302T010000Z\r\nRRULE:FREQ=DAILY;UNTIL=20260313T233000Z\r\nEND:VEVENT\r\n",
+        "BEGIN:VEVENT\r\nUID:exdated-oneoff\r\nSUMMARY:Excluded One-Off\r\nDTSTART:20260316T100000Z\r\nDTEND:20260316T110000Z\r\nEXDATE:20260316T100000Z\r\nEND:VEVENT\r\n",
+        "BEGIN:VEVENT\r\nUID:overridden-oneoff\r\nSUMMARY:Original\r\nDTSTART:20260317T100000Z\r\nDTEND:20260317T110000Z\r\nEND:VEVENT\r\n",
+        "BEGIN:VEVENT\r\nUID:overridden-oneoff\r\nRECURRENCE-ID:20260317T100000Z\r\nSUMMARY:Moved\r\nDTSTART:20260317T120000Z\r\nDTEND:20260317T130000Z\r\nEND:VEVENT\r\n",
+        "END:VCALENDAR\r\n",
+    );
+    let (_, events) = run(
+        feed,
+        Tz::UTC,
+        window("2026-03-14T00:00:00Z", "2026-03-28T00:00:00Z"),
+        "",
+    );
+    let titles: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, vec!["Straddle Until", "Moved", "Ended With Rdate"]);
+    assert_eq!(events[0].start, utc("2026-03-13T23:30:00Z"));
+    assert_eq!(events[1].start, utc("2026-03-17T12:00:00Z"));
+    assert_eq!(events[2].start, utc("2026-03-18T09:00:00Z"));
+
+    let zero_cap = ParseOptions {
+        max_instances_per_series: 0,
+        ..ParseOptions::default()
+    };
+    let parsed = parse_calendar(feed, &zero_cap);
+    let expanded = expand(
+        &parsed,
+        window("2026-03-14T00:00:00Z", "2026-03-28T00:00:00Z"),
+        &[],
+    );
+    assert_eq!(expanded.len(), 1);
+    assert_eq!(expanded[0].title, "Moved");
+}
