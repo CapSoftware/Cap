@@ -208,7 +208,13 @@ pub fn crop_bgra_to_rgb(
         .checked_add(row_bytes)?;
     let rows = data.get(start..start.checked_add(span)?)?;
     let rgb_stride = (width as usize).checked_mul(3)?;
-    let mut rgb = vec![0; rgb_stride.checked_mul(height as usize)?];
+    let len = rgb_stride.checked_mul(height as usize)?;
+    #[cfg(target_arch = "x86_64")]
+    if width >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
+        // SAFETY: the runtime check above guarantees SSSE3 support.
+        return Some(unsafe { crop_rgb_ssse3(rows, stride, row_bytes, len) });
+    }
+    let mut rgb = vec![0; len];
     for (row, out) in rows.chunks(stride).zip(rgb.chunks_exact_mut(rgb_stride)) {
         for (src, dst) in row[..row_bytes]
             .as_chunks::<4>()
@@ -220,6 +226,32 @@ pub fn crop_bgra_to_rgb(
         }
     }
     Some(rgb)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn crop_rgb_ssse3(rows: &[u8], stride: usize, row_bytes: usize, len: usize) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let shuffle = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
+    let mut rgb = Vec::with_capacity(len);
+    for row in rows.chunks(stride) {
+        let (groups, tail) = row[..row_bytes].as_chunks::<16>();
+        for group in groups {
+            // SAFETY: each group contains exactly four BGRA pixels.
+            let pixels = unsafe { _mm_loadu_si128(group.as_ptr().cast()) };
+            let packed = _mm_shuffle_epi8(pixels, shuffle);
+            let mut bytes = [0u8; 16];
+            // SAFETY: the unaligned store writes exactly the 16 bytes of this array.
+            unsafe { _mm_storeu_si128(bytes.as_mut_ptr().cast(), packed) };
+            rgb.extend_from_slice(&bytes[..12]);
+        }
+        for p in tail.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
+    }
+    debug_assert_eq!(rgb.len(), len);
+    rgb
 }
 
 pub fn copy_rows(
@@ -630,11 +662,14 @@ mod tests {
     }
 
     #[test]
-    fn crop_bgra_to_rgb_matches_each_source_pixel_at_odd_widths() {
-        for width in [1, 3, 15, 16, 17, 31, 32, 33, 257] {
+    fn crop_bgra_to_rgb_matches_each_source_pixel_across_block_boundaries() {
+        for width in [1, 3, 15, 16, 17, 18, 19, 31, 32, 33, 35, 37, 257] {
             let data: Vec<u8> = (0..width * 5 * 4).map(|i| (i * 7 + 3) as u8).collect();
             for (x, y, w, h) in [(0, 0, width, 5), (width / 2, 1, width - width / 2, 3)] {
-                let actual = crop_bgra_to_rgb(&data, (width, 5), (x, y, w, h)).unwrap();
+                let end = (((y + h - 1) * width + x + w) * 4) as usize;
+                let rect = (x, y, w, h);
+                let actual = crop_bgra_to_rgb(&data[..end], (width, 5), rect).unwrap();
+                assert!(crop_bgra_to_rgb(&data[..end - 1], (width, 5), rect).is_none());
                 let mut expected = Vec::new();
                 for row in y..y + h {
                     for col in x..x + w {
