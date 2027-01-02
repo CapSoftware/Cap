@@ -831,10 +831,12 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 
     let mut extra_segments = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
     for _ in 1..plan.chunks.len() {
-        extra_segments.push(cap_editor::create_segments_without_audio(
+        extra_segments.push(cap_editor::create_export_segments(
             &base.recording_meta,
             &base.studio_meta,
+            &base.project_config,
             settings.force_ffmpeg_decoder,
+            false,
         ));
     }
     let extra_segments = futures::future::try_join_all(extra_segments).await?;
