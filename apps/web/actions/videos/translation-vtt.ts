@@ -18,56 +18,54 @@ function timestampLines(block: string): string[] {
 	return block.split("\n").filter((line) => line.includes("-->"));
 }
 
-function hasCueText(block: string): boolean {
-	const lines = block.split("\n");
-	const timestampIndex = lines.findIndex((line) => line.includes("-->"));
-	return (
-		timestampIndex >= 0 &&
-		lines.slice(timestampIndex + 1).some((line) => line.trim().length > 0)
-	);
-}
+function matchesCue(original: string, translated: string) {
+	const arrow = original.indexOf("-->");
+	if (arrow < 0) return original === translated;
+	const newline = original.indexOf("\n", arrow);
+	const headerEnd = newline < 0 ? original.length : newline;
+	if (
+		translated[headerEnd] !== "\n" ||
+		!translated.startsWith(original.slice(0, headerEnd)) ||
+		!translated.slice(headerEnd + 1).trim()
+	)
+		return false;
 
-function cueIdentifier(block: string): string {
-	const lines = block.split("\n");
-	const timestampIndex = lines.findIndex((line) => line.includes("-->"));
-	return lines.slice(0, timestampIndex).join("\n");
+	if (
+		!original.includes("-->", headerEnd) &&
+		!translated.includes("-->", headerEnd)
+	)
+		return true;
+	const timestamps = timestampLines(original);
+	const translatedTimestamps = timestampLines(translated);
+	return (
+		timestamps.length === translatedTimestamps.length &&
+		timestamps.every((line, i) => line === translatedTimestamps[i])
+	);
 }
 
 export function isCompleteTranslation(
 	source: string,
 	translation: string,
 ): boolean {
-	const sourceBlocks = splitVtt(source);
-	const translatedBlocks = splitVtt(translation);
+	return matchesBlocks(splitVtt(source), splitVtt(translation));
+}
+
+function matchesBlocks(
+	sourceBlocks: string[] | null,
+	translatedBlocks: string[] | null,
+) {
 	if (
 		!sourceBlocks ||
 		!translatedBlocks ||
 		sourceBlocks.length !== translatedBlocks.length
-	) {
+	)
 		return false;
-	}
-
-	for (let index = 1; index < sourceBlocks.length; index++) {
-		const original = sourceBlocks[index];
-		const translated = translatedBlocks[index];
-		if (!original || !translated) return false;
-
-		const originalTimestamps = timestampLines(original);
-		const translatedTimestamps = timestampLines(translated);
-		if (
-			originalTimestamps.length !== translatedTimestamps.length ||
-			originalTimestamps.some(
-				(line, timestampIndex) => line !== translatedTimestamps[timestampIndex],
-			) ||
-			(originalTimestamps.length > 0 &&
-				cueIdentifier(original) !== cueIdentifier(translated)) ||
-			(originalTimestamps.length === 0 && original !== translated) ||
-			(originalTimestamps.length > 0 && !hasCueText(translated))
-		) {
+	for (let i = 1; i < sourceBlocks.length; i++) {
+		const original = sourceBlocks[i];
+		const translated = translatedBlocks[i];
+		if (!original || !translated || !matchesCue(original, translated))
 			return false;
-		}
 	}
-
 	return true;
 }
 
@@ -104,20 +102,19 @@ export function joinTranslationChunks(
 	const sourceBlocks = splitVtt(source);
 	if (!sourceBlocks || chunks.length !== translations.length) return null;
 
-	const translatedBlocks: string[] = [];
+	const translatedBlocks = [sourceBlocks[0] ?? "WEBVTT"];
 	for (let index = 0; index < chunks.length; index++) {
 		const chunk = chunks[index];
 		const translation = translations[index];
-		if (!chunk || !translation || !isCompleteTranslation(chunk, translation)) {
-			return null;
-		}
+		if (!chunk || !translation) return null;
 		const blocks = splitVtt(translation);
-		if (!blocks) return null;
+		if (!blocks || !matchesBlocks(splitVtt(chunk), blocks)) return null;
 		translatedBlocks.push(...blocks.slice(1));
 	}
 
-	const result = [sourceBlocks[0], ...translatedBlocks].join("\n\n");
-	return isCompleteTranslation(source, result) ? result : null;
+	return matchesBlocks(sourceBlocks, translatedBlocks)
+		? translatedBlocks.join("\n\n")
+		: null;
 }
 
 export function sourceDigest(source: string): string {
@@ -144,6 +141,6 @@ export function readCachedTranslation(
 ): string | null {
 	const blocks = splitVtt(cached);
 	if (!blocks || blocks[1] !== sourceFingerprint(source)) return null;
-	const translation = [blocks[0], ...blocks.slice(2)].join("\n\n");
-	return isCompleteTranslation(source, translation) ? translation : null;
+	blocks.splice(1, 1);
+	return matchesBlocks(splitVtt(source), blocks) ? blocks.join("\n\n") : null;
 }
