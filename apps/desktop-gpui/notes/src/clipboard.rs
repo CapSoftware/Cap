@@ -30,12 +30,16 @@ fn slice_block(block: &Block, range: Range<usize>) -> Block {
     copy
 }
 
+fn search_case(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c })
+}
+
 fn fold(text: &str) -> (String, Vec<usize>) {
     let mut folded = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len() + 1);
     for (index, c) in text.char_indices() {
         let start = folded.len();
-        folded.extend(c.to_lowercase());
+        folded.extend(search_case(c));
         map.extend(std::iter::repeat_n(index, folded.len() - start));
     }
     map.push(text.len());
@@ -168,7 +172,7 @@ impl Editor {
         let folded_query = if case_sensitive {
             query.to_string()
         } else {
-            query.to_lowercase()
+            query.chars().flat_map(search_case).collect()
         };
         let mut matches = Vec::new();
         for (index, block) in self.doc.blocks.iter().enumerate() {
@@ -192,7 +196,7 @@ impl Editor {
             {
                 let start = from + found;
                 let end = start + folded_query.len();
-                from = end;
+                from = start + folded_query.chars().next().unwrap().len_utf8();
                 let (Some(original_start), Some(original_end)) =
                     (to_original(start), to_original(end))
                 else {
@@ -202,6 +206,7 @@ impl Editor {
                     && is_grapheme_boundary(&block.text, original_start)
                     && is_grapheme_boundary(&block.text, original_end)
                 {
+                    from = end;
                     matches.push(Match {
                         block: index,
                         range: original_start..original_end,
