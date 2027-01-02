@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { open } from "node:fs/promises";
 import { createGuardedMediaFetch, normalizeLocalPath } from "./media-common";
 
@@ -15,8 +16,8 @@ const MAX_CLUSTER_CANDIDATES = 64;
 const DEFAULT_TIMECODE_SCALE_NS = 1_000_000;
 const RANGE_TIMEOUT_MS = 10_000;
 
-const CLUSTER_ID = [0x1f, 0x43, 0xb6, 0x75];
-const TIMECODE_SCALE_ID = [0x2a, 0xd7, 0xb1];
+const CLUSTER_ID = Buffer.from([0x1f, 0x43, 0xb6, 0x75]);
+const TIMECODE_SCALE_ID = Buffer.from([0x2a, 0xd7, 0xb1]);
 const ID_CLUSTER = 0x1f43b675;
 const ID_TIMECODE = 0xe7;
 const ID_SIMPLE_BLOCK = 0xa3;
@@ -56,21 +57,6 @@ function readUint(data: Uint8Array, at: number, size: number): number | null {
 	let value = 0;
 	for (let i = 0; i < size; i++) value = value * 256 + (data[at + i] as number);
 	return value;
-}
-
-function indexesOf(data: Uint8Array, pattern: number[]): number[] {
-	const found: number[] = [];
-	for (let i = 0; i + pattern.length <= data.length; i++) {
-		let match = true;
-		for (let j = 0; j < pattern.length; j++) {
-			if (data[i + j] !== pattern[j]) {
-				match = false;
-				break;
-			}
-		}
-		if (match) found.push(i);
-	}
-	return found;
 }
 
 // The relative timestamp of a Block or SimpleBlock whose body starts at `at`.
@@ -138,8 +124,12 @@ function lastTimestampInCluster(data: Uint8Array, at: number): number | null {
 
 // The last block timestamp in the tail of a Matroska file, in timecode units.
 export function lastBlockTimestamp(tail: Uint8Array): number | null {
-	const candidates = indexesOf(tail, CLUSTER_ID).reverse();
-	for (const at of candidates.slice(0, MAX_CLUSTER_CANDIDATES)) {
+	const bytes = Buffer.from(tail.buffer, tail.byteOffset, tail.byteLength);
+	let end = bytes.length;
+	for (let i = 0; i < MAX_CLUSTER_CANDIDATES && end > 0; i++) {
+		const at = bytes.lastIndexOf(CLUSTER_ID, end - 1);
+		if (at < 0) break;
+		end = at;
 		const timestamp = lastTimestampInCluster(tail, at);
 		if (timestamp !== null) return timestamp;
 	}
@@ -147,7 +137,12 @@ export function lastBlockTimestamp(tail: Uint8Array): number | null {
 }
 
 export function timecodeScaleNs(head: Uint8Array): number {
-	for (const at of indexesOf(head, TIMECODE_SCALE_ID)) {
+	const bytes = Buffer.from(head.buffer, head.byteOffset, head.byteLength);
+	for (
+		let at = bytes.indexOf(TIMECODE_SCALE_ID);
+		at >= 0;
+		at = bytes.indexOf(TIMECODE_SCALE_ID, at + 1)
+	) {
 		const size = readVint(head, at + TIMECODE_SCALE_ID.length, false);
 		if (!size) continue;
 		const value = readUint(

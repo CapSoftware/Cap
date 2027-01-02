@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { matroskaEndFromTail } from "../../lib/matroska-tail";
+import {
+	lastBlockTimestamp,
+	matroskaEndFromTail,
+	timecodeScaleNs,
+} from "../../lib/matroska-tail";
 import { createMediaInput, encodeLengthLimit } from "../../lib/media-common";
 import {
 	probeVideo,
@@ -323,4 +327,52 @@ describe("the length of a Matroska file with no Duration and no Cues", () => {
 		expect((error as Error)?.message).toBe(UNFINISHED_RECORDING_MESSAGE);
 		expect(performance.now() - started).toBeLessThan(5_000);
 	}, 60_000);
+});
+
+const CLUSTER_MARKER = [0x1f, 0x43, 0xb6, 0x75];
+
+function makeCluster(time: number) {
+	return [...CLUSTER_MARKER, 0x88, 0xe7, 0x81, time, 0xa3, 0x83, 0x81, 0, 5];
+}
+
+describe("Matroska tail search", () => {
+	test("uses the last readable cluster within the byte view", () => {
+		const data = Uint8Array.from([
+			...makeCluster(10),
+			...makeCluster(20),
+			...makeCluster(30),
+			...CLUSTER_MARKER,
+			...makeCluster(40),
+		]);
+		const length = makeCluster(0).length;
+		expect(lastBlockTimestamp(data.subarray(length, -length))).toBe(35);
+		expect(lastBlockTimestamp(data.subarray(3 * length, -length))).toBeNull();
+		expect(lastBlockTimestamp(data.subarray(0, 0))).toBeNull();
+	});
+
+	test("limits malformed candidates to the final 64 markers", () => {
+		const invalid = Array.from({ length: 64 }, () => [
+			...CLUSTER_MARKER,
+			0,
+		]).flat();
+		const data = Uint8Array.from([...makeCluster(1), ...invalid]);
+		expect(lastBlockTimestamp(data)).toBeNull();
+		expect(lastBlockTimestamp(data.subarray(0, -5))).toBe(6);
+	});
+
+	test("skips invalid scales and respects head boundaries", () => {
+		const scale = [0x2a, 0xd7, 0xb1, 0x81];
+		const data = Uint8Array.from([
+			...scale,
+			3,
+			...scale,
+			0,
+			...scale,
+			7,
+			...scale,
+			9,
+		]);
+		expect(timecodeScaleNs(data.subarray(5))).toBe(7);
+		expect(timecodeScaleNs(data.subarray(5, 10))).toBe(1_000_000);
+	});
 });
