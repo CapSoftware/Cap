@@ -460,6 +460,97 @@ struct CameraPreviewWorkerConfig {
     mirrored: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     blur: Arc<AtomicU8>,
+    target: CameraPreviewTargets,
+}
+
+/// Integer divisors keep the frame's aspect exact: the bubble's size follows
+/// that aspect, so a rounded one could resize it on every frame. Planar 4:2:0
+/// starts at 1/3: swscale's unscaled 4:2:0 path beats its generic 1/2 scale.
+#[cfg(any(not(target_os = "macos"), test))]
+fn bubble_preview_dims(
+    format: ffmpeg::format::Pixel,
+    source: (u32, u32),
+    target: (u32, u32),
+) -> Option<(u32, u32)> {
+    let (width, height) = source;
+    if target.0 == 0 || target.1 == 0 {
+        return None;
+    }
+    let smallest = match format {
+        ffmpeg::format::Pixel::YUV420P | ffmpeg::format::Pixel::YUVJ420P => 3,
+        _ => 2,
+    };
+    (smallest..=4)
+        .rev()
+        .find(|divisor| {
+            width.is_multiple_of(*divisor)
+                && height.is_multiple_of(*divisor)
+                && width / divisor >= target.0
+                && height / divisor >= target.1
+        })
+        .map(|divisor| (width / divisor, height / divisor))
+}
+
+/// Inline in the picker, every screen's overlay draws the same preview view at
+/// its own scale. Each window keeps its own slot for as long as it draws the
+/// bubble, so the largest one holds instead of following whichever painted last.
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Clone, Default)]
+pub(crate) struct CameraPreviewTargets(Arc<std::sync::Mutex<Vec<std::sync::Weak<AtomicU64>>>>);
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) struct CameraPreviewTargetSlot(Arc<AtomicU64>);
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl CameraPreviewTargetSlot {
+    pub(crate) fn report(&self, width: u32, height: u32) {
+        self.0.store(
+            (u64::from(width) << 32) | u64::from(height),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl CameraPreviewTargets {
+    fn slots(&self) -> std::sync::MutexGuard<'_, Vec<std::sync::Weak<AtomicU64>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn slot(&self) -> CameraPreviewTargetSlot {
+        let slot = Arc::new(AtomicU64::new(0));
+        self.slots().push(Arc::downgrade(&slot));
+        CameraPreviewTargetSlot(slot)
+    }
+
+    pub(crate) fn largest(&self) -> (u32, u32) {
+        let mut largest = (0, 0);
+        self.slots().retain(|slot| {
+            let Some(slot) = slot.upgrade() else {
+                return false;
+            };
+            let size = slot.load(Ordering::Relaxed);
+            largest = (
+                largest.0.max((size >> 32) as u32),
+                largest.1.max(size as u32),
+            );
+            true
+        });
+        largest
+    }
+}
+
+/// With no window drawing the bubble the last size stays, rather than going
+/// back to converting full frames.
+#[cfg(any(not(target_os = "macos"), test))]
+fn take_preview_target(targets: &CameraPreviewTargets, last: &mut (u32, u32)) -> (u32, u32) {
+    let largest = targets.largest();
+    if largest != (0, 0) {
+        *last = largest;
+    }
+    *last
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -471,11 +562,13 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         mirrored,
         active,
         blur,
+        target,
     } = config;
     let mut scaler = None;
     let mut processor = None;
     let mut previous_blur = 0;
     let mut blur_failed = false;
+    let mut bubble = (0, 0);
     #[cfg(target_os = "linux")]
     let mut recording: Option<RecordingCameraWorker> = None;
     loop {
@@ -610,7 +703,24 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         if published_yuyv && !active.load(Ordering::Acquire) {
             continue;
         }
-        let max_dims = blur_mode.map(|_| crate::camera_blur_portable::MAX_DIMS);
+        #[cfg(target_os = "linux")]
+        let preview_only = recording.is_none();
+        #[cfg(not(target_os = "linux"))]
+        let preview_only = true;
+        let max_dims = blur_mode
+            .map(|_| crate::camera_blur_portable::MAX_DIMS)
+            .or_else(|| {
+                let target = take_preview_target(&target, &mut bubble);
+                preview_only
+                    .then(|| {
+                        bubble_preview_dims(
+                            frame.inner.format(),
+                            (frame.inner.width(), frame.inner.height()),
+                            target,
+                        )
+                    })
+                    .flatten()
+            });
         let Some((mut image, dims)) =
             camera_preview_image(&frame.inner, &mut scaler, requested_mirror, max_dims)
         else {
@@ -775,6 +885,8 @@ pub struct Feeds {
     #[cfg(not(target_os = "macos"))]
     camera_preview_blur: Arc<AtomicU8>,
     #[cfg(not(target_os = "macos"))]
+    camera_preview_target: CameraPreviewTargets,
+    #[cfg(not(target_os = "macos"))]
     camera_preview_reset: Option<flume::Sender<CameraWorkerCommand>>,
     camera_input_epoch: Arc<AtomicU64>,
     #[cfg(target_os = "linux")]
@@ -867,6 +979,8 @@ impl Feeds {
             camera_preview_active: Arc::new(AtomicBool::new(true)),
             #[cfg(not(target_os = "macos"))]
             camera_preview_blur: Arc::new(AtomicU8::new(0)),
+            #[cfg(not(target_os = "macos"))]
+            camera_preview_target: CameraPreviewTargets::default(),
             #[cfg(not(target_os = "macos"))]
             camera_preview_reset: None,
             camera_input_epoch: Arc::new(AtomicU64::new(0)),
@@ -968,6 +1082,11 @@ impl Feeds {
             },
             Ordering::Relaxed,
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn camera_preview_targets(&self) -> CameraPreviewTargets {
+        self.camera_preview_target.clone()
     }
 
     /// Select (or deselect) the camera. Opens/closes the preview window and
@@ -1549,6 +1668,7 @@ impl Feeds {
             let mirrored = self.camera_preview_mirrored.clone();
             let active = self.camera_preview_active.clone();
             let blur = self.camera_preview_blur.clone();
+            let target = self.camera_preview_target.clone();
             if let Err(error) = std::thread::Builder::new()
                 .name("camera-preview".into())
                 .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
@@ -1560,6 +1680,7 @@ impl Feeds {
                         mirrored,
                         active,
                         blur,
+                        target,
                     });
                 })
             {
@@ -1665,6 +1786,14 @@ pub(crate) fn camera_preview_image(
     {
         frame
     } else {
+        let filter = if width < source_width
+            && source_width.is_multiple_of(width)
+            && source_height.is_multiple_of(height)
+        {
+            ffmpeg::software::scaling::Flags::AREA
+        } else {
+            ffmpeg::software::scaling::Flags::BILINEAR
+        };
         let definition = scaler.as_ref().map(|context| context.input());
         let output = scaler.as_ref().map(|context| context.output());
         if definition.is_none_or(|input| {
@@ -1681,7 +1810,7 @@ pub(crate) fn camera_preview_image(
                     ffmpeg::format::Pixel::BGRA,
                     width,
                     height,
-                    ffmpeg::software::scaling::Flags::BILINEAR,
+                    filter,
                 )
                 .ok()?,
             );
@@ -2514,6 +2643,113 @@ mod tests {
         let (_, recapped) =
             camera_preview_image(&frame, &mut scaler, false, Some((16, 16))).unwrap();
         assert_eq!(recapped, (16, 8));
+    }
+
+    #[test]
+    fn bubble_preview_uses_the_smallest_exact_fraction_covering_the_bubble() {
+        use ffmpeg::format::Pixel::{NV12, YUVJ420P, YUYV422};
+        assert_eq!(bubble_preview_dims(YUYV422, (1920, 1080), (0, 0)), None);
+        assert_eq!(
+            bubble_preview_dims(YUYV422, (1920, 1080), (230, 230)),
+            Some((480, 270))
+        );
+        assert_eq!(
+            bubble_preview_dims(NV12, (1920, 1080), (345, 345)),
+            Some((640, 360))
+        );
+        assert_eq!(
+            bubble_preview_dims(NV12, (1920, 1080), (460, 460)),
+            Some((960, 540))
+        );
+        assert_eq!(
+            bubble_preview_dims(YUVJ420P, (1920, 1080), (460, 460)),
+            None
+        );
+        assert_eq!(
+            bubble_preview_dims(YUVJ420P, (1920, 1080), (345, 345)),
+            Some((640, 360))
+        );
+        assert_eq!(
+            bubble_preview_dims(YUYV422, (1920, 1080), (1200, 1200)),
+            None
+        );
+        assert_eq!(
+            bubble_preview_dims(YUYV422, (1280, 720), (230, 230)),
+            Some((640, 360))
+        );
+        assert_eq!(bubble_preview_dims(YUYV422, (1279, 720), (230, 230)), None);
+    }
+
+    #[test]
+    fn preview_target_holds_the_largest_live_window() {
+        let targets = CameraPreviewTargets::default();
+        let mut last = (0, 0);
+        assert_eq!(take_preview_target(&targets, &mut last), (0, 0));
+
+        let small = targets.slot();
+        let large = targets.slot();
+        large.report(460, 460);
+        small.report(230, 230);
+        assert_eq!(take_preview_target(&targets, &mut last), (460, 460));
+        small.report(230, 230);
+        assert_eq!(take_preview_target(&targets, &mut last), (460, 460));
+
+        large.report(200, 200);
+        assert_eq!(take_preview_target(&targets, &mut last), (230, 230));
+
+        drop(large);
+        drop(small);
+        assert_eq!(take_preview_target(&targets, &mut last), (230, 230));
+    }
+
+    #[test]
+    #[ignore = "release timing bench, run with --release --ignored --nocapture"]
+    fn bench_camera_preview_full_size_against_bubble_size() {
+        ffmpeg::init().unwrap();
+        println!("median of 31 after 5 warmup runs, per frame");
+        for format in [
+            ffmpeg::format::Pixel::YUYV422,
+            ffmpeg::format::Pixel::NV12,
+            ffmpeg::format::Pixel::YUVJ420P,
+        ] {
+            let mut frame = ffmpeg::frame::Video::new(format, 1920, 1080);
+            let mut seed = 0x9e37_79b9u32;
+            for plane in 0..frame.planes() {
+                for byte in frame.data_mut(plane) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    *byte = (seed >> 24) as u8;
+                }
+            }
+            let time = |max_dims: Option<(u32, u32)>| {
+                let mut scaler = None;
+                for _ in 0..5 {
+                    camera_preview_image(&frame, &mut scaler, true, max_dims).unwrap();
+                }
+                let mut samples: Vec<f64> = (0..31)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        std::hint::black_box(
+                            camera_preview_image(&frame, &mut scaler, true, max_dims).unwrap(),
+                        );
+                        start.elapsed().as_secs_f64() * 1e3
+                    })
+                    .collect();
+                samples.sort_by(f64::total_cmp);
+                samples[15]
+            };
+            let full = time(None);
+            println!("{format:?} 1920x1080 full size (before): {full:.3} ms");
+            for (label, bubble) in [("1x", 230), ("1.5x", 345), ("2x", 460)] {
+                let dims = bubble_preview_dims(format, (1920, 1080), (bubble, bubble));
+                let after = time(dims);
+                println!(
+                    "{format:?} default bubble at {label} scale -> {dims:?}: {after:.3} ms, x{:.1}",
+                    full / after
+                );
+            }
+        }
     }
 }
 
