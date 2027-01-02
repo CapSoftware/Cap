@@ -808,9 +808,21 @@ fn windows_capture_settings(target: &ScreenCaptureTarget) -> anyhow::Result<(Set
         return Err(anyhow!("Screenshots need a screen, window or area"));
     }
 
+    let hdr_source = match target {
+        ScreenCaptureTarget::Display { id } | ScreenCaptureTarget::Area { screen: id, .. } => {
+            scap_targets::Display::from_id(id).map(|display| {
+                scap_direct3d::HdrCaptureSource::monitor(display.raw_handle().inner())
+            })
+        }
+        ScreenCaptureTarget::Window { id } => scap_targets::Window::from_id(id)
+            .map(|window| scap_direct3d::HdrCaptureSource::window(window.raw_handle().inner())),
+        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => None,
+    };
+
     let mut settings = Settings {
         is_cursor_capture_enabled: Some(false),
         pixel_format: PixelFormat::B8G8R8A8Unorm,
+        hdr_source,
         ..Default::default()
     };
 

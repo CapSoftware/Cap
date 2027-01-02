@@ -623,6 +623,15 @@ impl ScreenCaptureConfig<Direct3DCapture> {
     ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>)> {
         let crop_bounds = crop_for_target(self.config.window.as_ref(), self.config.crop_bounds);
 
+        let hdr_source = match self.config.window.as_ref().and_then(Window::from_id_direct) {
+            Some(window) => Some(scap_direct3d::HdrCaptureSource::window(
+                window.raw_handle().inner(),
+            )),
+            None => Display::from_id(&self.config.display).map(|display| {
+                scap_direct3d::HdrCaptureSource::monitor(display.raw_handle().inner())
+            }),
+        };
+
         let mut settings = scap_direct3d::Settings {
             pixel_format: Direct3DCapture::PIXEL_FORMAT,
             crop: crop_bounds.map(|b| {
@@ -648,6 +657,7 @@ impl ScreenCaptureConfig<Direct3DCapture> {
             // Only a window target follows its item's size; display and area
             // recordings keep the pool they were created with.
             follow_item_size: self.config.window.is_some(),
+            hdr_source,
             ..Default::default()
         };
 
