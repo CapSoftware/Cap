@@ -85,3 +85,7 @@ fn path_zoom_taps(
 ) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
+
+// stand-in: legacy_zoom_motion
+    // Active zoom blur is routed to the full pipeline by uses_layer_filters.
+    return composite_source_over(apply_color_grade(base_color, target_uv, p), shadow_color);
