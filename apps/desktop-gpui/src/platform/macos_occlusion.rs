@@ -1,7 +1,8 @@
 use std::sync::OnceLock;
 
 use objc2::{
-    ffi::class_addMethod,
+    class,
+    ffi::{self, class_addMethod},
     msg_send,
     runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
     sel,
@@ -59,29 +60,64 @@ impl OcclusionShim {
             return 0;
         };
         let raw = unsafe { original(receiver, selector) };
-        reported_state(raw, ordered_out_windows_keep_raw_state(), || unsafe {
-            is_visible(receiver)
+        if raw & VISIBLE != 0 {
+            unsafe { set_seen(receiver, true) };
+        }
+        reported_state(raw, hidden_windows_keep_raw_state(), || unsafe {
+            is_visible(receiver) && !was_seen(receiver)
         })
     }
 }
 
-/// macOS 27 also reports the undocumented bit for ordered-out windows, so
-/// lending it the visible bit would keep a hidden window's display link
-/// waking the main thread every vsync. `is_visible` is only asked when the
+/// The documented `NSWindowOcclusionStateVisible`.
+const VISIBLE: usize = 0x2;
+
+/// macOS 27 also reports the undocumented bit for windows nobody can see, so
+/// lending those the visible bit would keep their display links waking the
+/// main thread, and drawing, every vsync. It does report the visible bit
+/// again, shortly after a window is shown and for as long as any of it can be
+/// seen. So the bit is lent to a window that is ordered in until AppKit has
+/// reported it once, and from then on AppKit is believed: without the bit the
+/// window is covered or on another space. `lend` is only asked when the
 /// answer matters.
-fn reported_state(
-    raw: usize,
-    ordered_out_keeps_raw_state: bool,
-    is_visible: impl FnOnce() -> bool,
-) -> usize {
-    if raw != 0 && (!ordered_out_keeps_raw_state || is_visible()) {
-        raw | 0x2
+fn reported_state(raw: usize, hidden_keeps_raw_state: bool, lend: impl FnOnce() -> bool) -> usize {
+    if raw != 0 && (!hidden_keeps_raw_state || lend()) {
+        raw | VISIBLE
     } else {
         raw
     }
 }
 
-pub(super) fn ordered_out_windows_keep_raw_state() -> bool {
+static SEEN_KEY: u8 = 0;
+
+/// AppKit has reported this window visible since it was last shown.
+unsafe fn was_seen(window: *mut AnyObject) -> bool {
+    !unsafe { ffi::objc_getAssociatedObject(window, (&raw const SEEN_KEY).cast()) }.is_null()
+}
+
+unsafe fn set_seen(window: *mut AnyObject, seen: bool) {
+    unsafe {
+        let marker: *mut AnyObject = if seen {
+            msg_send![class!(NSNull), null]
+        } else {
+            std::ptr::null_mut()
+        };
+        ffi::objc_setAssociatedObject(
+            window,
+            (&raw const SEEN_KEY).cast(),
+            marker,
+            ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+        );
+    }
+}
+
+/// A window that is being shown may wait for its next frames even while it is
+/// covered, as the desktop icon cover does, so it is lent the bit afresh.
+pub(super) fn window_shown(window: &AnyObject) {
+    unsafe { set_seen((&raw const *window).cast_mut(), false) };
+}
+
+pub(super) fn hidden_windows_keep_raw_state() -> bool {
     static KEEP_RAW: OnceLock<bool> = OnceLock::new();
     *KEEP_RAW.get_or_init(|| super::macos_major_version().is_some_and(|major| major >= 27))
 }
@@ -153,7 +189,7 @@ mod tests {
 
     thread_local! {
         static RAW_STATE: Cell<usize> = const { Cell::new(0) };
-        static VISIBLE: Cell<bool> = const { Cell::new(true) };
+        static ORDERED_IN: Cell<bool> = const { Cell::new(true) };
         static WINDOW_CALLS: Cell<usize> = const { Cell::new(0) };
         static PANEL_CALLS: Cell<usize> = const { Cell::new(0) };
     }
@@ -179,7 +215,7 @@ mod tests {
         _receiver: *mut AnyObject,
         _selector: Sel,
     ) -> Bool {
-        Bool::new(VISIBLE.get())
+        Bool::new(ORDERED_IN.get())
     }
 
     unsafe extern "C-unwind" fn native_panel_state(
@@ -284,26 +320,49 @@ mod tests {
     }
 
     fn verify_states(class: &AnyClass, expected_window_calls: usize, expected_panel_calls: usize) {
-        let instance: Retained<NSObject> = unsafe { msg_send![class, new] };
         for visible in [true, false] {
-            VISIBLE.set(visible);
+            ORDERED_IN.set(visible);
             for raw in [0, 0x2, 0x2000, 0x2002] {
+                let instance: Retained<NSObject> = unsafe { msg_send![class, new] };
                 RAW_STATE.set(raw);
                 WINDOW_CALLS.set(0);
                 PANEL_CALLS.set(0);
                 let state: usize = unsafe { msg_send![&*instance, occlusionState] };
-                let expected =
-                    reported_state(raw, ordered_out_windows_keep_raw_state(), || visible);
+                let expected = reported_state(raw, hidden_windows_keep_raw_state(), || visible);
                 assert_eq!(state, expected);
                 assert_eq!(WINDOW_CALLS.get(), expected_window_calls);
                 assert_eq!(PANEL_CALLS.get(), expected_panel_calls);
             }
         }
-        VISIBLE.set(true);
+        ORDERED_IN.set(true);
     }
 
     #[test]
-    fn an_ordered_out_window_keeps_the_raw_state_only_under_the_macos_27_policy() {
+    fn a_window_is_lent_the_visible_bit_until_appkit_has_reported_it() {
+        let hidden = if hidden_windows_keep_raw_state() {
+            0x2000
+        } else {
+            0x2002
+        };
+        for class in [classes().window, classes().inherited_panel] {
+            let window: Retained<AnyObject> = unsafe { msg_send![class, new] };
+            let other: Retained<AnyObject> = unsafe { msg_send![class, new] };
+            let state = |window: &AnyObject, raw| -> usize {
+                RAW_STATE.set(raw);
+                unsafe { msg_send![window, occlusionState] }
+            };
+            assert_eq!(state(&window, 0x2000), 0x2002);
+            assert_eq!(state(&window, 0x2002), 0x2002);
+            assert_eq!(state(&window, 0x2000), hidden);
+            assert_eq!(state(&other, 0x2000), 0x2002);
+            assert_eq!(state(&window, 0x2002), 0x2002);
+            window_shown(&window);
+            assert_eq!(state(&window, 0x2000), 0x2002);
+        }
+    }
+
+    #[test]
+    fn a_hidden_window_keeps_the_raw_state_only_under_the_macos_27_policy() {
         for raw in [0x2, 0x2000, 0x2002] {
             assert_eq!(reported_state(raw, true, || false), raw);
             assert_eq!(reported_state(raw, true, || true), raw | 0x2);
