@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
 	nextETag: 0,
 	provider: "s3" as "s3" | "googleDrive",
 	conditionalWritesSupported: true,
+	cacheFailuresLeft: 0,
+	cacheWrites: 0,
+	loseCacheResponse: false,
 	heldMarkerReads: 0,
 	beforeMarkerRead: null as (() => void) | null,
 	claimWrites: 0,
@@ -108,8 +111,16 @@ vi.mock("@cap/web-backend", () => ({
 								: Option.none();
 						}),
 					putObject: (key: string, body: string) =>
-						Effect.sync(() => {
+						Effect.suspend(() => {
+							mocks.cacheWrites += 1;
+							if (mocks.cacheFailuresLeft > 0) {
+								mocks.cacheFailuresLeft -= 1;
+								return Effect.fail(new Error("Cache unavailable"));
+							}
 							store(key, body);
+							return mocks.loseCacheResponse
+								? Effect.fail(new Error("Cache response lost"))
+								: Effect.void;
 						}),
 					putObjectWithETag: (
 						key: string,
@@ -240,6 +251,9 @@ beforeEach(() => {
 	mocks.provider = "s3";
 	mocks.source = { type: "webMP4" };
 	mocks.conditionalWritesSupported = true;
+	mocks.cacheFailuresLeft = 0;
+	mocks.cacheWrites = 0;
+	mocks.loseCacheResponse = false;
 	mocks.generateText.mockReset();
 	mocks.isRateLimited.mockClear();
 });
@@ -326,6 +340,66 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(markerKeys()).toEqual([]);
 	});
 
+	it.each([1, 2])(
+		"retries the same captions after %i failed saves",
+		async (failures) => {
+			mocks.cacheFailuresLeft = failures;
+			succeed();
+			const translateTranscript = await loadAction();
+			const first = await translateTranscript(videoId, "ja");
+			expect(first.success).toBe(true);
+			expect(mocks.cacheWrites).toBe(failures + 1);
+			expect(markerKeys()).toEqual([]);
+			const otherInstance = await loadAction();
+			await expect(otherInstance(videoId, "ja")).resolves.toMatchObject({
+				success: true,
+				translatedVtt: first.translatedVtt,
+			});
+			expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
+		},
+	);
+
+	it("backs off after a cache failure without discarding the generated captions", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		mocks.cacheFailuresLeft = 10;
+		succeed();
+		const translateTranscript = await loadAction();
+		const first = await translateTranscript(videoId, "ja");
+		expect(first.success).toBe(true);
+		expect(mocks.cacheWrites).toBe(3);
+		expect(first.translatedVtt).toContain("ja Original line 0");
+
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: false,
+		});
+		const otherInstance = await loadAction();
+		await expect(otherInstance(videoId, "ja")).resolves.toMatchObject({
+			success: false,
+		});
+		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
+
+		vi.setSystemTime(Date.now() + 11 * 60 * 1000);
+		mocks.cacheFailuresLeft = 0;
+		await expect(otherInstance(videoId, "ja")).resolves.toMatchObject({
+			success: true,
+		});
+		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount * 2);
+		expect(markerKeys()).toEqual([]);
+	});
+
+	it("serves a cache write that landed even if its response failed", async () => {
+		mocks.loseCacheResponse = true;
+		succeed();
+		const translateTranscript = await loadAction();
+		const first = await translateTranscript(videoId, "ja");
+		const otherInstance = await loadAction();
+		await expect(otherInstance(videoId, "ja")).resolves.toMatchObject({
+			success: true,
+			translatedVtt: first.translatedVtt,
+		});
+		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
+	});
+
 	it("renews its claim after every chunk", async () => {
 		succeed();
 		const translateTranscript = await loadAction();
@@ -393,6 +467,185 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(mocks.generateText).toHaveBeenCalledTimes(calls + chunkCount * 2);
 		expect(mocks.objects.get(markerKey(source))?.body).toBe(failedMarker);
 		expect(mocks.objects.has(markerKey(edited))).toBe(false);
+	});
+
+	it.each([
+		["googleDrive", "fresh"],
+		["googleDrive", "original"],
+		["s3", "fresh"],
+		["s3", "original"],
+	] as const)(
+		"retries unchanged captions after a video edit on %s in the %s instance",
+		async (provider, instance) => {
+			mocks.provider = provider;
+			mocks.source = {
+				type: "webMP4",
+				outputKey: `${ownerId}/${videoId}/.recording/outputs/edit-one/result.mp4`,
+			};
+			fail();
+			const original = await loadAction();
+			await expect(original(videoId, "ja")).resolves.toMatchObject({
+				success: false,
+			});
+			const calls = mocks.generateText.mock.calls.length;
+			expect(calls).toBeGreaterThan(0);
+
+			succeed();
+			const otherInstance = await loadAction();
+			await expect(otherInstance(videoId, "ja")).resolves.toMatchObject({
+				success: false,
+			});
+			expect(mocks.generateText).toHaveBeenCalledTimes(calls);
+
+			mocks.source = {
+				type: "webMP4",
+				outputKey: `${ownerId}/${videoId}/.recording/outputs/edit-two/result.mp4`,
+			};
+			const retry = instance === "fresh" ? await loadAction() : original;
+			await expect(retry(videoId, "ja")).resolves.toMatchObject({
+				success: true,
+			});
+			expect(mocks.generateText).toHaveBeenCalledTimes(calls + chunkCount);
+			await expect(otherInstance(videoId, "ja")).resolves.toMatchObject({
+				success: true,
+			});
+			expect(mocks.generateText).toHaveBeenCalledTimes(calls + chunkCount);
+		},
+	);
+
+	it.each([
+		["googleDrive", "original"],
+		["s3", "original"],
+		["s3", "fresh"],
+	] as const)(
+		"shares an active translation across a video edit on %s in the %s instance",
+		async (provider, instance) => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+			mocks.provider = provider;
+			mocks.source = { type: "webMP4", outputKey: "edit-one.mp4" };
+			succeed();
+			const original = await loadAction();
+			const viewer = instance === "fresh" ? await loadAction() : original;
+			const model = Promise.withResolvers<void>();
+			mocks.generateText.mockImplementationOnce(
+				async ({ prompt }: { prompt: string }) => {
+					await model.promise;
+					return { text: translatedChunk(prompt), finishReason: "stop" };
+				},
+			);
+
+			const first = original(videoId, "ja");
+			await vi.advanceTimersByTimeAsync(10);
+			expect(mocks.generateText).toHaveBeenCalledTimes(1);
+			mocks.source = { type: "webMP4", outputKey: "edit-two.mp4" };
+			const second = viewer(videoId, "ja");
+			await vi.advanceTimersByTimeAsync(100);
+			const callsDuringEdit = mocks.generateText.mock.calls.length;
+			model.resolve();
+			await vi.advanceTimersByTimeAsync(10_000);
+
+			const result = await first;
+			expect(result.success).toBe(true);
+			await expect(second).resolves.toMatchObject({
+				success: true,
+				translatedVtt: result.translatedVtt,
+			});
+			expect(callsDuringEdit).toBe(1);
+			expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
+		},
+	);
+
+	it("keeps each edit's cooldown when an older worker wakes after both failures", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+		const original = await loadAction();
+		const waiting = await loadAction();
+		const edited = await loadAction();
+		const model = Promise.withResolvers<void>();
+		fail();
+		mocks.generateText.mockImplementationOnce(async () => {
+			await model.promise;
+			throw new Error("First translation failed");
+		});
+
+		mocks.source = { type: "webMP4", outputKey: "edit-one.mp4" };
+		const first = original(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(10);
+		const poll = waiting(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(10);
+		expect(mocks.generateText).toHaveBeenCalledTimes(1);
+		model.resolve();
+		await vi.advanceTimersByTimeAsync(100);
+		await expect(first).resolves.toMatchObject({ success: false });
+
+		mocks.source = { type: "webMP4", outputKey: "edit-two.mp4" };
+		const second = edited(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(100);
+		await expect(second).resolves.toMatchObject({ success: false });
+		expect(mocks.generateText).toHaveBeenCalledTimes(2);
+
+		await vi.advanceTimersByTimeAsync(5_000);
+		await expect(poll).resolves.toMatchObject({ success: false });
+		for (const outputKey of ["edit-two.mp4", "edit-one.mp4"]) {
+			mocks.source = { type: "webMP4", outputKey };
+			const retry = (await loadAction())(videoId, "ja");
+			await vi.advanceTimersByTimeAsync(100);
+			await expect(retry).resolves.toMatchObject({ success: false });
+			expect(mocks.generateText).toHaveBeenCalledTimes(2);
+		}
+	});
+
+	it("expires each cooldown from its own failure even after another edit renews the lease", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = Date.now();
+		const request = async (outputKey: string) => {
+			mocks.source = { type: "webMP4", outputKey };
+			return (await loadAction())(videoId, "ja");
+		};
+		fail();
+		await expect(request("one")).resolves.toMatchObject({ success: false });
+		vi.setSystemTime(start + 6 * 60_000);
+		mocks.generateText.mockImplementationOnce(
+			async ({ prompt }: { prompt: string }) => ({
+				text: translatedChunk(prompt),
+				finishReason: "stop",
+			}),
+		);
+		await expect(request("two")).resolves.toMatchObject({ success: false });
+		expect(mocks.generateText).toHaveBeenCalledTimes(3);
+		await expect(request("one")).resolves.toMatchObject({ success: false });
+		expect(mocks.generateText).toHaveBeenCalledTimes(3);
+
+		vi.setSystemTime(start + 11 * 60_000);
+		succeed();
+		await expect(request("two")).resolves.toMatchObject({ success: false });
+		expect(mocks.generateText).toHaveBeenCalledTimes(3);
+		await expect(request("one")).resolves.toMatchObject({ success: true });
+		expect(mocks.generateText).toHaveBeenCalledTimes(3 + chunkCount);
+	});
+
+	it("retries for a new edit when the translation it joined fails", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+		mocks.source = { type: "webMP4", outputKey: "edit-one.mp4" };
+		succeed();
+		const translate = await loadAction();
+		const model = Promise.withResolvers<void>();
+		mocks.generateText.mockImplementationOnce(async () => {
+			await model.promise;
+			throw new Error("First translation failed");
+		});
+
+		const first = translate(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(10);
+		mocks.source = { type: "webMP4", outputKey: "edit-two.mp4" };
+		const second = translate(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(100);
+		expect(mocks.generateText).toHaveBeenCalledTimes(1);
+		model.resolve();
+		await vi.advanceTimersByTimeAsync(1000);
+
+		await expect(first).resolves.toMatchObject({ success: false });
+		await expect(second).resolves.toMatchObject({ success: true });
+		expect(mocks.generateText).toHaveBeenCalledTimes(1 + chunkCount);
 	});
 
 	it("hands a request back while another instance is translating instead of starting another", async () => {
@@ -570,6 +823,21 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
 	});
 
+	it.each(["googleDrive", "s3"] as const)(
+		"shares the cooldown without conditional writes on %s",
+		async (provider) => {
+			mocks.provider = provider;
+			mocks.conditionalWritesSupported = false;
+			fail();
+			await (await loadAction())(videoId, "ja");
+			const calls = mocks.generateText.mock.calls.length;
+			expect(calls).toBeGreaterThan(0);
+			await expect((await loadAction())(videoId, "ja")).resolves.toMatchObject({
+				success: false,
+			});
+			expect(mocks.generateText).toHaveBeenCalledTimes(calls);
+		},
+	);
 	it("still translates when the storage cannot record claims", async () => {
 		mocks.conditionalWritesSupported = false;
 		succeed();

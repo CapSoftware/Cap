@@ -6,7 +6,7 @@ import { provideOptionalAuth, Storage, VideosPolicy } from "@cap/web-backend";
 import { Policy, type Video } from "@cap/web-domain";
 import { generateText } from "ai";
 import { eq } from "drizzle-orm";
-import { Effect, Exit, Option } from "effect";
+import { Effect, Exit, Option, Schedule } from "effect";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { runWithAiProviders } from "@/lib/ai/run";
 import { hasCurrentCaptions } from "@/lib/current-captions";
@@ -102,20 +102,37 @@ export async function translateTranscript(
 	}
 
 	const digest = sourceDigest(originalVtt.value);
+	const { outputKey } = storedVideo.source;
+	// Unchanged captions share work across video edits, but a new output can
+	// retry a failure from the previous edit.
+	const retryDigest = outputKey
+		? sourceDigest(`${digest}:${outputKey}`)
+		: digest;
 	const pairKey = `${videoId}:${targetLanguage}:${digest}`;
 	const running = translationsInFlight.get(pairKey);
-	if (running) return waitForRunningTranslation(running);
+	if (running) {
+		const result = await waitForRunningTranslation(running.promise);
+		if (
+			result.success ||
+			result.inProgress ||
+			running.retryDigest === retryDigest
+		)
+			return result;
+		if (translationsInFlight.has(pairKey)) return TRANSLATION_IN_PROGRESS;
+	}
 
+	const statusPrefix = `${video.ownerId}/${videoId}/translation-status/${targetLanguage}`;
 	const translation = translateOnce({
 		bucket,
-		pairKey,
 		digest,
+		retryDigest,
 		source: originalVtt.value,
 		targetLanguage,
 		translatedKey: `${video.ownerId}/${videoId}/transcription.${targetLanguage}.vtt`,
-		attemptKey: `${video.ownerId}/${videoId}/translation-status/${targetLanguage}.${digest.slice(0, 16)}.json`,
+		attemptKey: `${statusPrefix}.${digest.slice(0, 16)}.json`,
+		failureKey: `${statusPrefix}.${retryDigest.slice(0, 16)}.json.failed`,
 	}).finally(() => translationsInFlight.delete(pairKey));
-	translationsInFlight.set(pairKey, translation);
+	translationsInFlight.set(pairKey, { promise: translation, retryDigest });
 	return translation;
 }
 
@@ -125,8 +142,9 @@ type VideoBucket = Effect.Effect.Success<
 
 interface PairTranslation {
 	bucket: VideoBucket;
-	pairKey: string;
 	digest: string;
+	retryDigest: string;
+	failureKey: string;
 	source: string;
 	targetLanguage: LanguageCode;
 	translatedKey: string;
@@ -137,10 +155,15 @@ interface TranslationAttempt {
 	state: "pending" | "failed";
 	source: string;
 	at: number;
+	failures?: Record<string, number>;
 }
 
 type TranslationClaim =
-	| { kind: "owned"; eTag: string | undefined }
+	| {
+			kind: "owned";
+			eTag: string | undefined;
+			failures: Record<string, number>;
+	  }
 	| { kind: "untracked" }
 	| { kind: "busy" }
 	| { kind: "failed"; at: number };
@@ -165,24 +188,27 @@ const TRANSLATION_IN_PROGRESS: TranslateResult = {
 	message: "Translation in progress",
 };
 
-const translationsInFlight = new Map<string, Promise<TranslateResult>>();
+const translationsInFlight = new Map<
+	string,
+	{ promise: Promise<TranslateResult>; retryDigest: string }
+>();
 const recentTranslationFailures = new Map<string, number>();
 
-function hasRecentFailure(pairKey: string) {
-	const failedAt = recentTranslationFailures.get(pairKey);
+function hasRecentFailure(key: string) {
+	const failedAt = recentTranslationFailures.get(key);
 	return (
 		failedAt !== undefined &&
 		Date.now() - failedAt < FAILED_TRANSLATION_RETRY_MS
 	);
 }
 
-function recordFailure(pairKey: string, failedAt: number) {
+function recordFailure(failureKey: string, failedAt: number) {
 	for (const [key, value] of recentTranslationFailures) {
 		if (Date.now() - value >= FAILED_TRANSLATION_RETRY_MS) {
 			recentTranslationFailures.delete(key);
 		}
 	}
-	recentTranslationFailures.set(pairKey, failedAt);
+	recentTranslationFailures.set(failureKey, failedAt);
 }
 
 async function readStoredTranslation(translation: PairTranslation) {
@@ -207,7 +233,19 @@ function parseAttempt(body: string): TranslationAttempt | null {
 			typeof value.source === "string" &&
 			typeof value.at === "number"
 		) {
-			return { state: value.state, source: value.source, at: value.at };
+			const failures = Object.fromEntries(
+				Object.entries(value.failures ?? {}).filter(
+					([, at]) =>
+						typeof at === "number" &&
+						Date.now() - at < FAILED_TRANSLATION_RETRY_MS,
+				),
+			);
+			return {
+				state: value.state,
+				source: value.source,
+				at: value.at,
+				failures,
+			};
 		}
 	} catch {}
 	return null;
@@ -216,10 +254,12 @@ function parseAttempt(body: string): TranslationAttempt | null {
 function attemptBody(
 	translation: PairTranslation,
 	state: TranslationAttempt["state"],
+	failures?: Record<string, number>,
 ) {
 	const attempt: TranslationAttempt = {
 		state,
-		source: translation.digest,
+		failures,
+		source: state === "failed" ? translation.retryDigest : translation.digest,
 		at: Date.now(),
 	};
 	return JSON.stringify(attempt);
@@ -258,21 +298,32 @@ async function claimTranslation(
 		const attempt = Option.isSome(current)
 			? parseAttempt(current.value.body)
 			: null;
-		if (attempt?.source === translation.digest) {
-			const age = Date.now() - attempt.at;
-			if (attempt.state === "failed" && age < FAILED_TRANSLATION_RETRY_MS) {
-				return { kind: "failed", at: attempt.at };
-			}
-			if (attempt.state === "pending" && age < PENDING_TRANSLATION_LEASE_MS) {
-				return { kind: "busy" };
-			}
+		// The pending lease is shared across edits. Carry each edit's original
+		// failure time through takeovers and renewals until its cooldown expires.
+		const failures = attempt?.failures ?? {};
+		if (
+			attempt?.state === "failed" &&
+			Date.now() - attempt.at < FAILED_TRANSLATION_RETRY_MS
+		) {
+			failures[attempt.source] = attempt.at;
 		}
+		if (
+			attempt?.state === "pending" &&
+			attempt.source === translation.digest &&
+			Date.now() - attempt.at < PENDING_TRANSLATION_LEASE_MS
+		) {
+			return { kind: "busy" };
+		}
+		const failedAt = failures[translation.retryDigest];
+		if (failedAt !== undefined) return { kind: "failed", at: failedAt };
 		if (Option.isSome(current) && !current.value.eTag) return unclaimed;
+		const failure = await fallbackFailure(translation);
+		if (failure) return { kind: "failed", at: failure.at };
 
 		const written = await bucket
 			.putObjectWithETag(
 				translation.attemptKey,
-				attemptBody(translation, "pending"),
+				attemptBody(translation, "pending", failures),
 				{
 					contentType: "application/json",
 					...(Option.isSome(current)
@@ -281,11 +332,29 @@ async function claimTranslation(
 				},
 			)
 			.pipe(runPromise);
-		return { kind: "owned", eTag: written.ETag };
+		return { kind: "owned", eTag: written.ETag, failures };
 	} catch (error) {
 		if (isClaimConflict(error)) return { kind: "busy" };
 		console.warn("[translateTranscript] Could not claim translation:", error);
 		return unclaimed;
+	}
+}
+
+async function fallbackFailure(translation: PairTranslation) {
+	try {
+		const stored = await translation.bucket
+			.getObject(translation.failureKey)
+			.pipe(runPromise);
+		const failure = Option.isSome(stored) ? parseAttempt(stored.value) : null;
+		if (failure?.state !== "failed") return null;
+		if (
+			failure.source === translation.retryDigest &&
+			Date.now() - failure.at < FAILED_TRANSLATION_RETRY_MS
+		)
+			return failure;
+		return null;
+	} catch {
+		return null;
 	}
 }
 
@@ -295,20 +364,31 @@ async function updateClaim(
 	state: TranslationAttempt["state"],
 ) {
 	const { bucket } = translation;
-	if (claim.kind !== "owned" || !claim.eTag || bucket.provider !== "s3") {
-		return;
+	if (claim.kind === "owned" && claim.eTag && bucket.provider === "s3") {
+		try {
+			const written = await bucket
+				.putObjectWithETag(
+					translation.attemptKey,
+					attemptBody(translation, state, claim.failures),
+					{ contentType: "application/json", ifMatch: claim.eTag },
+				)
+				.pipe(runPromise);
+			claim.eTag = written.ETag;
+			return;
+		} catch (error) {
+			if (isClaimConflict(error)) return;
+			console.warn("[translateTranscript] Could not update claim:", error);
+		}
 	}
+	if (state !== "failed") return;
 	try {
-		const written = await bucket
-			.putObjectWithETag(
-				translation.attemptKey,
-				attemptBody(translation, state),
-				{ contentType: "application/json", ifMatch: claim.eTag },
-			)
+		await bucket
+			.putObject(translation.failureKey, attemptBody(translation, state), {
+				contentType: "application/json",
+			})
 			.pipe(runPromise);
-		claim.eTag = written.ETag;
 	} catch (error) {
-		console.warn("[translateTranscript] Could not update claim:", error);
+		console.warn("[translateTranscript] Could not persist cooldown:", error);
 	}
 }
 
@@ -361,11 +441,26 @@ async function translateOnce(
 			};
 		}
 
-		if (hasRecentFailure(translation.pairKey)) return TRANSLATION_FAILED;
+		if (hasRecentFailure(translation.failureKey)) return TRANSLATION_FAILED;
 
 		const claim = await claimTranslation(translation);
-		if (claim.kind === "failed") {
-			recordFailure(translation.pairKey, claim.at);
+		const failure =
+			claim.kind === "failed"
+				? claim
+				: claim.kind === "untracked" ||
+						(claim.kind === "busy" &&
+							Date.now() - startedAt >= TRANSLATION_WAIT_MS)
+					? await fallbackFailure(translation)
+					: null;
+		if (failure) {
+			const storedAfterFailure = await readStoredTranslation(translation);
+			if (storedAfterFailure)
+				return {
+					success: true,
+					translatedVtt: storedAfterFailure,
+					message: "Retrieved cached translation",
+				};
+			recordFailure(translation.failureKey, failure.at);
 			return TRANSLATION_FAILED;
 		}
 		if (claim.kind === "owned") {
@@ -388,6 +483,29 @@ async function translateOnce(
 	}
 }
 
+async function cacheTranslation(
+	translation: PairTranslation,
+	cacheBody: string,
+) {
+	try {
+		await translation.bucket
+			.putObject(translation.translatedKey, cacheBody, {
+				contentType: "text/vtt",
+			})
+			.pipe(
+				Effect.retry({
+					times: 2,
+					schedule: Schedule.exponential("100 millis"),
+				}),
+				runPromise,
+			);
+		return true;
+	} catch (error) {
+		console.error("[translateTranscript] Failed to cache translation:", error);
+		return false;
+	}
+}
+
 async function runTranslation(
 	translation: PairTranslation,
 	claim: TranslationClaim,
@@ -399,27 +517,18 @@ async function runTranslation(
 	);
 
 	if (!translatedVtt) {
-		recordFailure(translation.pairKey, Date.now());
+		recordFailure(translation.failureKey, Date.now());
 		await updateClaim(translation, claim, "failed");
 		return TRANSLATION_FAILED;
 	}
 
 	const cacheBody = withSourceFingerprint(translation.source, translatedVtt);
-	if (cacheBody) {
-		try {
-			await translation.bucket
-				.putObject(translation.translatedKey, cacheBody, {
-					contentType: "text/vtt",
-				})
-				.pipe(runPromise);
-		} catch (error) {
-			console.error(
-				"[translateTranscript] Failed to cache translation:",
-				error,
-			);
-		}
+	if (cacheBody && (await cacheTranslation(translation, cacheBody))) {
+		await releaseClaim(translation, claim);
+	} else {
+		recordFailure(translation.failureKey, Date.now());
+		await updateClaim(translation, claim, "failed");
 	}
-	await releaseClaim(translation, claim);
 
 	return {
 		success: true,
