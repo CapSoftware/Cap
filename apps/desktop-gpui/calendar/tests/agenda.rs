@@ -426,3 +426,63 @@ fn dedupe_is_the_same_for_every_input_order() {
         assert_eq!(merged[0].description.as_deref(), Some("From the feed"));
     }
 }
+
+#[test]
+fn last_page_wins_before_grouping_events_by_second() {
+    let old = ev("same", "Original", "2026-03-10T17:00:00Z", 30);
+    let other = ev("unrelated", "Original", "2026-03-10T17:00:00Z", 30);
+    let updated = ev("same", "Moved", "2026-03-10T18:00:00.500Z", 30);
+    let mut mirror = ev("mirror", "Moved", "2026-03-10T18:00:00Z", 30);
+    mirror.link = zoom("1234567890");
+    let mut third = ev("third", "Review", "2026-03-10T18:00:00.999Z", 30);
+    third.link = mirror.link.clone();
+    third.location = Some("Room 4".into());
+    let merged = dedupe(vec![old, mirror, other.clone(), third, updated]);
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0], other);
+    assert_eq!(merged[1].location.as_deref(), Some("Room 4"));
+    assert_eq!(merged[1].link, zoom("1234567890"));
+}
+
+#[test]
+#[ignore]
+fn bench_calendar_merge() {
+    let mut events = Vec::new();
+    for i in 0..5_000 {
+        let mut event = ev(
+            &format!("primary-{i}"),
+            &format!("Planning session {i}"),
+            "2026-03-10T17:00:00Z",
+            30,
+        );
+        event.start += Duration::minutes(i * 5);
+        event.end += Duration::minutes(i * 5);
+        event.link = zoom(&(8_451_234_567_i64 + i).to_string());
+        if i % 5 == 0 {
+            let mut mirror = event.clone();
+            mirror.source = SourceKind::Ics;
+            mirror.calendar_id = "secondary".into();
+            mirror.description = Some("From the calendar feed".into());
+            events.push(mirror);
+        }
+        events.push(event);
+    }
+    let mut times = Vec::new();
+    for _ in 0..15 {
+        let batch = events.clone();
+        let start = std::time::Instant::now();
+        let agenda = Agenda::new(batch, &Filter::default());
+        times.push(start.elapsed());
+        assert_eq!(agenda.events().len(), 5_000);
+        assert_eq!(
+            agenda
+                .events()
+                .iter()
+                .filter(|e| e.description.is_some())
+                .count(),
+            1_000
+        );
+    }
+    times.sort_unstable();
+    eprintln!("6,000 calendar entries, median merge {:?}", times[7]);
+}
