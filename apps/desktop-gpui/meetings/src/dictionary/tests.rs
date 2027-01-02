@@ -355,3 +355,27 @@ fn a_word_correction_only_succeeds_if_the_dictionary_can_repeat_it() {
     assert!(!learn_word(&mut full, "Name0", "CompletelyDifferent"));
     assert_eq!(full, before);
 }
+
+#[test]
+fn ambiguous_shorter_form_keeps_longer_sound_match() {
+    let entries = vec![
+        Entry::new("Cap Cloud"),
+        Entry::new("Alpha").with_sounds_like(&["Kap"]),
+        Entry::new("Beta").with_sounds_like(&["Kap"]),
+    ];
+    let c = Corrector::new(&entries);
+    assert_eq!(fixed(&c, "Kap Cloud"), "Cap Cloud");
+    assert_eq!(fixed(&c, "Kap"), "Kap");
+}
+
+#[test]
+fn ambiguous_phrase_form_stays_unchanged_even_with_shorter_alias() {
+    let entries = vec![
+        Entry::new("Blue Harbor").with_sounds_like(&["new harbor"]),
+        Entry::new("New Arbor").with_sounds_like(&["new-harbor"]),
+        Entry::new("Nu").with_sounds_like(&["new"]),
+    ];
+    let c = Corrector::new(&entries);
+    assert_eq!(fixed(&c, "new harbor"), "new harbor");
+    assert_eq!(fixed(&c, "new tool"), "Nu tool");
+}

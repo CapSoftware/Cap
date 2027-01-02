@@ -287,7 +287,9 @@ impl Corrector {
                 continue;
             };
             if let Some(form) = self.forms.get(&form_key(&run.core)) {
-                let &(index, cased) = form.as_ref()?;
+                let Some(&(index, cased)) = form.as_ref() else {
+                    return sound;
+                };
                 // A capitalised form ("Kap") is a name: it only matches a
                 // capitalised word, so a lowercase word stays.
                 let capitalised = run.words[0].chars().next().is_some_and(char::is_uppercase);
