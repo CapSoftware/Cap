@@ -5,6 +5,7 @@ pub mod gif;
 pub mod mov;
 pub mod mp4;
 pub mod preview;
+pub mod segment_cache;
 pub mod settings;
 pub mod still;
 pub mod tracks;
@@ -82,6 +83,7 @@ pub struct ExporterBuilder {
     force_ffmpeg_decoder: bool,
     screen_enhancement: Option<bool>,
     keep_playback_audio: bool,
+    writes_output: bool,
 }
 
 impl ExporterBuilder {
@@ -134,6 +136,11 @@ impl ExporterBuilder {
         self
     }
 
+    pub fn without_output(mut self) -> Self {
+        self.writes_output = false;
+        self
+    }
+
     /// Enhances the screen recording in this export (the export page's
     /// option). Without it a config passed to `with_config` keeps its own
     /// choice; a project loaded from disk is never enhanced.
@@ -166,6 +173,13 @@ impl ExporterBuilder {
             .map(Mp4ExporterBase)
     }
 
+    pub async fn prepare_for_mp4_cached(
+        self,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<PreparedMp4Metadata, ExporterBuildError> {
+        self.prepare_metadata(Some(cancellation), true, None).await
+    }
+
     fn load_project_config(&mut self) -> Result<ProjectConfiguration, ExporterBuildError> {
         let project_config = if let Some(config) = self.config.take() {
             config
@@ -177,11 +191,23 @@ impl ExporterBuilder {
     }
 
     async fn build_inner(
-        mut self,
+        self,
         cancellation: Option<Arc<AtomicBool>>,
         include_audio: bool,
         media: Option<RecordingMeta>,
     ) -> Result<ExporterBase, ExporterBuildError> {
+        let prepared = self
+            .prepare_metadata(cancellation, include_audio, media)
+            .await?;
+        prepared.finish_build().await
+    }
+
+    async fn prepare_metadata(
+        mut self,
+        cancellation: Option<Arc<AtomicBool>>,
+        include_audio: bool,
+        media: Option<RecordingMeta>,
+    ) -> Result<PreparedMp4Metadata, ExporterBuildError> {
         if !self.keep_playback_audio {
             cap_editor::release_playback_audio_caches();
         }
@@ -201,10 +227,11 @@ impl ExporterBuilder {
         type Error = ExporterBuildError;
         let studio_meta = recording_meta
             .studio_meta()
-            .ok_or(Error::NotStudioRecording)?;
+            .ok_or(Error::NotStudioRecording)?
+            .clone();
 
         let recordings = Arc::new(
-            ProjectRecordingsMeta::new(&recording_meta.project_path, studio_meta)
+            ProjectRecordingsMeta::new(&recording_meta.project_path, &studio_meta)
                 .map_err(Error::RecordingsMeta)?,
         );
 
@@ -212,7 +239,7 @@ impl ExporterBuilder {
         fill_clip_offsets(
             &mut project_config,
             &recording_meta.project_path,
-            studio_meta,
+            &studio_meta,
             &recordings
                 .segments
                 .iter()
@@ -223,7 +250,7 @@ impl ExporterBuilder {
         cap_project::clamp_timeline_to_sources(
             &mut project_config,
             &cap_project::late_audio_trim_limits(
-                studio_meta,
+                &studio_meta,
                 &recordings
                     .segments
                     .iter()
@@ -241,8 +268,12 @@ impl ExporterBuilder {
                 .collect::<Vec<_>>(),
         );
 
-        let duration =
-            cap_rendering::get_duration(&recordings, &recording_meta, studio_meta, &project_config);
+        let duration = cap_rendering::get_duration(
+            &recordings,
+            &recording_meta,
+            &studio_meta,
+            &project_config,
+        );
         if duration.is_nan() || duration <= 0.0 {
             return Err(Error::NothingToExport);
         }
@@ -253,12 +284,84 @@ impl ExporterBuilder {
 
         let eligible = include_audio
             && cancellation.is_some()
-            && ExportAudioRenderer::eligible(&project_config, studio_meta);
+            && ExportAudioRenderer::eligible(&project_config, &studio_meta);
         let PreparedOutput {
             streaming_output,
             stream_audio,
             reserved_encoder_path,
-        } = prepare_output(&output_path, self.reserved_output, eligible)?;
+        } = if self.writes_output {
+            prepare_output(&output_path, self.reserved_output, eligible)?
+        } else {
+            PreparedOutput {
+                streaming_output: None,
+                stream_audio: eligible,
+                reserved_encoder_path: None,
+            }
+        };
+
+        Ok(PreparedMp4Metadata {
+            project_path: self.project_path,
+            recording_meta,
+            project_config,
+            studio_meta,
+            recordings,
+            output_path,
+            reserved_encoder_path,
+            staged_output: streaming_output,
+            stream_audio,
+            include_audio,
+            force_ffmpeg_decoder: self.force_ffmpeg_decoder,
+            cancellation,
+        })
+    }
+}
+
+pub struct PreparedMp4Metadata {
+    pub(crate) project_path: PathBuf,
+    pub(crate) recording_meta: RecordingMeta,
+    pub(crate) project_config: ProjectConfiguration,
+    pub(crate) studio_meta: StudioRecordingMeta,
+    pub(crate) recordings: Arc<ProjectRecordingsMeta>,
+    pub(crate) output_path: PathBuf,
+    pub(crate) reserved_encoder_path: Option<ReservedEncoderPath>,
+    pub(crate) staged_output: Option<Arc<mp4::TemporaryExportOutput>>,
+    stream_audio: bool,
+    include_audio: bool,
+    force_ffmpeg_decoder: bool,
+    pub(crate) cancellation: Option<Arc<AtomicBool>>,
+}
+
+impl PreparedMp4Metadata {
+    pub fn total_frames(&self, fps: u32) -> u32 {
+        let duration = cap_rendering::get_duration(
+            &self.recordings,
+            &self.recording_meta,
+            &self.studio_meta,
+            &self.project_config,
+        );
+        (fps as f64 * duration).ceil() as u32
+    }
+
+    pub(crate) async fn finish_build_for_mp4(self) -> Result<Mp4ExporterBase, ExporterBuildError> {
+        self.finish_build().await.map(Mp4ExporterBase)
+    }
+
+    async fn finish_build(self) -> Result<ExporterBase, ExporterBuildError> {
+        type Error = ExporterBuildError;
+        let Self {
+            project_path,
+            recording_meta,
+            project_config,
+            studio_meta,
+            recordings,
+            output_path,
+            reserved_encoder_path,
+            staged_output,
+            stream_audio,
+            include_audio,
+            force_ffmpeg_decoder,
+            cancellation,
+        } = self;
 
         let render_constants = Arc::new(
             RenderVideoConstants::new(
@@ -300,8 +403,8 @@ impl ExporterBuilder {
             });
             let segments = cap_editor::create_segments_without_audio(
                 &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
+                &studio_meta,
+                force_ffmpeg_decoder,
             )
             .await;
             let (segments, audio) =
@@ -310,20 +413,17 @@ impl ExporterBuilder {
         } else if !include_audio {
             let segments = cap_editor::create_segments_without_audio(
                 &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
+                &studio_meta,
+                force_ffmpeg_decoder,
             )
             .await
             .map_err(Error::MediaLoad)?;
             (segments, None)
         } else {
-            let segments = cap_editor::create_segments(
-                &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
-            )
-            .await
-            .map_err(Error::MediaLoad)?;
+            let segments =
+                cap_editor::create_segments(&recording_meta, &studio_meta, force_ffmpeg_decoder)
+                    .await
+                    .map_err(Error::MediaLoad)?;
             for segment in &segments {
                 segment.audio.get().await.map_err(Error::MediaLoad)?;
                 segment.system_audio.get().await.map_err(Error::MediaLoad)?;
@@ -340,15 +440,16 @@ impl ExporterBuilder {
         Ok(ExporterBase {
             output_path,
             reserved_encoder_path,
-            studio_meta: studio_meta.clone(),
+            studio_meta,
             recordings,
             render_constants,
             segments,
+            force_ffmpeg_decoder,
             recording_meta,
             project_config,
-            project_path: self.project_path,
+            project_path,
             streaming_audio,
-            staged_output: streaming_output,
+            staged_output,
             audio_cancellation,
             user_cancellation,
             sample_windows: None,
@@ -675,6 +776,7 @@ pub struct ExporterBase {
     recordings: Arc<ProjectRecordingsMeta>,
     render_constants: Arc<RenderVideoConstants>,
     segments: Vec<SegmentMedia>,
+    force_ffmpeg_decoder: bool,
     output_path: PathBuf,
     reserved_encoder_path: Option<ReservedEncoderPath>,
     streaming_audio: Option<ExportAudioRenderer>,
@@ -763,6 +865,7 @@ impl ExporterBase {
             force_ffmpeg_decoder: false,
             screen_enhancement: None,
             keep_playback_audio: false,
+            writes_output: true,
         }
     }
 }

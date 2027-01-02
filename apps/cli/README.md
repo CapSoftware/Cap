@@ -135,6 +135,9 @@ cap export demo.cap --no-recovery --fps 30 --resolution 1920x1080 --output final
 Use `--enhance-screen` on both `project frame` and `export` to preview and render sharper screen detail.
 The MCP option is `enhance_screen`. This setting only applies to the requested render.
 
+Use `--cache-dir <DIR>` when you export the same project again after small edits. Cap keeps the encoded
+MP4 segments in that folder and only encodes the ones that changed. The first export takes the usual time.
+
 Use `--stdin` or `--changes-file edits.json` for longer edits. Cap applies `set`, `update`, `remove`,
 then `append`. Objects merge and arrays replace. Use `set.timeline.segments` for cuts, clip order
 and speed. Clips use source seconds. Output effects keep their timestamps after cuts. Adjust them

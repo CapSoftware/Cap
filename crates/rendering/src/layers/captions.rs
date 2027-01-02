@@ -1322,6 +1322,91 @@ struct ActiveCaptionSegment<'a> {
     segment: Cow<'a, cap_project::CaptionTrackSegment>,
 }
 
+pub(crate) struct ActiveCaptionKeyState {
+    pub segment: cap_project::CaptionTrackSegment,
+    pub fade_opacity_bits: u32,
+    pub bounce_offset_bits: u64,
+    pub pop_scale_bits: u64,
+    pub active_word_index: Option<usize>,
+    pub active_word_progress_bits: Option<u32>,
+}
+
+pub(crate) fn active_caption_for_key(uniforms: &ProjectUniforms) -> Option<ActiveCaptionKeyState> {
+    let caption_data = uniforms.project.captions.as_ref()?;
+    if !caption_data.settings.enabled {
+        return None;
+    }
+    let timeline = uniforms.project.timeline.as_ref()?;
+    if timeline.caption_segments.is_empty() {
+        return None;
+    }
+    let current_time = uniforms.frame_number as f64 / uniforms.frame_rate as f64;
+    let default_fade = caption_data.settings.fade_duration;
+    let active = find_active_caption_segment(
+        current_time,
+        &timeline.caption_segments,
+        default_fade,
+        caption_data.settings.hides_fillers(),
+    )?;
+    let segment_fade = active
+        .segment
+        .fade_duration_override
+        .unwrap_or(default_fade) as f64;
+    let effective_end = caption_segment_effective_end(&active.segment);
+    let fade_opacity = calculate_caption_fade(
+        current_time,
+        active.segment.start,
+        effective_end,
+        segment_fade,
+    ) * uniforms.takeover_overlay_fade();
+    if fade_opacity <= 0.0 {
+        return None;
+    }
+    let animation = CaptionAnimation::from_str(&caption_data.settings.animation);
+    let bounce_offset = if animation == CaptionAnimation::Bounce {
+        calculate_caption_bounce(
+            current_time,
+            active.segment.start,
+            effective_end,
+            segment_fade,
+        )
+    } else {
+        0.0
+    };
+    let pop_scale = if animation == CaptionAnimation::Pop {
+        calculate_caption_pop_scale(
+            current_time,
+            active.segment.start,
+            effective_end,
+            segment_fade,
+        )
+    } else {
+        1.0
+    };
+    let active_word_index =
+        if caption_data.settings.active_word_highlight && !active.segment.words.is_empty() {
+            find_active_word_index(current_time as f32, &active.segment.words)
+        } else {
+            None
+        };
+    let active_word_progress_bits = if caption_data.settings.active_word_highlight
+        && !active.segment.words.is_empty()
+        && caption_data.settings.highlight_style != "pill"
+    {
+        Some((current_time as f32).to_bits())
+    } else {
+        None
+    };
+    Some(ActiveCaptionKeyState {
+        segment: active.segment.into_owned(),
+        fade_opacity_bits: fade_opacity.to_bits(),
+        bounce_offset_bits: bounce_offset.to_bits(),
+        pop_scale_bits: pop_scale.to_bits(),
+        active_word_index,
+        active_word_progress_bits,
+    })
+}
+
 fn caption_segment_effective_end(segment: &cap_project::CaptionTrackSegment) -> f64 {
     match segment.words.last() {
         Some(last) => segment
