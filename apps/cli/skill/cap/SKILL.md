@@ -150,8 +150,10 @@ and `path`. Stop in the cleanup path even if the demo fails. Use `studio_record_
 Verify `recordingMetaExists` and `valid`. MCP defaults to a 600-second safety stop. Set
 `duration_seconds` for longer work.
 
-- Isolated windows omit global keyboard and cursor events. On macOS Cap trims the rounded edges.
-  Use the dimensions returned by `studio_inspect` for framing. On Wayland, `studio_record_start`
+- Isolated windows omit global keyboard and cursor events. On macOS, isolated windows are captured
+  at full size so pixels outside rounded corners are recorded black; on Studio recordings (the
+  default), set `background.rounding` (with `background.padding`) to hide them. Use the dimensions
+  returned by `studio_inspect` for framing. On Wayland, `studio_record_start`
   and `--window-only` cannot capture a window by ID. Stop if `supportsWindowOnly` is false.
 - For a region, use `--screen "$SCREEN_ID" --area 80,100,1280,720`. Coordinates are logical units
   from that screen's top left. For camera-only video, use `--camera-only --camera "$DEVICE_ID"`.

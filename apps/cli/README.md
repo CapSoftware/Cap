@@ -105,8 +105,10 @@ Check `captureReady`, choose a window with `supportsWindowOnly`, then use its `i
 open and unminimized. Wait for `started` before the first action. Stop using the returned
 `recordingId`. Check `recordingMetaExists` and `valid`. The recorder can run detached on any target.
 For a window behind other apps, `--window-only` selects the isolated capture path. Wayland cannot
-guarantee unattended window selection by ID. macOS trims eight points from each edge of normal-sized
-isolated windows to remove rounded corners. Read the recorded dimensions from `project inspect`.
+guarantee unattended window selection by ID. On macOS, isolated windows are captured at full size, so
+the pixels outside rounded window corners are recorded black; on Studio recordings (the default), set
+`background.rounding` (with `background.padding`) in `project edit` to mask them. Read the recorded
+dimensions from `project inspect`.
 
 To record a region, pass `--screen "$SCREEN_ID" --area 80,100,1280,720`. Values are x, y, width and
 height in logical units from the top left of that screen. Use `--camera-only --camera "$DEVICE_ID"`
