@@ -797,6 +797,31 @@ fn restoring_a_word_at_the_end_of_a_take_leaves_the_next_take_deleted() {
 }
 
 #[test]
+fn restoring_a_word_at_the_start_of_a_take_leaves_the_previous_take_deleted() {
+    let durations = [32.1, 2.0, 2.0];
+    let words = [
+        ("first", 1.0, 1.4),
+        ("um", 34.1, 34.4),
+        ("last", 35.0, 35.4),
+    ];
+    let mut project = project(&words, &durations);
+    assert!(editor_edits::delete_clip_segments(
+        timeline_mut(&mut project),
+        &[1]
+    ));
+    cut_words(&mut project, &durations, &[(1, 2)]);
+    let doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
+    restore_words(timeline_mut(&mut project), &durations, &[], &doc, 1..2).unwrap();
+    assert_eq!(kept(&project, &durations), [true, true, true]);
+    let clips: Vec<u32> = timeline(&project)
+        .segments
+        .iter()
+        .map(|segment| segment.recording_clip)
+        .collect();
+    assert_eq!(clips, [0, 2]);
+}
+
+#[test]
 fn restoring_a_word_across_deleted_takes_brings_back_each_take_it_plays_in() {
     let durations = [1.0, 1.0, 1.0, 1.0, 1.0];
     let words = [("first", 0.2, 0.6), ("long", 1.2, 3.8), ("last", 4.2, 4.6)];

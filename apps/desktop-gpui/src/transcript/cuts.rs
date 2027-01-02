@@ -314,6 +314,14 @@ pub enum RestoreBlocker {
 
 const TOUCH_EPSILON: f64 = 1e-6;
 
+/// How far a word's times can be off after the round trip through the `f32`
+/// caption words: a few steps of `f32` at that time, never under
+/// [`TOUCH_EPSILON`].
+fn f32_slack(word: &Range<f64>) -> f64 {
+    let at = word.start.abs().max(word.end.abs()).max(1.0);
+    (at * f64::from(f32::EPSILON) * 4.0).max(TOUCH_EPSILON)
+}
+
 pub fn restore_hole(
     timeline: &mut TimelineConfiguration,
     recording_durations: &[f64],
@@ -422,8 +430,9 @@ fn restore_hole_takes(
             || start < hole.start - TOUCH_EPSILON
             || end > hole.end + TOUCH_EPSILON
             || word.is_some_and(|word| {
-                !(start..end).contains(&must_cover)
-                    && (start >= word.end - TOUCH_EPSILON || end <= word.start + TOUCH_EPSILON)
+                let slack = f32_slack(word);
+                let plays_in = start < word.end - slack && end > word.start + slack;
+                !(plays_in || (start + slack..end - slack).contains(&must_cover))
             })
         {
             continue;
@@ -467,9 +476,12 @@ fn restore_hole_takes(
         index += 1;
     }
 
+    let reach = word.map_or(0.0, f32_slack);
     let covered = build_mappings(&next, recording_durations)
         .iter()
-        .any(|mapping| mapping.source_start <= must_cover && must_cover < mapping.source_end);
+        .any(|mapping| {
+            mapping.source_start - reach <= must_cover && must_cover < mapping.source_end
+        });
     if !covered {
         return Err(RestoreBlocker::NotAdjacent);
     }
