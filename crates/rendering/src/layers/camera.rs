@@ -181,7 +181,7 @@ impl CameraLayer {
                                 if let Ok(d3d11_context) =
                                     unsafe { d3d11_device.GetImmediateContext() }
                                 {
-                                    if self
+                                    let converted = self
                                         .yuv_converter
                                         .convert_nv12_with_fallback(
                                             device,
@@ -194,9 +194,12 @@ impl CameraLayer {
                                             frame_size.x,
                                             frame_size.y,
                                         )
-                                        .is_ok()
-                                        && self.yuv_converter.output_texture().is_some()
-                                    {
+                                        .is_ok();
+                                    if !converted || !self.yuv_converter.is_using_zero_copy() {
+                                        camera_frame.request_cpu_frames();
+                                    }
+                                    if converted && self.yuv_converter.output_texture().is_some() {
+                                        camera_frame.retain_d3d11_planes_until_done(queue);
                                         self.copy_from_yuv_output(
                                             device,
                                             queue,
@@ -479,7 +482,37 @@ impl CameraLayer {
                                 })
                                 .is_ok()
                         });
-                        #[cfg(not(target_os = "linux"))]
+                        #[cfg(target_os = "windows")]
+                        let iosurface_converted = match (
+                            camera_frame.d3d11_y_handle(),
+                            camera_frame.d3d11_uv_handle(),
+                        ) {
+                            (Some(y_handle), Some(uv_handle))
+                                if self.yuv_converter.is_using_zero_copy() =>
+                            {
+                                let imported = self
+                                    .yuv_converter
+                                    .convert_nv12_from_d3d11_shared_handles(
+                                        device,
+                                        queue,
+                                        y_handle,
+                                        uv_handle,
+                                        frame_size.x,
+                                        frame_size.y,
+                                    )
+                                    .is_ok();
+                                if imported {
+                                    camera_frame.retain_d3d11_planes_until_done(queue);
+                                }
+                                imported
+                            }
+                            _ => false,
+                        };
+                        #[cfg(target_os = "windows")]
+                        if !iosurface_converted {
+                            camera_frame.request_cpu_frames();
+                        }
+                        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                         let iosurface_converted = false;
 
                         if iosurface_converted && self.yuv_converter.output_texture().is_some() {

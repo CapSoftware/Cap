@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::core::PCSTR;
@@ -169,7 +169,6 @@ pub struct NV12Data {
     pub y_stride: u32,
     pub uv_stride: u32,
 }
-#[derive(Clone)]
 pub struct FrameTexture {
     pub texture: ID3D11Texture2D,
     pub handle: HANDLE,
@@ -177,7 +176,16 @@ pub struct FrameTexture {
     pub height: u32,
 }
 
-#[derive(Clone)]
+impl Drop for FrameTexture {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() && !self.handle.0.is_null() {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
 pub struct FrameTextures {
     pub nv12: FrameTexture,
     pub y: FrameTexture,
@@ -190,6 +198,14 @@ unsafe impl Send for FrameTextures {}
 unsafe impl Sync for FrameTextures {}
 
 impl FrameTextures {
+    /// The frame's NV12 bytes with both planes packed at `width` bytes a row, read from the
+    /// split Y and UV planes the renderer samples, for CPU consumers of a GPU frame.
+    pub fn read_back_nv12(&self) -> Result<Vec<u8>, String> {
+        let mut data = read_back_plane(&self.y, DXGI_FORMAT_R8_UNORM, 1)?;
+        data.extend(read_back_plane(&self.uv, DXGI_FORMAT_R8G8_UNORM, 2)?);
+        Ok(data)
+    }
+
     fn create(device: &ID3D11Device, width: u32, height: u32) -> Result<Self, String> {
         let nv12 = create_internal_texture(
             device,
@@ -197,6 +213,7 @@ impl FrameTextures {
             height,
             DXGI_FORMAT_NV12,
             D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            false,
         )
         .map_err(|ie| format!("[NV12] {ie}"))?;
 
@@ -206,6 +223,7 @@ impl FrameTextures {
             height,
             DXGI_FORMAT_R8_UNORM,
             (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS).0 as u32,
+            true,
         )
         .map_err(|ie| format!("[Y-plane] {ie}"))?;
 
@@ -215,6 +233,7 @@ impl FrameTextures {
             height / 2,
             DXGI_FORMAT_R8G8_UNORM,
             (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS).0 as u32,
+            true,
         )
         .map_err(|ie| format!("[UV-plane] {ie}"))?;
 
@@ -234,13 +253,40 @@ impl FrameTextures {
 #[derive(Default)]
 pub struct FramePool {
     free: Vec<FrameTextures>,
+    // Retired sets something else still holds, such as a renderer waiting on the GPU work
+    // that reads them. Each is pooled once the pool is its last owner.
+    held: Vec<Arc<FrameTextures>>,
+    allocated: usize,
     width: u32,
     height: u32,
 }
 
+/// How many texture sets a [`FramePool`] has made since its size last changed, and how many
+/// it holds now: `free` ready to reuse, `held` retired but still owned elsewhere. A pool that
+/// keeps up stops allocating once the frames in flight are covered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FramePoolStats {
+    pub allocated: usize,
+    pub free: usize,
+    pub held: usize,
+}
+
+// A held set is released once wgpu runs the renderer's work-done callback, which any queue
+// submit or device poll does, so only the few frames still in flight wait here. Past this
+// cap a set is dropped rather than held: it is freed when the renderer lets go of it.
+const MAX_HELD_FRAME_TEXTURES: usize = 8;
+
 impl FramePool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn stats(&self) -> FramePoolStats {
+        FramePoolStats {
+            allocated: self.allocated,
+            free: self.free.len(),
+            held: self.held.len(),
+        }
     }
 
     pub fn acquire(
@@ -251,19 +297,50 @@ impl FramePool {
     ) -> Result<FrameTextures, String> {
         if self.width != width || self.height != height {
             self.free.clear();
+            self.held.clear();
+            self.allocated = 0;
             self.width = width;
             self.height = height;
+        }
+
+        for held in std::mem::take(&mut self.held) {
+            match Arc::try_unwrap(held) {
+                Ok(textures) => self.free.push(textures),
+                Err(held) => self.held.push(held),
+            }
         }
 
         if let Some(textures) = self.free.pop() {
             return Ok(textures);
         }
 
-        FrameTextures::create(device, width, height)
+        let textures = FrameTextures::create(device, width, height)?;
+        self.allocated += 1;
+        debug!(
+            allocated = self.allocated,
+            held = self.held.len(),
+            width,
+            height,
+            "Media Foundation frame pool allocated a texture set"
+        );
+        Ok(textures)
     }
 
     pub fn recycle(&mut self, textures: FrameTextures) {
         self.free.push(textures);
+    }
+
+    pub fn recycle_shared(&mut self, textures: Arc<FrameTextures>) {
+        match Arc::try_unwrap(textures) {
+            Ok(textures) => self.free.push(textures),
+            Err(textures) if self.held.len() < MAX_HELD_FRAME_TEXTURES => self.held.push(textures),
+            Err(_) => {
+                debug!(
+                    held = self.held.len(),
+                    "Media Foundation frame pool full of held sets, dropping one"
+                );
+            }
+        }
     }
 }
 
@@ -417,10 +494,10 @@ cbuffer FrameSize : register(b0) {
     uint uv_width;
     uint uv_height;
 };
-Texture2D<uint> YPlane : register(t0);
-Texture2D<uint2> UVPlane : register(t1);
-RWTexture2D<uint> OutY : register(u0);
-RWTexture2D<uint2> OutUV : register(u1);
+Texture2D<float> YPlane : register(t0);
+Texture2D<float2> UVPlane : register(t1);
+RWTexture2D<float> OutY : register(u0);
+RWTexture2D<float2> OutUV : register(u1);
 
 [numthreads(16,16,1)]
 void main(uint3 dtid : SV_DispatchThreadID) {
@@ -502,6 +579,7 @@ fn create_internal_texture(
     height: u32,
     format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
     bind: u32,
+    shared: bool,
 ) -> Result<FrameTexture, String> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
@@ -516,7 +594,13 @@ fn create_internal_texture(
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: bind,
         CPUAccessFlags: 0,
-        MiscFlags: 0,
+        MiscFlags: if shared {
+            (windows::Win32::Graphics::Direct3D11::D3D11_RESOURCE_MISC_SHARED.0
+                | windows::Win32::Graphics::Direct3D11::D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0)
+                as u32
+        } else {
+            0
+        },
     };
 
     let texture = unsafe {
@@ -527,9 +611,26 @@ fn create_internal_texture(
         tex.ok_or("CreateTexture2D returned null")?
     };
 
+    let handle = if shared {
+        let resource: windows::Win32::Graphics::Dxgi::IDXGIResource1 = texture
+            .cast()
+            .map_err(|e| format!("IDXGIResource1 cast failed: {e:?}"))?;
+        unsafe {
+            resource
+                .CreateSharedHandle(
+                    None,
+                    windows::Win32::Graphics::Dxgi::DXGI_SHARED_RESOURCE_READ.0,
+                    None,
+                )
+                .map_err(|e| format!("CreateSharedHandle failed: {e:?}"))?
+        }
+    } else {
+        HANDLE::default()
+    };
+
     Ok(FrameTexture {
         texture,
-        handle: HANDLE::default(),
+        handle,
         width,
         height,
     })
@@ -539,13 +640,14 @@ unsafe fn create_staging_texture(
     device: &ID3D11Device,
     width: u32,
     height: u32,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
 ) -> Result<ID3D11Texture2D, String> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_NV12,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -562,6 +664,45 @@ unsafe fn create_staging_texture(
             .CreateTexture2D(&desc, None, Some(&mut tex))
             .map_err(|e| format!("CreateTexture2D staging failed: {e:?}"))?;
         tex.ok_or_else(|| "CreateTexture2D staging returned null".to_string())
+    }
+}
+
+fn read_back_plane(
+    plane: &FrameTexture,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    bytes_per_pixel: usize,
+) -> Result<Vec<u8>, String> {
+    let row_bytes = plane.width as usize * bytes_per_pixel;
+    unsafe {
+        let device = plane
+            .texture
+            .GetDevice()
+            .map_err(|e| format!("GetDevice failed: {e:?}"))?;
+        let context = device
+            .GetImmediateContext()
+            .map_err(|e| format!("GetImmediateContext failed: {e:?}"))?;
+        let staging = create_staging_texture(&device, plane.width, plane.height, format)?;
+        context.CopyResource(&staging, &plane.texture);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        context
+            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .map_err(|e| format!("Map staging texture failed: {e:?}"))?;
+        let pitch = mapped.RowPitch as usize;
+        if mapped.pData.is_null() || pitch < row_bytes {
+            context.Unmap(&staging, 0);
+            return Err(format!(
+                "Mapped staging texture is unusable: null data {}, pitch {pitch} for {row_bytes} byte rows",
+                mapped.pData.is_null()
+            ));
+        }
+        let source =
+            std::slice::from_raw_parts(mapped.pData as *const u8, pitch * plane.height as usize);
+        let mut data = Vec::with_capacity(row_bytes * plane.height as usize);
+        for row in source.chunks_exact(pitch) {
+            data.extend_from_slice(&row[..row_bytes]);
+        }
+        context.Unmap(&staging, 0);
+        Ok(data)
     }
 }
 
@@ -704,9 +845,53 @@ pub struct MediaFoundationDecoder {
     readback_end: Option<Result<(), String>>,
     frame_pool: FramePool,
     plane_converter: Nv12PlaneConverter,
+    gpu_fence: Option<GpuFence>,
     capabilities: MFDecoderCapabilities,
     // COM can unload the decoder DLL, so release every COM field before its apartment shuts down.
     _init_guard: MFInitGuard,
+}
+
+const GPU_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct OwnedEvent(HANDLE);
+
+impl Drop for OwnedEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+struct GpuFence {
+    fence: windows::Win32::Graphics::Direct3D11::ID3D11Fence,
+    context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext4,
+    event: OwnedEvent,
+    value: u64,
+}
+
+impl GpuFence {
+    /// Waits for the fence to reach `value`. A wait that timed out leaves its event armed, so a
+    /// wake-up can belong to an earlier value and only the fence says whether this one is done.
+    fn wait(&self, timeout: Duration) -> Result<(), String> {
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        unsafe {
+            if self.fence.GetCompletedValue() >= self.value {
+                return Ok(());
+            }
+            self.fence
+                .SetEventOnCompletion(self.value, self.event.0)
+                .map_err(|e| format!("SetEventOnCompletion failed: {e:?}"))?;
+            let deadline = Instant::now() + timeout;
+            while self.fence.GetCompletedValue() < self.value {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if WaitForSingleObject(self.event.0, remaining.as_millis() as u32).0 != 0 {
+                    return Err("Timed out waiting for the decoded frame's planes".to_string());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 struct MFInitGuard {
@@ -761,7 +946,9 @@ impl MediaFoundationDecoder {
         let plane_converter = Nv12PlaneConverter::new(&d3d11_device, &d3d11_context)?;
 
         let readback_free = (0..READBACK_DEPTH)
-            .map(|_| unsafe { create_staging_texture(&d3d11_device, width, height) })
+            .map(|_| unsafe {
+                create_staging_texture(&d3d11_device, width, height, DXGI_FORMAT_NV12)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         if width > capabilities.max_width || height > capabilities.max_height {
@@ -798,6 +985,7 @@ impl MediaFoundationDecoder {
             readback_end: None,
             frame_pool: FramePool::new(),
             plane_converter,
+            gpu_fence: None,
             capabilities,
             _init_guard: guard,
         })
@@ -906,15 +1094,67 @@ impl MediaFoundationDecoder {
     }
 
     pub fn recycle_textures(&mut self, textures: Arc<FrameTextures>) {
-        if Arc::strong_count(&textures) == 1
-            && let Ok(textures) = Arc::try_unwrap(textures)
-        {
-            self.frame_pool.recycle(textures);
-        }
+        self.frame_pool.recycle_shared(textures);
+    }
+
+    pub fn frame_pool_stats(&self) -> FramePoolStats {
+        self.frame_pool.stats()
     }
 
     pub fn recycle_nv12_buffer(&mut self, buffer: Arc<Vec<u8>>) {
         self.cpu_readback_pool.recycle(buffer);
+    }
+
+    /// Switches [`Self::read_sample`] on: its frames stay on the GPU in shared plane textures
+    /// the renderer imports. Fails where those textures or the fence that orders them cannot be
+    /// made, and the caller keeps reading frames back with [`Self::read_nv12`].
+    pub fn enable_gpu_frames(&mut self) -> Result<(), String> {
+        unsafe { self.wait_for_gpu()? };
+        let textures = self
+            .frame_pool
+            .acquire(&self.d3d11_device, self.width, self.height)?;
+        self.frame_pool.recycle(textures);
+        Ok(())
+    }
+
+    unsafe fn wait_for_gpu(&mut self) -> Result<(), String> {
+        use windows::Win32::{
+            Graphics::Direct3D11::{D3D11_FENCE_FLAG_NONE, ID3D11Device5, ID3D11DeviceContext4},
+            System::Threading::CreateEventW,
+        };
+        if self.gpu_fence.is_none() {
+            let device5: ID3D11Device5 = self
+                .d3d11_device
+                .cast()
+                .map_err(|e| format!("ID3D11Device5 unavailable: {e:?}"))?;
+            let context4: ID3D11DeviceContext4 = self
+                .d3d11_context
+                .cast()
+                .map_err(|e| format!("ID3D11DeviceContext4 unavailable: {e:?}"))?;
+            let mut fence = None;
+            unsafe {
+                device5
+                    .CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence)
+                    .map_err(|e| format!("CreateFence failed: {e:?}"))?;
+            }
+            let fence = fence.ok_or("CreateFence returned null")?;
+            let event = unsafe { CreateEventW(None, false, false, None) }
+                .map_err(|e| format!("CreateEventW failed: {e:?}"))?;
+            self.gpu_fence = Some(GpuFence {
+                fence,
+                context: context4,
+                event: OwnedEvent(event),
+                value: 0,
+            });
+        }
+        let gpu = self.gpu_fence.as_mut().expect("created above");
+        gpu.value += 1;
+        unsafe {
+            gpu.context
+                .Signal(&gpu.fence, gpu.value)
+                .map_err(|e| format!("Fence signal failed: {e:?}"))?;
+        }
+        gpu.wait(GPU_WAIT_TIMEOUT)
     }
 
     unsafe fn read_decoder_surface(&mut self) -> Result<Option<DecoderSurface>, String> {
@@ -1005,6 +1245,8 @@ impl MediaFoundationDecoder {
                 )?;
             }
         }
+
+        unsafe { self.wait_for_gpu()? };
 
         let plane_time = plane_start.elapsed();
 
@@ -1445,6 +1687,90 @@ mod tests {
         decoder.read_nv12().unwrap();
         decoder.seek(0).unwrap();
         assert!(first(&mut decoder) == expected[0]);
+    }
+
+    fn packed_cpu_sample(sample: NV12Sample, width: usize, height: usize) -> (i64, i64, Vec<u8>) {
+        let stride = sample.data.y_stride as usize;
+        let packed = sample
+            .data
+            .data
+            .chunks_exact(stride)
+            .take(height + height / 2)
+            .flat_map(|row| row[..width].iter().copied())
+            .collect();
+        (sample.pts, sample.duration_100ns, packed)
+    }
+
+    fn cpu_frames(path: &Path) -> Vec<(i64, i64, Vec<u8>)> {
+        let mut decoder = MediaFoundationDecoder::new(path).unwrap();
+        let (width, height) = (decoder.width() as usize, decoder.height() as usize);
+        let mut frames = Vec::new();
+        while let Some(sample) = decoder.read_nv12().unwrap() {
+            frames.push(packed_cpu_sample(sample, width, height));
+        }
+        frames
+    }
+
+    #[test]
+    #[ignore = "requires a Windows D3D11 device"]
+    fn reading_back_after_gpu_frames_continues_the_stream() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
+        let expected = cpu_frames(&path);
+        let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
+        decoder.enable_gpu_frames().unwrap();
+        let (width, height) = (decoder.width() as usize, decoder.height() as usize);
+        let switch_at = expected.len() / 3;
+        for _ in 0..switch_at {
+            decoder.read_sample().unwrap().unwrap();
+        }
+        let mut read = Vec::new();
+        while let Some(sample) = decoder.read_nv12().unwrap() {
+            read.push(packed_cpu_sample(sample, width, height));
+        }
+        assert_eq!(read.len(), expected.len() - switch_at);
+        assert!(read == expected[switch_at..]);
+    }
+
+    #[test]
+    #[ignore = "requires a Windows D3D11 device"]
+    fn gpu_frames_read_back_like_cpu_frames() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
+        let expected = cpu_frames(&path);
+
+        let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
+        decoder.enable_gpu_frames().unwrap();
+        let mut read = Vec::new();
+        while let Some(frame) = decoder.read_sample().unwrap() {
+            assert!(!frame.textures.y.handle.is_invalid());
+            assert!(!frame.textures.uv.handle.is_invalid());
+            read.push((
+                frame.pts,
+                frame.duration_100ns,
+                frame.textures.read_back_nv12().unwrap(),
+            ));
+        }
+        assert_eq!(read.len(), expected.len());
+        assert!(read == expected);
+    }
+
+    #[test]
+    #[ignore = "requires a Windows D3D11 device"]
+    fn a_stale_fence_event_does_not_end_the_next_wait() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
+        let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
+        decoder.enable_gpu_frames().unwrap();
+
+        let gpu = decoder.gpu_fence.as_mut().unwrap();
+        gpu.value += 1;
+        unsafe { windows::Win32::System::Threading::SetEvent(gpu.event.0) }.unwrap();
+        assert!(gpu.wait(Duration::from_millis(50)).is_err());
+
+        unsafe { gpu.context.Signal(&gpu.fence, gpu.value) }.unwrap();
+        gpu.wait(GPU_WAIT_TIMEOUT).unwrap();
+        assert!(decoder.read_sample().unwrap().is_some());
     }
 
     fn normalized(path: &str) -> String {
