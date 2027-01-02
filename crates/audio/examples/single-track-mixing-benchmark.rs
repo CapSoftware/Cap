@@ -45,7 +45,7 @@ fn measure<T: AudioSampleSource>(name: &str, data: &[T], gain: f32, offset: isiz
             },
         })
         .collect::<Vec<_>>();
-    for (frames, iterations) in [(64, 4000), (1024, 500), (4096, 200)] {
+    for (frames, iterations) in [(64, 4000), (1024, 500), (1600, 500), (4096, 200)] {
         let mut output = vec![13.0_f32; frames * 2 + 4];
         for sample in 0..18 {
             let start = Instant::now();
@@ -91,6 +91,7 @@ fn main() {
     measure("mono", &mono, -6.0, 0, 0);
     measure("offset", &stereo[..1], -6.0, -64, 0);
     measure("left", &stereo[..1], -6.0, 0, 1);
+    measure("right", &stereo[..1], -6.0, 0, 2);
     measure("muted", &stereo[..1], -30.0, 0, 0);
     let indexed = [Indexed(source(2, 0))];
     measure("indexed", &indexed, -6.0, 0, 0);

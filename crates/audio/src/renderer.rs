@@ -69,7 +69,6 @@ pub fn render_audio<T: AudioSampleSource>(
     }
     let out = &mut out[out_offset..out_offset + samples * 2];
     if let [track] = tracks
-        && matches!(track.stereo_mode, StereoMode::Stereo)
         && track.data.channels() == 2
     {
         let gain = gain_for_db(track.gain);
@@ -83,10 +82,16 @@ pub fn render_audio<T: AudioSampleSource>(
             && let Some(input) = track.data.sample_slice(first..end)
             && input.len() == out.len()
         {
-            let mut index = 0;
-            while index < out.len() {
-                out[index] = (0.0 + input[index] * gain).clamp(-1.0, 1.0);
-                index += 1;
+            match track.stereo_mode {
+                StereoMode::Stereo => {
+                    let mut index = 0;
+                    while index < out.len() {
+                        out[index] = (0.0 + input[index] * gain).clamp(-1.0, 1.0);
+                        index += 1;
+                    }
+                }
+                StereoMode::MonoL => render_single_channel::<0>(input, out, gain),
+                StereoMode::MonoR => render_single_channel::<1>(input, out, gain),
             }
             return samples;
         }
@@ -194,6 +199,15 @@ fn try_render_single_mono<T: AudioSampleSource>(
         frame.fill(sample);
     }
     true
+}
+
+fn render_single_channel<const CHANNEL: usize>(input: &[f32], out: &mut [f32], gain: f32) {
+    let (input, _) = input.as_chunks::<2>();
+    let (out, _) = out.as_chunks_mut::<2>();
+    for (frame, output) in input.iter().zip(out) {
+        let sample = (0.0 + frame[CHANNEL] * gain).clamp(-1.0, 1.0);
+        *output = [sample; 2];
+    }
 }
 
 #[inline(always)]
@@ -430,6 +444,38 @@ mod tests {
                 13.0, 13.0, 0.25, -0.5, 0.75, -1.0, 0.0, 0.0, 0.0, 0.0, 13.0, 13.0
             ]
         );
+    }
+
+    #[test]
+    fn selected_channel_is_clipped_and_duplicated_across_an_odd_sized_block() {
+        const FRAMES: usize = 1_601;
+        let data = AudioData::from_samples(
+            (0..FRAMES + 3)
+                .flat_map(|i| [(i % 101) as f32 / 50.0 - 1.0, (i % 73) as f32 / 36.0 - 1.0])
+                .collect(),
+            2,
+        );
+        for (channel, stereo_mode) in [StereoMode::MonoL, StereoMode::MonoR]
+            .into_iter()
+            .enumerate()
+        {
+            let track = AudioRendererTrack {
+                data: &data,
+                gain: 6.0,
+                offset: -13,
+                stereo_mode,
+            };
+            let mut out = vec![13.0; FRAMES * 2 + 4];
+            assert_eq!(render_audio(&[track], 16, FRAMES, 2, &mut out), FRAMES);
+            assert_eq!(&out[..2], &[13.0; 2]);
+            assert_eq!(&out[out.len() - 2..], &[13.0; 2]);
+            let (frames, _) = out[2..2 + FRAMES * 2].as_chunks::<2>();
+            for (i, frame) in frames.iter().enumerate() {
+                let sample = data.samples()[(i + 3) * 2 + channel];
+                let expected = (sample * db_to_linear(6.0)).clamp(-1.0, 1.0);
+                assert_eq!(frame, &[expected; 2]);
+            }
+        }
     }
 
     #[test]
