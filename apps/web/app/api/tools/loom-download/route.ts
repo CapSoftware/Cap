@@ -116,6 +116,7 @@ async function tryGetDirectMp4Url(videoId: string): Promise<string | null> {
 function createMp4StreamResponse(
 	response: Response,
 	filename: string,
+	headOnly = false,
 ): NextResponse {
 	const headers: Record<string, string> = {
 		"Content-Type": "video/mp4",
@@ -130,6 +131,10 @@ function createMp4StreamResponse(
 	) {
 		headers["Content-Length"] = contentLength;
 	}
+	if (headOnly) {
+		void response.body?.cancel().catch(() => {});
+		return new NextResponse(null, { headers });
+	}
 	return new NextResponse(response.body, { headers });
 }
 
@@ -139,6 +144,7 @@ async function tryMp4CandidateDownload(
 	videoId: string,
 	filename: string,
 	signal: AbortSignal,
+	headOnly: boolean,
 ): Promise<NextResponse | null> {
 	const mp4Candidates = [
 		`${resourceBaseUrl}${videoId}.mp4${queryParams}`,
@@ -153,6 +159,10 @@ async function tryMp4CandidateDownload(
 				await headRes.body?.cancel().catch(() => {});
 				continue;
 			}
+			if (headOnly) {
+				return createMp4StreamResponse(headRes, filename, true);
+			}
+			await headRes.body?.cancel().catch(() => {});
 
 			const mp4Response = await fetch(mp4Url, { signal });
 			if (!mp4Response.ok || !mp4Response.body) {
@@ -200,8 +210,9 @@ export async function GET(request: NextRequest) {
 	}
 
 	const sanitizedName = videoName
-		? videoName.replace(/[^a-zA-Z0-9\s\-_.]/g, "").trim()
+		? videoName.replace(/[^a-zA-Z0-9 \-_.]/g, "").trim()
 		: "";
+	const headOnly = request.method === "HEAD";
 
 	if (!isStreamingUrl(cdnUrl)) {
 		const mp4Filename = sanitizedName
@@ -214,15 +225,18 @@ export async function GET(request: NextRequest) {
 
 		let directResponse: Response;
 		try {
-			directResponse = await fetch(cdnUrl, { signal: request.signal });
+			directResponse = await fetch(cdnUrl, {
+				method: headOnly ? "HEAD" : "GET",
+				signal: request.signal,
+			});
 		} catch (error) {
 			if (request.signal.aborted) {
 				return new NextResponse(null, { status: 499 });
 			}
 			throw error;
 		}
-		if (directResponse.ok && directResponse.body) {
-			return createMp4StreamResponse(directResponse, mp4Filename);
+		if (directResponse.ok && (headOnly || directResponse.body)) {
+			return createMp4StreamResponse(directResponse, mp4Filename, headOnly);
 		}
 		await directResponse.body?.cancel().catch(() => {});
 
@@ -252,6 +266,7 @@ export async function GET(request: NextRequest) {
 		videoId,
 		mp4Filename,
 		request.signal,
+		headOnly,
 	);
 	if (mp4Result) return mp4Result;
 	if (request.signal.aborted) {
@@ -265,8 +280,12 @@ export async function GET(request: NextRequest) {
 				getInputExtension(cdnUrl),
 			);
 
-			if (convertedResponse.ok && convertedResponse.body) {
-				return createMp4StreamResponse(convertedResponse, mp4Filename);
+			if (convertedResponse.ok && (headOnly || convertedResponse.body)) {
+				return createMp4StreamResponse(
+					convertedResponse,
+					mp4Filename,
+					headOnly,
+				);
 			}
 
 			const status = convertedResponse.status === 503 ? 503 : 502;
