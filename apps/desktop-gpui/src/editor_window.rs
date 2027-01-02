@@ -2289,6 +2289,7 @@ pub struct EditorWindow {
     pub(crate) fields: HashMap<crate::editor_panels::FieldKey, Entity<ui::TextInputState>>,
     /// Whether a field is currently holding a `history.pause()`, and which.
     pub(crate) field_editing: Option<crate::editor_panels::FieldKey>,
+    pub(crate) caption_text_base: Option<Box<ProjectConfiguration>>,
     _text_events: Vec<gpui::Subscription>,
 
     // -- Config sidebar (E5a) -------------------------------------------------
@@ -3080,6 +3081,7 @@ impl EditorWindow {
             preset_name_input,
             fields: HashMap::new(),
             field_editing: None,
+            caption_text_base: None,
             _text_events: text_events,
             sidebar: crate::editor_sidebar::SidebarState::new(&ProjectConfiguration::default()),
             cursor_capture: crate::store::GeneralSettings::load().custom_cursor_capture,
@@ -3798,6 +3800,9 @@ impl EditorWindow {
         self.history.amend_all(|entry| {
             landing.land(entry);
         });
+        if let Some(base) = self.caption_text_base.as_mut() {
+            landing.land(base);
+        }
         let Some(moved_cuts) = landed else {
             return;
         };
