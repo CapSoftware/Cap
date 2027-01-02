@@ -60,10 +60,7 @@ impl UploadLock {
         let directory_meta = metadata(&directory, true).map_err(io::Error::other)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            if directory_meta.uid() != unsafe { libc::geteuid() }
-                || directory_meta.permissions().mode() & 0o077 != 0
-            {
+            if !crate::recovery::unix_file_is_private(parent, &directory_meta) {
                 return Err(io::Error::other("Upload lock directory is not private").into());
             }
         }
@@ -109,7 +106,9 @@ impl UploadLock {
         #[cfg(unix)]
         {
             use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-            if file_meta.nlink() != 1 || file_meta.uid() != unsafe { libc::geteuid() } {
+            if file_meta.nlink() != 1
+                || !crate::recovery::unix_file_is_consistently_owned(parent, &file_meta)
+            {
                 return Err(io::Error::other("Upload lock is not exclusively owned").into());
             }
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {

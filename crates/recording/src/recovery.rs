@@ -4710,6 +4710,149 @@ impl SalvageDirectory {
     }
 }
 
+// Volumes without Unix ownership often report every object as one foreign
+// uid. Accept that only when the surrounding recording directory has the same
+// owner; mixed foreign ownership remains invalid.
+#[cfg(unix)]
+fn unix_file_has_uniform_foreign_owner(directory: &Path, metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let owner = metadata.uid();
+    let euid = unsafe { libc::geteuid() };
+    owner != euid
+        && directory
+            .symlink_metadata()
+            .is_ok_and(|directory| directory.uid() != euid && directory.uid() == owner)
+}
+
+#[cfg(unix)]
+pub(crate) fn unix_file_is_consistently_owned(
+    directory: &Path,
+    metadata: &std::fs::Metadata,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    metadata.uid() == unsafe { libc::geteuid() }
+        || unix_file_has_uniform_foreign_owner(directory, metadata)
+}
+
+// Mode probes are the portable distinction between fixed-permission mounts and
+// loose objects on regular filesystems: owner-only creation modes can lose bits
+// through umask, but never gain group or other bits there.
+#[cfg(unix)]
+fn unix_volume_ignores_file_permissions(directory: &Path) -> bool {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let path = directory.join(format!(".permission-probe-{}", uuid::Uuid::new_v4()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path);
+    let Ok(file) = file else {
+        return false;
+    };
+    let fixed = file
+        .metadata()
+        .is_ok_and(|metadata| metadata.mode() & 0o077 != 0);
+    drop(file);
+    let _ = std::fs::remove_file(path);
+    fixed
+}
+
+#[cfg(unix)]
+fn unix_volume_ignores_directory_permissions(directory: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let Ok(parent) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(directory)
+    else {
+        return false;
+    };
+    let fd = parent.as_raw_fd();
+    // A full FAT volume cannot allocate a probe directory. Its modes are mount-wide.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        if unsafe { libc::fstatfs(fd, stat.as_mut_ptr()) } == 0 {
+            let stat = unsafe { stat.assume_init() };
+            #[cfg(target_os = "linux")]
+            if matches!(stat.f_type as u32, 0x4d44 | 0x2011_bab0) {
+                return true;
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(
+                unsafe { std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()) }.to_bytes(),
+                b"msdos" | b"exfat"
+            ) {
+                return true;
+            }
+        }
+    }
+
+    // mkdirat cannot return a handle. Only probe where another user cannot swap the entry.
+    let Ok(meta) = parent.metadata() else {
+        return false;
+    };
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+        return false;
+    }
+    let Ok(name) = std::ffi::CString::new(format!(".permission-probe-{}", uuid::Uuid::new_v4()))
+    else {
+        return false;
+    };
+    if unsafe { libc::mkdirat(fd, name.as_ptr(), 0o700) } != 0 {
+        return false;
+    }
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let fixed = unsafe {
+        libc::fstatat(
+            fd,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        ) == 0
+            && stat.assume_init().st_mode & 0o077 != 0
+    };
+    let _ = unsafe { libc::unlinkat(fd, name.as_ptr(), libc::AT_REMOVEDIR) };
+    fixed
+}
+
+#[cfg(unix)]
+fn unix_mode_is_private(
+    mode: u32,
+    is_directory: bool,
+    volume_ignores_file_permissions: impl FnOnce() -> bool,
+    volume_ignores_directory_permissions: impl FnOnce() -> bool,
+) -> bool {
+    mode & 0o077 == 0
+        || if is_directory {
+            volume_ignores_directory_permissions()
+        } else {
+            volume_ignores_file_permissions()
+        }
+}
+
+// Fixed-permission mounts cannot always express per-file privacy; their mount
+// permissions are the privacy boundary. Everywhere else, private recovery
+// objects must remain owner-only.
+#[cfg(unix)]
+pub(crate) fn unix_file_is_private(directory: &Path, metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    unix_file_is_consistently_owned(directory, metadata)
+        && unix_mode_is_private(
+            metadata.mode(),
+            metadata.is_dir(),
+            || unix_volume_ignores_file_permissions(directory),
+            || unix_volume_ignores_directory_permissions(directory),
+        )
+}
+
 struct RecoveryLock {
     _file: Option<std::fs::File>,
     #[cfg(unix)]
@@ -4820,7 +4963,7 @@ impl RecoveryLock {
         {
             use std::os::fd::AsRawFd;
             use std::os::unix::fs::MetadataExt;
-            if metadata.nlink() != 1 || metadata.uid() != unsafe { libc::geteuid() } {
+            if metadata.nlink() != 1 || !unix_file_is_consistently_owned(project, &metadata) {
                 return Err(RecoveryError::Validation(
                     "Recovery lock is not exclusively owned".into(),
                 ));
@@ -5897,8 +6040,7 @@ fn recovery_publication_workspace(project: &Path, name: &str) -> Result<PathBuf,
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+        if !unix_file_is_private(project, &metadata) {
             return Err(RecoveryError::Validation(
                 "Publication workspace is not privately owned".into(),
             ));
@@ -5914,10 +6056,10 @@ fn read_recovery_publication(path: &Path) -> std::io::Result<Vec<u8>> {
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = file.metadata()?;
-        if metadata.nlink() != 1
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
-        {
+        let private = path
+            .parent()
+            .is_some_and(|directory| unix_file_is_private(directory, &metadata));
+        if metadata.nlink() != 1 || !private {
             return Err(std::io::Error::other(
                 "Recovery publication receipt is not privately owned",
             ));
@@ -12278,6 +12420,203 @@ mod transactional_recovery_tests {
         assert!(dir.path().join(".recovery.lock").exists());
         let reacquired = RecoveryLock::acquire(dir.path()).unwrap();
         drop(reacquired);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fixed_permission_privacy_probes_match_object_type() {
+        assert!(unix_mode_is_private(0o755, true, || false, || true));
+        assert!(!unix_mode_is_private(0o755, true, || false, || false));
+        assert!(!unix_mode_is_private(0o644, false, || false, || true));
+        assert!(unix_mode_is_private(0o644, false, || true, || false));
+        assert!(unix_mode_is_private(0o600, false, || false, || false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_probe_rejects_symlink_parents() {
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(root.path(), &link).unwrap();
+        assert!(!unix_volume_ignores_directory_permissions(&link));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_require_owner_only_modes_on_regular_filesystems() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        if unix_volume_ignores_file_permissions(directory.path())
+            || unix_volume_ignores_directory_permissions(directory.path())
+        {
+            return;
+        }
+        let path = directory.path().join("receipt");
+        std::fs::write(&path, b"{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(unix_file_is_private(
+            directory.path(),
+            &path.symlink_metadata().unwrap()
+        ));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(!unix_file_is_private(
+            directory.path(),
+            &path.symlink_metadata().unwrap()
+        ));
+        let private_directory = directory.path().join("private");
+        std::fs::create_dir(&private_directory).unwrap();
+        std::fs::set_permissions(&private_directory, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        assert!(unix_file_is_private(
+            directory.path(),
+            &private_directory.symlink_metadata().unwrap()
+        ));
+        std::fs::set_permissions(&private_directory, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(!unix_file_is_private(
+            directory.path(),
+            &private_directory.symlink_metadata().unwrap()
+        ));
+        assert!(
+            std::fs::read_dir(directory.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .all(|name| !name.to_string_lossy().starts_with(".permission-probe-"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreign_volume_lock_child() {
+        let Some(path) = std::env::var_os("CAP_RECOVERY_FOREIGN_VOLUME_CHILD") else {
+            return;
+        };
+        let project = PathBuf::from(path);
+        let recording = recording_lock::RecordingLock::acquire(&project)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        let recovery = RecoveryLock::acquire(&project)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        let upload = crate::upload_resume::UploadLock::acquire(&project)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        assert!(
+            recording.is_ok() && recovery.is_ok() && upload.is_ok(),
+            "recording: {recording:?}; recovery: {recovery:?}; upload: {upload:?}"
+        );
+        let publication_workspace = ".recovery-00000000-0000-0000-0000-000000000000";
+        assert!(recovery_publication_workspace(&project, publication_workspace).is_ok());
+        assert!(
+            read_recovery_publication(
+                &project
+                    .join(publication_workspace)
+                    .join(RECOVERY_PUBLICATION_RECEIPT)
+            )
+            .is_ok()
+        );
+        assert!(read_recovery_publication(&project.join("foreign-receipt")).is_ok());
+        std::fs::remove_dir_all(project.join(publication_workspace)).unwrap();
+        std::fs::remove_file(project.join("foreign-receipt")).unwrap();
+        assert!(RecoveryManager::remux_if_needed(&project).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locks_accept_uniform_foreign_volume_ownership() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        const FOREIGN_UID: u32 = 65534;
+
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let recordings = directory.path().join("recordings");
+        std::fs::create_dir(&recordings).unwrap();
+        std::fs::set_permissions(&recordings, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let project = needs_remux_tests::needs_remux_project(&recordings, "foreign.cap", 2);
+        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let recovery_lock = project.join(".recovery.lock");
+        std::fs::write(&recovery_lock, []).unwrap();
+        std::fs::set_permissions(&recovery_lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let recording_locks = recordings.join(".recording-locks");
+        std::fs::create_dir(&recording_locks).unwrap();
+        std::fs::set_permissions(&recording_locks, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lock_name = format!(
+            "{}.lock",
+            blake3::hash(
+                project
+                    .canonicalize()
+                    .unwrap()
+                    .as_os_str()
+                    .as_encoded_bytes()
+            )
+            .to_hex()
+        );
+        let recording_lock = recording_locks.join(&lock_name);
+        std::fs::write(&recording_lock, []).unwrap();
+        std::fs::set_permissions(&recording_lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let upload_locks = recordings.join(".upload-locks");
+        std::fs::create_dir(&upload_locks).unwrap();
+        std::fs::set_permissions(&upload_locks, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let upload_lock = upload_locks.join(lock_name);
+        std::fs::write(&upload_lock, []).unwrap();
+        std::fs::set_permissions(&upload_lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let publication_workspace = project.join(".recovery-00000000-0000-0000-0000-000000000000");
+        std::fs::create_dir(&publication_workspace).unwrap();
+        std::fs::set_permissions(
+            &publication_workspace,
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let workspace_receipt = publication_workspace.join(RECOVERY_PUBLICATION_RECEIPT);
+        std::fs::write(&workspace_receipt, b"{}").unwrap();
+        std::fs::set_permissions(&workspace_receipt, std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let foreign_receipt = project.join("foreign-receipt");
+        std::fs::write(&foreign_receipt, b"{}").unwrap();
+        std::fs::set_permissions(&foreign_receipt, std::fs::Permissions::from_mode(0o600)).unwrap();
+        fn chown_tree(path: &Path) {
+            std::os::unix::fs::chown(path, Some(FOREIGN_UID), Some(FOREIGN_UID)).unwrap();
+            if path.is_dir() {
+                for entry in std::fs::read_dir(path).unwrap() {
+                    chown_tree(&entry.unwrap().path());
+                }
+            }
+        }
+        let fixed_permissions = unix_volume_ignores_file_permissions(&recordings)
+            || unix_volume_ignores_directory_permissions(&recordings);
+        if !fixed_permissions && recordings.symlink_metadata().unwrap().uid() != FOREIGN_UID {
+            chown_tree(&recordings);
+        }
+        if !fixed_permissions {
+            let mixed = recordings.join("mixed.cap");
+            std::fs::create_dir(&mixed).unwrap();
+            let mixed_lock = mixed.join(".recovery.lock");
+            std::fs::write(&mixed_lock, []).unwrap();
+            std::os::unix::fs::chown(&mixed, Some(FOREIGN_UID), Some(FOREIGN_UID)).unwrap();
+            std::os::unix::fs::chown(&mixed_lock, Some(FOREIGN_UID - 1), Some(FOREIGN_UID - 1))
+                .unwrap();
+            assert!(!unix_file_is_consistently_owned(
+                &mixed,
+                &mixed_lock.symlink_metadata().unwrap()
+            ));
+        }
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recovery::transactional_recovery_tests::foreign_volume_lock_child",
+                "--nocapture",
+            ])
+            .env("CAP_RECOVERY_FOREIGN_VOLUME_CHILD", &project)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[cfg(unix)]
