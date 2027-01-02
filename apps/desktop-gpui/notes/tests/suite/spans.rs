@@ -158,6 +158,39 @@ fn marks_at_selection_is_intersection() {
 }
 
 #[test]
+fn selection_skips_rules_and_checks_whole_marks_in_both_directions() {
+    let link = Mark::Link {
+        url: "https://cap.so".into(),
+    };
+    let first = marked(
+        "abcdef",
+        &[
+            (1..4, Mark::Bold),
+            (4..6, Mark::Bold),
+            (0..2, Mark::Italic),
+            (3..6, Mark::Italic),
+            (1..6, link.clone()),
+        ],
+    );
+    let mut last = marked("xyz", &[(0..3, Mark::Bold), (0..2, link.clone())]);
+    last.id = BlockId(3);
+    let mut editor = Editor::new(Document::from_blocks(vec![
+        first,
+        Block::new(BlockId(2), BlockKind::Rule, ""),
+        last,
+    ]));
+    for (from, to) in [((0, 1), (2, 2)), ((2, 2), (0, 1))] {
+        select(&mut editor, from, to);
+        assert_eq!(
+            editor.marks_at_selection(),
+            [Mark::Bold, link.clone()].into_iter().collect()
+        );
+    }
+    select(&mut editor, (0, 0), (2, 3));
+    assert!(editor.marks_at_selection().is_empty());
+}
+
+#[test]
 fn indent_never_exceeds_max_depth() {
     let source: String = (0..=MAX_INDENT)
         .map(|depth| format!("{}- item\n", "    ".repeat(depth as usize)))
