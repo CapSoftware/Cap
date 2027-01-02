@@ -1,4 +1,4 @@
-use super::inspect_overlay_image;
+use super::{decode_image_file, inspect_overlay_image};
 use image::{ImageDecoder as _, ImageEncoder as _, ImageFormat, metadata::Orientation};
 
 fn inspect_with_pixel_orientation(encoded: &[u8]) -> Result<(&'static str, u32, u32), String> {
@@ -266,4 +266,21 @@ fn invalid_and_oversized_dimensions_keep_validation_errors() {
             assert!(error.starts_with("Images must have at most 16,777,216 pixels"));
         }
     }
+}
+
+#[test]
+fn decoded_photos_stand_the_way_their_camera_recorded_them() {
+    let path = std::env::temp_dir().join(format!("cap-photo-{}", std::process::id()));
+    let decode = |orientation: Option<u8>| {
+        let exif = orientation.map(|orientation| exif(orientation, false));
+        std::fs::write(&path, encoded_image(ImageFormat::Png, 17, 11, exif)).unwrap();
+        decode_image_file(&path).unwrap().into_rgba8()
+    };
+    let stored = decode(None);
+    let upright = decode(Some(6));
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(stored.dimensions(), (17, 11));
+    assert_eq!(upright.dimensions(), (11, 17));
+    assert_eq!(upright.get_pixel(10, 0), stored.get_pixel(0, 0));
+    assert_eq!(upright.get_pixel(0, 0), stored.get_pixel(0, 10));
 }

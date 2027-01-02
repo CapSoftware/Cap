@@ -135,12 +135,38 @@ pub fn open_image(path: &Path) -> image::ImageResult<image::DynamicImage> {
 }
 
 pub fn decode_image_file(path: &Path) -> Result<image::DynamicImage, String> {
-    image::ImageReader::open(path)
+    let reader = image::ImageReader::open(path)
         .map_err(|e| format!("Failed to open image: {e}"))?
         .with_guessed_format()
-        .map_err(|e| format!("Failed to detect image format: {e}"))?
-        .decode()
-        .map_err(|e| format!("Failed to decode image: {e}"))
+        .map_err(|e| format!("Failed to detect image format: {e}"))?;
+    decode_upright(reader).map_err(|e| format!("Failed to decode image: {e}"))
+}
+
+fn decode_upright(
+    reader: image::ImageReader<std::io::BufReader<std::fs::File>>,
+) -> image::ImageResult<image::DynamicImage> {
+    use image::{ImageDecoder as _, metadata::Orientation};
+    let mut decoder = reader.into_decoder()?;
+    let mut limits = image::Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
+pub fn turn_upright(scaled: image::RgbaImage, encoded: &[u8]) -> image::RgbaImage {
+    use image::{ImageDecoder as _, metadata::Orientation};
+    let orientation = image::ImageReader::new(std::io::Cursor::new(encoded))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_decoder().ok())
+        .and_then(|mut decoder| decoder.orientation().ok())
+        .unwrap_or(Orientation::NoTransforms);
+    let mut upright = image::DynamicImage::ImageRgba8(scaled);
+    upright.apply_orientation(orientation);
+    upright.into_rgba8()
 }
 
 pub fn inspect_overlay_image(encoded: &[u8]) -> Result<(&'static str, u32, u32), String> {
