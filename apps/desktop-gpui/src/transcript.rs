@@ -429,7 +429,19 @@ impl TranscriptState {
             self.caret = None;
             self.active = None;
             self.hovered_cut = None;
-            self.cleanup.ignored.clear();
+            // A filler the user chose to keep stays kept through edits
+            // elsewhere: each choice follows its word into the new transcript.
+            let ignored = self.doc.as_deref().map_or_else(HashSet::new, |old| {
+                self.cleanup
+                    .ignored
+                    .iter()
+                    .filter_map(|&word| {
+                        let before = old.words.get(word)?;
+                        word_edit::locate(&doc.words, word, &before.text, before.start)
+                    })
+                    .collect()
+            });
+            self.cleanup.ignored = ignored;
             self.ignored_revision = self.ignored_revision.wrapping_add(1);
             self.doc = Some(Arc::new(doc));
             self.edl_key = 0;

@@ -3067,7 +3067,10 @@ fn cleanup_cache_matches_fresh_reference_across_mutations(cx: &mut gpui::TestApp
     assert!(state.refresh(&project, &durations));
     assert_ne!(state.model_revision, model_before);
     assert_ne!(state.ignored_revision, ignored_before);
-    assert!(state.cleanup.ignored.is_empty());
+    assert_eq!(
+        state.cleanup.ignored,
+        std::collections::HashSet::from([ignored_start])
+    );
     fillers_computes += 1;
     plan_computes += 1;
     check(&state, fillers_computes, plan_computes);
