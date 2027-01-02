@@ -1566,6 +1566,7 @@ pub struct AnnotationState {
     group_menu: Option<crate::screenshot_tools::ToolGroup>,
     slot_anchors: [BoundsCell; 6],
     spotlight_cache: SpotlightCache,
+    shape_cache: Rc<RefCell<Vec<ShapePaths>>>,
     popover_fade: Option<(tool_bar::ToolPopover, std::time::Instant)>,
     own_button_close: bool,
     popover_task: Option<gpui::Task<()>>,
@@ -1609,6 +1610,7 @@ struct LayerPaint {
     scale: f32,
     handle_size: f64,
     spotlight_cache: SpotlightCache,
+    shape_cache: Rc<RefCell<Vec<ShapePaths>>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -3278,6 +3280,7 @@ impl ScreenshotEditorWindow {
             scale,
             handle_size: HANDLE_SCREEN_SIZE / scale.max(0.001) as f64,
             spotlight_cache: self.annotation_state.spotlight_cache.clone(),
+            shape_cache: self.annotation_state.shape_cache.clone(),
         };
         let cell = self.annotation_state.layer.clone();
         let drawing = !matches!(self.tool, Tool::Select | Tool::Counter);
@@ -4559,12 +4562,18 @@ fn paint_fill(builder: PathBuilder, color: Hsla, window: &mut Window) {
 
 /// A `stroke-linecap="round"` end, as the disc the cap is.
 fn paint_disc(window: &mut Window, center: Point<Pixels>, radius: f32, color: Hsla) {
+    if let Some(builder) = disc_path(center, radius) {
+        paint_fill(builder, color, window);
+    }
+}
+
+fn disc_path(center: Point<Pixels>, radius: f32) -> Option<PathBuilder> {
     if radius <= 0.25 {
-        return;
+        return None;
     }
     let mut builder = PathBuilder::fill();
     push_circle(&mut builder, center, radius, radius);
-    paint_fill(builder, color, window);
+    Some(builder)
 }
 
 fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -4612,6 +4621,8 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
             .unwrap_or(layers.len());
         layers.insert(under_counters, crate::screenshot_tools::Layer::Spotlight);
     }
+    let mut cache = paint.shape_cache.borrow_mut();
+    cache.resize_with(paint.annotations.len(), ShapePaths::default);
     for layer in layers {
         match layer {
             crate::screenshot_tools::Layer::At(index) => {
@@ -4628,8 +4639,8 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                         annotation,
                         labels.get(&annotation.id).map(String::as_str),
                         editing,
-                        origin,
-                        scale,
+                        (origin, scale),
+                        Some(&mut cache[index]),
                         window,
                         cx,
                     );
@@ -4719,8 +4730,8 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                 temp,
                 labels.get(&temp.id).map(String::as_str),
                 false,
-                origin,
-                scale,
+                (origin, scale),
+                None,
                 window,
                 cx,
             );
@@ -4924,6 +4935,22 @@ fn paint_op(
     scale: f32,
     window: &mut Window,
 ) {
+    op_paths(op, origin, scale, |path, color| {
+        window.paint_path(path, color)
+    });
+}
+
+fn op_paths(
+    op: &crate::screenshot_tools::Op,
+    origin: Point<Pixels>,
+    scale: f32,
+    mut emit: impl FnMut(gpui::Path<Pixels>, Hsla),
+) {
+    let mut build = |builder: PathBuilder, color| {
+        if let Ok(path) = builder.build() {
+            emit(path, color);
+        }
+    };
     use crate::screenshot_tools::{Cmd, Op};
     let push = |builder: &mut PathBuilder, path: &[Cmd]| {
         let mut ends: Vec<Point<Pixels>> = Vec::new();
@@ -4977,7 +5004,7 @@ fn paint_op(
         Op::Fill { path, color } => {
             let mut builder = PathBuilder::fill();
             push(&mut builder, path);
-            paint_fill(builder, op_color(*color), window);
+            build(builder, op_color(*color));
         }
         Op::Stroke {
             path,
@@ -4992,10 +5019,12 @@ fn paint_op(
             let color = op_color(*color);
             let mut builder = PathBuilder::stroke(px(width));
             let ends = push(&mut builder, path);
-            paint_fill(builder, color, window);
+            build(builder, color);
             if *round {
                 for end in ends {
-                    paint_disc(window, end, width / 2., color);
+                    if let Some(builder) = disc_path(end, width / 2.) {
+                        build(builder, color);
+                    }
                 }
             }
         }
@@ -5051,25 +5080,65 @@ fn paint_spotlights(
     let _ = window.paint_image(bounds, Corners::default(), image, 0, false);
 }
 
+#[derive(Default)]
+struct ShapePaths {
+    transform: (Point<Pixels>, f32),
+    ops: Vec<crate::screenshot_tools::Op>,
+    paths: Vec<(gpui::Path<Pixels>, Hsla)>,
+}
+
+impl ShapePaths {
+    fn prepare(
+        &mut self,
+        transform: (Point<Pixels>, f32),
+        ops: Vec<crate::screenshot_tools::Op>,
+    ) -> &[(gpui::Path<Pixels>, Hsla)] {
+        if self.transform != transform || self.ops != ops {
+            self.paths.clear();
+            for op in &ops {
+                op_paths(op, transform.0, transform.1, |path, color| {
+                    self.paths.push((path, color));
+                });
+            }
+            self.transform = transform;
+            self.ops = ops;
+        }
+        &self.paths
+    }
+}
+
 fn paint_styled(
     annotation: &Annotation,
     label: Option<&str>,
     editing: bool,
-    origin: Point<Pixels>,
-    scale: f32,
+    transform: (Point<Pixels>, f32),
+    cache: Option<&mut ShapePaths>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (origin, scale) = transform;
     if annotation.annotation_type == AnnotationType::Text {
         paint_styled_text(annotation, editing, origin, scale, window, cx);
         return;
     }
     let ops = crate::screenshot_tools::shape_ops(annotation, 1.);
-    for op in crate::screenshot_tools::shadow_ops(annotation, &ops, 1.) {
-        paint_op(&op, origin, scale, window);
-    }
-    for op in &ops {
-        paint_op(op, origin, scale, window);
+    let mut layers = crate::screenshot_tools::shadow_ops(annotation, &ops, 1.);
+    // Freehand strokes can contain arbitrarily many samples. Keep their meshes transient.
+    if let Some(cache) = cache
+        && annotation.annotation_type != AnnotationType::Draw
+    {
+        if layers.is_empty() {
+            layers = ops;
+        } else {
+            layers.extend(ops);
+        }
+        for (path, color) in cache.prepare(transform, layers) {
+            window.paint_path(path.clone(), *color);
+        }
+    } else {
+        for op in layers.iter().chain(&ops) {
+            paint_op(op, origin, scale, window);
+        }
     }
     if let Some(label) = label
         && let Some((rgb, alpha)) = parse_css_rgba(&annotation.fill_color, annotation.opacity)
@@ -5653,6 +5722,52 @@ fn mask_region(mask: &Annotation, rect: Rect, frame: (u32, u32)) -> Option<(u32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn styled_paths_follow_pan_zoom_and_same_id_edits() {
+        use crate::screenshot_tools::{ToolSettings, new_annotation, shadow_ops, shape_ops};
+
+        let mut arrow = new_annotation(
+            Tool::Arrow,
+            &ToolSettings::default(),
+            (10., 20.),
+            "a".into(),
+        )
+        .unwrap();
+        arrow.width = 100.;
+        arrow.height = 50.;
+        let mut cache = ShapePaths::default();
+        let origin = gpui::point(px(0.), px(0.));
+        let moved = gpui::point(px(17.), px(9.));
+        for (transform, opacity) in [
+            ((origin, 1.), 1.),
+            ((moved, 1.), 1.),
+            ((moved, 2.), 1.),
+            ((moved, 2.), 0.5),
+            ((moved, 2.), 0.),
+        ] {
+            arrow.opacity = opacity;
+            let ops = shape_ops(&arrow, 1.);
+            let mut layers = shadow_ops(&arrow, &ops, 1.);
+            layers.extend(ops);
+            let mut fresh = ShapePaths::default();
+            let expected = fresh.prepare(transform, layers.clone());
+            assert_eq!(expected.is_empty(), opacity == 0.);
+            for _ in 0..2 {
+                let actual = cache.prepare(transform, layers.clone());
+                assert_eq!(actual.len(), expected.len());
+                for ((path, color), (other, tint)) in actual.iter().zip(expected) {
+                    assert_eq!(color, tint);
+                    assert_eq!(path.bounds, other.bounds);
+                    assert_eq!(path.vertices.len(), other.vertices.len());
+                    for (a, b) in path.vertices.iter().zip(&other.vertices) {
+                        assert_eq!(a.xy_position, b.xy_position);
+                        assert_eq!(a.st_position, b.st_position);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_editor_cursors_are_valid_art_at_their_sizes() {
@@ -6800,6 +6915,77 @@ mod tests {
                 }
             });
             (view.read_with(cx, |view, _| view.editor.clone()), cx)
+        }
+
+        #[gpui::test]
+        #[ignore = "manual screenshot editor repaint benchmark"]
+        fn benchmark_styled_repaint(cx: &mut gpui::TestAppContext) {
+            let tools = [
+                Tool::Arrow,
+                Tool::Rectangle,
+                Tool::Circle,
+                Tool::Line,
+                Tool::FilledRectangle,
+            ];
+            let settings = crate::screenshot_tools::ToolSettings::default();
+            for count in [1, 5, 20] {
+                let annotations = (0..count)
+                    .map(|i| {
+                        let at = (40. + (i % 5) as f64 * 150., 40. + (i / 5) as f64 * 130.);
+                        let mut shape = crate::screenshot_tools::new_annotation(
+                            tools[i % tools.len()],
+                            &settings,
+                            at,
+                            i.to_string(),
+                        )
+                        .unwrap();
+                        shape.width = 110.;
+                        shape.height = 75.;
+                        shape
+                    })
+                    .collect();
+                let (editor, cx) = fixture(cx, annotations);
+                cx.simulate_resize(size(px(1200.), px(850.)));
+                editor.update(cx, |editor, cx| {
+                    editor.ready = true;
+                    editor.tool = Tool::Select;
+                    editor.frame = Some(Arc::new(RenderImage::new(smallvec::smallvec![
+                        image::Frame::new(image::RgbaImage::new(800, 600))
+                    ])));
+                    cx.notify();
+                });
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+                for drag in [false, true] {
+                    let mut samples = Vec::new();
+                    for _ in 0..8 {
+                        let start = std::time::Instant::now();
+                        for frame in 0..20 {
+                            cx.update(|window, cx| {
+                                editor.update(cx, |editor, cx| {
+                                    editor.annotation_state.layer.set(None);
+                                    if drag {
+                                        editor.selected_annotation = Some("0".into());
+                                        editor.project.annotations[0].x = 40. + f64::from(frame);
+                                    } else {
+                                        editor.annotation_state.hover =
+                                            (frame % 2 == 0).then(|| "0".into());
+                                    }
+                                    cx.notify();
+                                });
+                                window.refresh();
+                                window.draw(cx).clear();
+                                assert!(editor.read(cx).annotation_state.layer.get().is_some());
+                            });
+                        }
+                        samples.push(start.elapsed().as_secs_f64() * 1e6 / 20.);
+                    }
+                    samples[1..].sort_by(f64::total_cmp);
+                    eprintln!("{count} shapes, drag={drag}: {:.1} us/frame", samples[4]);
+                }
+            }
         }
 
         fn rectangle() -> Annotation {
