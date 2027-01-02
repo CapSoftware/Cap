@@ -358,6 +358,21 @@ export async function probeFastestFrameRate(
 	);
 }
 
+export async function probeAvc3HeaderCoveringStream(
+	filePath: string,
+	abortSignal?: AbortSignal,
+): Promise<string | null> {
+	if (!canAcceptNewProbeOperation()) throw new ProbeBusyError();
+	return await withMediaOperation("probe", () =>
+		runProbe(
+			"avc3HeaderCoveringStream",
+			normalizeLocalPath(filePath),
+			PROBE_TIMEOUT_MS,
+			abortSignal,
+		),
+	);
+}
+
 export async function checkVideoAccessible(videoUrl: string): Promise<boolean> {
 	try {
 		const response = await createGuardedMediaFetch(videoUrl)(videoUrl, {

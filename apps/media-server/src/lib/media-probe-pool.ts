@@ -9,6 +9,7 @@ import { withTimeout } from "./media-common";
 import { MediaInputPolicyError } from "./media-input-policy";
 import { getMaxConcurrentProbeOperations } from "./media-operations";
 import {
+	avc3HeaderCoveringStream,
 	computeTrackSpans,
 	MediaInputNotAccessibleError,
 	measureFastestFrameRate,
@@ -26,7 +27,11 @@ import { childProcessEnv } from "./media-spawn";
 // therefore runs in a probe worker, a separate process that is stopped when
 // it uses too much memory or time.
 
-export type ProbeWorkerOp = "metadata" | "trackSpans" | "fastestFrameRate";
+export type ProbeWorkerOp =
+	| "metadata"
+	| "trackSpans"
+	| "fastestFrameRate"
+	| "avc3HeaderCoveringStream";
 
 export interface ProbeWorkerRequest {
 	id: number;
@@ -52,6 +57,7 @@ interface ProbeResults {
 	metadata: ProbedMedia;
 	trackSpans: TrackSpans;
 	fastestFrameRate: number | null;
+	avc3HeaderCoveringStream: string | null;
 }
 
 const DEFAULT_MEMORY_LIMIT_MB = 1024;
@@ -141,7 +147,9 @@ function inProcess<Op extends ProbeWorkerOp>(
 			? probeMedia(path)
 			: op === "trackSpans"
 				? computeTrackSpans(path)
-				: measureFastestFrameRate(path, combined);
+				: op === "fastestFrameRate"
+					? measureFastestFrameRate(path, combined)
+					: avc3HeaderCoveringStream(path, combined);
 	return withTimeout(run as Promise<ProbeResults[Op]>, timeoutMs, () =>
 		stopped.abort(),
 	);

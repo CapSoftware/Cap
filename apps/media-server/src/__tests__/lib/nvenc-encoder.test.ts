@@ -112,6 +112,8 @@ function processArgs(
 		decodeThreads: "2",
 		sourceWidth: source.width,
 		sourceHeight: source.height,
+		sourceMayChangeSize: false,
+		copyAsAvc1: false,
 		...overrides,
 	};
 }
@@ -483,6 +485,12 @@ describe("process video args", () => {
 		expect(filter(metadata(1736, 982, "vp9"))).toBe(cpuScale);
 		expect(filter(metadata(1736, 982, "h264"), onNvenc)).toBe(cpuScale);
 		expect(
+			filter(metadata(1736, 982, "h264"), {
+				...onNvenc,
+				sourceMayChangeSize: true,
+			}),
+		).toBe(`${cpuScale},scale=1736:982,setsar=1`);
+		expect(
 			filter(metadata(1736, 982, "vp9"), {
 				...onNvenc,
 				sourceWidth: undefined,
@@ -773,6 +781,14 @@ describe("process video args", () => {
 			"-an",
 			...outputTail.slice(2),
 		]);
+		const copiedVideoArgs = (overrides: Partial<ProcessVideoArgsInput>) =>
+			buildProcessVideoArgs(processArgs(source, overrides)).join(" ");
+		expect(
+			copiedVideoArgs({ normalizeH264Level: true, copyAsAvc1: true }),
+		).toContain("-c:v copy -tag:v avc1 -bsf:v h264_metadata=level=4.2");
+		expect(
+			copiedVideoArgs({ videoTranscode: false, copyAsAvc1: true }),
+		).toContain("-c:v copy -tag:v avc1 ");
 	});
 });
 

@@ -6,6 +6,7 @@ import type {
 	ProbeWorkerRequest,
 } from "./media-probe-pool";
 import {
+	avc3HeaderCoveringStream,
 	computeTrackSpans,
 	MediaInputNotAccessibleError,
 	measureFastestFrameRate,
@@ -48,7 +49,10 @@ async function run(request: ProbeWorkerRequest): Promise<unknown> {
 	}
 	if (request.op === "metadata") return await probeMedia(request.path);
 	if (request.op === "trackSpans") return await computeTrackSpans(request.path);
-	return await measureFastestFrameRate(request.path);
+	if (request.op === "fastestFrameRate") {
+		return await measureFastestFrameRate(request.path);
+	}
+	return await avc3HeaderCoveringStream(request.path);
 }
 
 function reply(response: WorkerResponse<ProbeWorkerFailure>): void {

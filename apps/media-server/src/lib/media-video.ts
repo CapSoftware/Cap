@@ -41,7 +41,11 @@ import {
 	isMediaFileExtension,
 	trustLocalPlaylist,
 } from "./media-input-policy";
-import { probeVideoFile } from "./media-probe";
+import {
+	ProbeBusyError,
+	probeAvc3HeaderCoveringStream,
+	probeVideoFile,
+} from "./media-probe";
 import { spawn } from "./media-spawn";
 import { fetchMedia, materializeMedia } from "./media-transfer";
 import {
@@ -1627,8 +1631,11 @@ async function probeVideoStreamEntries(
 	inputPath: string,
 	showEntries: string,
 	abortSignal?: AbortSignal,
-	keyed = false,
-	stream = "v:0",
+	{
+		keyed = false,
+		stream = "v:0",
+		hashData = false,
+	}: { keyed?: boolean; stream?: string; hashData?: boolean } = {},
 ): Promise<string | null> {
 	const proc = registerSubprocess(
 		spawn({
@@ -1640,6 +1647,7 @@ async function probeVideoStreamEntries(
 				stream,
 				"-show_entries",
 				showEntries,
+				...(hashData ? ["-show_data_hash", "SHA256"] : []),
 				"-of",
 				`default=noprint_wrappers=1:nokey=${keyed ? 0 : 1}`,
 				inputPath,
@@ -1684,19 +1692,30 @@ async function probeVideoStreamEntries(
 	}
 }
 
-async function probeH264Level(
+interface H264StreamProbe {
+	level: number | null;
+	sampleEntry: string | null;
+	headerHash: string | null;
+}
+
+async function probeH264Stream(
 	inputPath: string,
 	abortSignal?: AbortSignal,
-): Promise<number | null> {
+): Promise<H264StreamProbe> {
 	const stdout = await probeVideoStreamEntries(
 		inputPath,
-		"stream=level",
+		"stream=level,codec_tag_string,extradata_hash",
 		abortSignal,
+		{ keyed: true, hashData: true },
 	);
-	if (stdout === null) return null;
-	const rawLevel = stdout.split(/\s+/)[0] ?? "";
-	const level = Number.parseInt(rawLevel, 10);
-	return Number.isFinite(level) && level > 0 ? level : null;
+	const value = (key: string) =>
+		stdout?.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1]?.trim() || null;
+	const level = Number.parseInt(value("level") ?? "", 10);
+	return {
+		level: Number.isFinite(level) && level > 0 ? level : null,
+		sampleEntry: value("codec_tag_string"),
+		headerHash: value("extradata_hash")?.replace(/^SHA256:/, "") ?? null,
+	};
 }
 
 // Safari, phones and Firefox on Windows play H.264 through hardware decoders that only take 8-bit 4:2:0.
@@ -1712,6 +1731,36 @@ async function probeH264PixelFormat(
 		abortSignal,
 	);
 	return stdout?.split(/\s+/)[0] || null;
+}
+
+async function avc3CopiesAsAvc1(
+	inputPath: string,
+	copiedHeaderHash: string | null,
+	abortSignal?: AbortSignal,
+): Promise<boolean> {
+	try {
+		const coveringHeaderHash = await probeAvc3HeaderCoveringStream(
+			inputPath,
+			abortSignal,
+		);
+		if (
+			coveringHeaderHash !== null &&
+			coveringHeaderHash === copiedHeaderHash
+		) {
+			return true;
+		}
+		console.warn(
+			"[media-video] Could not verify that the header of an avc3 H.264 source holds every parameter set its frames use, so it is not copied as avc1",
+		);
+	} catch (error) {
+		abortSignal?.throwIfAborted();
+		if (error instanceof ProbeBusyError) throw error;
+		console.warn(
+			"[media-video] Could not check the parameter sets of an avc3 H.264 source, so it is not copied as avc1:",
+			error instanceof Error ? error.message : error,
+		);
+	}
+	return false;
 }
 
 export async function probeVideoRotation(
@@ -1748,7 +1797,7 @@ async function readVideoSourceTraits(
 		inputPath,
 		"stream=color_transfer,color_primaries,color_space:stream_side_data=rotation,dv_profile",
 		abortSignal,
-		true,
+		{ keyed: true },
 	);
 	if (stdout === null) return null;
 	const value = (key: string) =>
@@ -1789,8 +1838,7 @@ export async function sourceAudioCopiesToHls(
 		inputPath,
 		"stream=codec_name,profile,channels,sample_rate,bit_rate",
 		abortSignal,
-		true,
-		"a:0",
+		{ keyed: true, stream: "a:0" },
 	);
 	if (stdout === null) return false;
 	const value = (key: string) =>
@@ -1927,14 +1975,21 @@ async function decideProcessVideo(
 		opts.maxWidth = Math.max(opts.maxWidth, metadata.width);
 		opts.maxHeight = Math.max(opts.maxHeight, metadata.height);
 	}
-	const [sourceH264Level, sourcePixelFormat] =
-		!remuxOnly && metadata.videoCodec === "h264"
+	const [h264Stream, sourcePixelFormat] =
+		metadata.videoCodec === "h264"
 			? await Promise.all([
-					probeH264Level(inputPath, abortSignal),
-					probeH264PixelFormat(inputPath, abortSignal),
+					probeH264Stream(inputPath, abortSignal),
+					remuxOnly ? null : probeH264PixelFormat(inputPath, abortSignal),
 				])
 			: [null, null];
 	abortSignal?.throwIfAborted();
+	const sourceH264Level = remuxOnly ? null : (h264Stream?.level ?? null);
+	const avc3CopyableAsAvc1 =
+		h264Stream?.sampleEntry === "avc3"
+			? await avc3CopiesAsAvc1(inputPath, h264Stream.headerHash, abortSignal)
+			: null;
+	const sourceMayChangeSize = avc3CopyableAsAvc1 === false;
+	const copyAsAvc1 = avc3CopyableAsAvc1 === true;
 	const browserPixelFormat =
 		sourcePixelFormat === null ||
 		BROWSER_H264_PIXEL_FORMATS.has(sourcePixelFormat);
@@ -1955,6 +2010,7 @@ async function decideProcessVideo(
 		opts.normalizeH264Level &&
 		metadata.videoCodec === "h264" &&
 		browserPixelFormat &&
+		!sourceMayChangeSize &&
 		sourceH264Level !== null &&
 		sourceH264Level > targetH264Level.value &&
 		metadata.width <= opts.maxWidth &&
@@ -1964,6 +2020,7 @@ async function decideProcessVideo(
 		: trimmed ||
 			hdr !== null ||
 			!browserPixelFormat ||
+			sourceMayChangeSize ||
 			needsVideoTranscode(metadata, opts, sourceH264Level);
 	// A remux copies audio as it is, but a codec the probe cannot name is not
 	// known to fit in an MP4, so that one is still encoded.
@@ -2004,6 +2061,8 @@ async function decideProcessVideo(
 		extraOutputArgs,
 		sourceWidth: metadata.width,
 		sourceHeight: metadata.height,
+		sourceMayChangeSize,
+		copyAsAvc1,
 		hdr,
 		hdrColor: traits?.hdrColor,
 		maxOutputSeconds,
@@ -2023,6 +2082,7 @@ async function decideProcessVideo(
 				// Trimmed media is decoded on the CPU, which drops the hidden part.
 				gpuDecode:
 					hdr === null &&
+					!sourceMayChangeSize &&
 					!trimmed &&
 					canDecodeOnGpu(
 						metadata.videoCodec,
@@ -2215,6 +2275,8 @@ export interface ProcessVideoArgsInput {
 	decodeThreads: string;
 	sourceWidth?: number;
 	sourceHeight?: number;
+	sourceMayChangeSize: boolean;
+	copyAsAvc1: boolean;
 	hdr?: HdrTransfer | null;
 	hdrColor?: HdrColor | null;
 	nvenc?: { options: NvencOptions; gpuDecode: boolean } | null;
@@ -2278,7 +2340,9 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 		hdr === null &&
 		source.width > 0 &&
 		source.height > 0 &&
-		(input.videoCodec === "vp8" || input.videoCodec === "vp9")
+		(input.sourceMayChangeSize ||
+			input.videoCodec === "vp8" ||
+			input.videoCodec === "vp9")
 			? fitWithinEven(
 					source.width,
 					source.height,
@@ -2290,10 +2354,12 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 		? `${cpuScaleFilter},scale=${nvencFixedSize.width}:${nvencFixedSize.height},setsar=1`
 		: cpuScaleFilter;
 
+	const copiedH264Tag = input.copyAsAvc1 ? ["-tag:v", "avc1"] : [];
 	if (input.normalizeH264Level) {
 		ffmpegArgs.push(
 			"-c:v",
 			"copy",
+			...copiedH264Tag,
 			"-bsf:v",
 			`h264_metadata=level=${input.targetH264Level}`,
 		);
@@ -2331,7 +2397,7 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 			ffmpegArgs.push("-bf", "0");
 		}
 	} else {
-		ffmpegArgs.push("-c:v", "copy");
+		ffmpegArgs.push("-c:v", "copy", ...copiedH264Tag);
 	}
 
 	if (input.hasAudio) {
