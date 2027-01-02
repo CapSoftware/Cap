@@ -846,10 +846,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 
     let output_path = base.output_path.clone();
     let input_sounds = InputSounds::for_segments(&base.project_config, &base.segments);
-    let mut streaming_audio = base
-        .streaming_audio
-        .take()
-        .map(|audio| audio.with_input_sounds(input_sounds.clone()));
+    let mut streaming_audio = base.streaming_audio.take();
     let audio_control = base.audio_cancellation.take();
     let temporary_output = base.staged_output.clone();
     let user_cancellation = base.user_cancellation.clone();
@@ -883,6 +880,11 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 
     let audio_segments = get_audio_segments(&base.segments).await;
     let music = load_music_tracks_uncached(&base.project_config, &base.project_path);
+    if !music.is_empty()
+        && let Some(audio) = &mut streaming_audio
+    {
+        audio.start_trimmed_audio_read_ahead(&base.project_config, &base.recordings);
+    }
     let has_recording_audio = audio_segments
         .first()
         .filter(|_| !base.project_config.audio.mute)
@@ -894,14 +896,8 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         input_sounds.is_some(),
     )
     .then(|| {
-        let source = match streaming_audio.take() {
-            Some(audio) => ExportAudioSource::Streaming(audio),
-            None => ExportAudioSource::Renderer(
-                AudioRenderer::new(audio_segments)
-                    .with_music(music)
-                    .with_input_sounds(input_sounds),
-            ),
-        };
+        let source =
+            ExportAudioSource::new(streaming_audio.take(), audio_segments, music, input_sounds);
         (source, base.project_config.clone())
     });
 

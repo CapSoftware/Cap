@@ -7,7 +7,8 @@ mod test_support;
 pub use test_support::ProgressiveAudioTestProducer;
 
 use crate::{
-    AudioData, AudioSampleSource, AudioStream, ChunkRead, VOICE_PROFILE_SAMPLES, VoiceProfile,
+    AudioData, AudioSampleSource, ChunkRead, VOICE_PROFILE_SAMPLES, VoiceProfile,
+    streaming::AudioStream,
 };
 use std::{
     ops::Range,

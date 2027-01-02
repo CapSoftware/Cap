@@ -1,5 +1,5 @@
 use super::{DecodedAudio, LoadState, PendingBlocks, ProgressiveAudio};
-use crate::AudioStream;
+use crate::streaming::AudioStream;
 use cap_enc_ffmpeg::RelocatableSource;
 use std::{
     fmt,

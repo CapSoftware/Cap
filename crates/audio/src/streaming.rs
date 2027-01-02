@@ -11,6 +11,8 @@ use std::{
     },
 };
 
+pub(crate) mod read_ahead;
+
 const MAX_CHUNK_FRAMES: usize = 48_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,7 +83,7 @@ pub struct AudioStream {
     pending_frame: bool,
     position: u64,
     flush_iterations: usize,
-    cancellation: Arc<StreamCancellation>,
+    cancellation: Arc<StreamInterrupt>,
 }
 
 enum StreamInput {
@@ -117,10 +119,17 @@ struct StreamCancellation {
     abort: Option<Arc<AtomicBool>>,
 }
 
-impl StreamCancellation {
+struct StreamInterrupt {
+    flags: StreamCancellation,
+    abandoned: AtomicBool,
+}
+
+impl StreamInterrupt {
     fn is_cancelled(&self) -> bool {
-        self.user.load(Ordering::Relaxed)
+        self.abandoned.load(Ordering::Relaxed)
+            || self.flags.user.load(Ordering::Relaxed)
             || self
+                .flags
                 .abort
                 .as_ref()
                 .is_some_and(|abort| abort.load(Ordering::Relaxed))
@@ -204,9 +213,12 @@ impl AudioStream {
 
     fn open_from(
         cancellation: StreamCancellation,
-        open: impl FnOnce(&Arc<StreamCancellation>) -> Result<StreamInput, String>,
+        open: impl FnOnce(&Arc<StreamInterrupt>) -> Result<StreamInput, String>,
     ) -> Result<Self, AudioStreamError> {
-        let cancellation = Arc::new(cancellation);
+        let cancellation = Arc::new(StreamInterrupt {
+            flags: cancellation,
+            abandoned: AtomicBool::new(false),
+        });
         let at_open = |stage, detail: String| {
             if cancellation.is_cancelled() {
                 cancelled_error(0)
@@ -493,13 +505,13 @@ fn cancelled_error(next_sample: u64) -> AudioStreamError {
 }
 
 extern "C" fn interrupt_callback(opaque: *mut c_void) -> c_int {
-    let cancellation = unsafe { &*opaque.cast::<StreamCancellation>() };
+    let cancellation = unsafe { &*opaque.cast::<StreamInterrupt>() };
     c_int::from(cancellation.is_cancelled())
 }
 
 fn open_input(
     path: &Path,
-    cancellation: &Arc<StreamCancellation>,
+    cancellation: &Arc<StreamInterrupt>,
 ) -> Result<format::context::Input, String> {
     let path = path
         .to_str()
@@ -715,23 +727,120 @@ mod tests {
             assert_eq!(actual.position(), reference.position());
             assert_eq!(actual.validate_to_end().unwrap_err(), expected);
             assert_eq!(actual.read_chunk(1).unwrap_err(), expected);
+            let mut buffered = crate::AudioStream::from(open());
+            buffered.start_read_ahead(Some(24_000));
+            assert_eq!(buffered.validate_to_end().unwrap_err(), expected);
+            assert_eq!(buffered.position(), reference.position());
+            assert_eq!(buffered.read_chunk(1).unwrap_err(), expected);
+            assert_eq!(buffered.validate_to_end().unwrap_err(), expected);
         }
+    }
+
+    #[test]
+    fn streaming_reads_append_into_the_same_window_across_blocks_and_eof() {
+        let file = pcm_wav(48_000, 2, 48_007);
+        let full = crate::AudioData::from_file(file.path()).unwrap();
+        for buffered in [false, true] {
+            let mut stream = crate::AudioStream::open(file.path(), Arc::default()).unwrap();
+            if buffered {
+                stream.start_read_ahead(Some(48_007));
+            }
+            let mut window = Vec::with_capacity(2 * 50_000);
+            window.extend_from_slice(&[0.25, -0.5]);
+            let storage = window.as_ptr();
+            for (requested, expected) in [(23_999, 23_999), (24_000, 24_000), (800, 8), (800, 0)] {
+                assert_eq!(stream.read_into(requested, &mut window).unwrap(), expected);
+                assert_eq!(window.as_ptr(), storage);
+            }
+            assert_eq!(window[..2], [0.25, -0.5]);
+            assert_eq!(&window[2..], full.samples());
+            assert_eq!(stream.validate_to_end().unwrap(), 48_007);
+        }
+    }
+
+    #[test]
+    fn trimmed_stereo_read_ahead_keeps_late_decode_errors() {
+        let file = pcm_wav(48_000, 2, 1);
+        let mut decoder = AudioStream::open(file.path(), Arc::default()).unwrap();
+        let frames = 17 * 48_000 + 7;
+        decoder.pending = (0..frames * 2).map(|i| i as f32).collect();
+        decoder.failure = Some(Failure {
+            stage: "send-packet",
+            detail: "invalid final packet".into(),
+        });
+        let mut stream = crate::AudioStream::from(decoder);
+        stream.start_read_ahead(Some(15 * 48_000 + 4_096));
+        for frame in 0..15 * 30 {
+            let ChunkRead::Chunk(chunk) = stream.read_chunk(1_600).unwrap() else {
+                panic!("unexpected early EOF");
+            };
+            assert_eq!(chunk.source_start_sample, frame * 1_600);
+            assert_eq!(chunk.samples.len(), 3_200);
+            assert!(chunk.samples.iter().enumerate().all(|(i, &sample)| {
+                sample == (chunk.source_start_sample * 2 + i as u64) as f32
+            }));
+        }
+        assert_eq!(stream.position(), 15 * 48_000);
+        let error = stream.validate_to_end().unwrap_err();
+        assert_eq!(error.stage, "send-packet");
+        assert_eq!(error.next_sample, frames as u64);
+        assert_eq!(stream.validate_to_end().unwrap_err(), error);
+    }
+
+    #[test]
+    fn read_ahead_does_not_report_the_trim_boundary_as_eof() {
+        let file = pcm_wav(48_000, 2, 144_007);
+        let mut stream = crate::AudioStream::open(file.path(), Arc::default()).unwrap();
+        stream.start_read_ahead(Some(76_000));
+        for _ in 0..2 {
+            let ChunkRead::Chunk(chunk) = stream.read_chunk(48_000).unwrap() else {
+                panic!("unexpected early EOF");
+            };
+            assert_eq!(chunk.samples.len(), 96_000);
+        }
+        let error = stream.read_chunk(1).unwrap_err();
+        assert_eq!(error.next_sample, 96_000);
+        assert_eq!(error.stage, "read-ahead");
+        assert_eq!(stream.validate_to_end().unwrap_err(), error);
+    }
+
+    #[test]
+    fn abandoning_a_prefetched_tail_interrupts_only_its_own_reader() {
+        let file = pcm_wav(48_000, 1, 480_007);
+        let user = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
+        let stream =
+            AudioStream::open_with_abort(file.path(), user.clone(), abort.clone()).unwrap();
+        let cancellation = stream.cancellation.clone();
+        let mut stream = crate::AudioStream::from(stream);
+        stream.start_read_ahead(Some(1));
+        assert!(matches!(stream.read_chunk(1).unwrap(), ChunkRead::Chunk(_)));
+        drop(stream);
+        assert!(cancellation.is_cancelled());
+        assert_eq!(Arc::strong_count(&cancellation), 1);
+        assert!(!user.load(Ordering::Relaxed));
+        assert!(!abort.load(Ordering::Relaxed));
     }
 
     #[test]
     fn cancellation_is_sticky_without_publishing_pending_samples() {
         let file = pcm_wav(48_000, 2, 10_001);
-        let cancellation = Arc::new(AtomicBool::new(false));
-        let mut stream = AudioStream::open(file.path(), cancellation.clone()).unwrap();
-        assert!(matches!(stream.read_chunk(7).unwrap(), ChunkRead::Chunk(_)));
-        cancellation.store(true, Ordering::Relaxed);
-        let error = stream.read_chunk(48_000).unwrap_err();
-        assert!(error.is_cancelled());
-        assert_eq!(error.next_sample, 7);
-        assert_eq!(stream.position(), 7);
-        cancellation.store(false, Ordering::Relaxed);
-        assert_eq!(stream.read_chunk(1).unwrap_err(), error);
-        assert_eq!(stream.validate_to_end().unwrap_err(), error);
+        for buffered in [false, true] {
+            let cancellation = Arc::new(AtomicBool::new(false));
+            let mut stream = crate::AudioStream::open(file.path(), cancellation.clone()).unwrap();
+            if buffered {
+                stream.start_read_ahead(None);
+            }
+            assert!(matches!(stream.read_chunk(7).unwrap(), ChunkRead::Chunk(_)));
+            cancellation.store(true, Ordering::Relaxed);
+            let error = stream.read_chunk(48_000).unwrap_err();
+            assert!(error.is_cancelled());
+            assert_eq!(error.next_sample, 7);
+            assert_eq!(stream.position(), 7);
+            cancellation.store(false, Ordering::Relaxed);
+            assert_eq!(stream.read_chunk(1).unwrap_err(), error);
+            assert_eq!(stream.validate_to_end().unwrap_err(), error);
+        }
     }
 
     #[test]

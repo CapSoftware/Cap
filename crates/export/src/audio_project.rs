@@ -478,6 +478,72 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn streaming_a_muted_recording_keeps_the_imported_audio_and_its_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mic = dir.path().join("mic.wav");
+        write_tone(&mic, 0.5);
+        let project = dir.path().join("Mix.cap");
+        let meta = create_audio_only_project(
+            &project,
+            "Mix",
+            &AudioProjectSources {
+                microphone: Some(mic),
+                system_audio: None,
+            },
+        )
+        .unwrap();
+        write_tone(&project.join("music.wav"), 0.75);
+        let mut config = cap_project::ProjectConfiguration::load(&project).unwrap();
+        config.audio.mute = true;
+        config.timeline = Some(
+            serde_json::from_value(serde_json::json!({
+                "segments": [{ "recordingSegment": 0, "start": 0.0, "end": 0.5, "timescale": 1.0 }],
+                "zoomSegments": [],
+                "audioSegments": [{ "path": "music.wav", "start": 0.25, "end": 1.0 }]
+            }))
+            .unwrap(),
+        );
+        assert!(cap_editor::ExportAudioRenderer::eligible(
+            &config,
+            meta.studio_meta().unwrap()
+        ));
+        let output = dir.path().join("mix.wav");
+        crate::audio::export_audio(
+            project.clone(),
+            Some(config.clone()),
+            crate::audio::AudioExportFormat::Wav,
+            output.clone(),
+            Default::default(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let wav = std::fs::read(&output).unwrap();
+        let frames = &wav[44..];
+        assert_eq!(frames.len(), 48_000 * 4);
+        assert!(frames[..12_000 * 4].iter().all(|&b| b == 0));
+        assert!(frames[12_000 * 4..24_000 * 4].iter().any(|&b| b != 0));
+        assert!(frames[24_000 * 4..].iter().any(|&b| b != 0));
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let result = crate::audio::export_audio(
+            project,
+            Some(config),
+            crate::audio::AudioExportFormat::Wav,
+            output.clone(),
+            cancel.clone(),
+            |progress| {
+                if progress.done == progress.total {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        )
+        .await;
+        assert_eq!(result, Err(crate::tracks::TrackExportError::Cancelled));
+        assert_eq!(std::fs::read(output).unwrap(), wav);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_project_from_audio_exports_mp3_and_wav_of_the_same_length() {
         let dir = tempfile::tempdir().unwrap();
         let mic = dir.path().join("mic.wav");
