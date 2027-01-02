@@ -403,6 +403,8 @@ pub struct Config {
     show_cursor: bool,
     #[cfg(target_os = "linux")]
     linux_source: LinuxCaptureSource,
+    #[cfg(target_os = "linux")]
+    max_capture_size: Option<(u32, u32)>,
     /// Capture this window itself rather than a crop of its display.
     #[cfg(any(target_os = "macos", windows))]
     window: Option<WindowId>,
@@ -634,6 +636,8 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
                 show_cursor,
                 #[cfg(target_os = "linux")]
                 linux_source,
+                #[cfg(target_os = "linux")]
+                max_capture_size,
                 #[cfg(any(target_os = "macos", windows))]
                 window,
             },

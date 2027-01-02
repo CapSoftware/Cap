@@ -819,6 +819,7 @@ async fn create_wayland_source_config(
         window_size.or(portal.stream.size()),
         config.video_info,
         &config.config.linux_source,
+        config.config.max_capture_size,
     );
 
     Ok((
@@ -1066,6 +1067,7 @@ fn wayland_video_info(
     stream_size: Option<(i32, i32)>,
     fallback: VideoInfo,
     source: &LinuxCaptureSource,
+    max_size: Option<(u32, u32)>,
 ) -> VideoInfo {
     // Portal sizes use compositor coordinates; configured monitor sizes already
     // include physical scaling and the requested capture resolution limit.
@@ -1080,10 +1082,14 @@ fn wayland_video_info(
         return fallback;
     }
 
+    let size = constrain_capture_size(
+        PhysicalSize::new(f64::from(width), f64::from(height)),
+        max_size,
+    );
     VideoInfo::from_raw_ffmpeg(
         fallback.pixel_format,
-        ensure_even(width as u32),
-        ensure_even(height as u32),
+        size.width() as u32,
+        size.height() as u32,
         fallback.fps(),
     )
 }
@@ -6865,7 +6871,8 @@ mod pipewire_frame_tests {
     #[test]
     fn portal_logical_size_does_not_reduce_physical_monitor_capture() {
         let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 1920, 1080, 60);
-        let result = wayland_video_info(Some((960, 540)), output, &LinuxCaptureSource::Display);
+        let result =
+            wayland_video_info(Some((960, 540)), output, &LinuxCaptureSource::Display, None);
         assert_eq!((result.width, result.height), (1920, 1080));
     }
 
@@ -6876,7 +6883,7 @@ mod pipewire_frame_tests {
             (LinuxCaptureSource::Area, 800, 400),
         ] {
             let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, width, height, 60);
-            let result = wayland_video_info(Some((1920, 1080)), output, &source);
+            let result = wayland_video_info(Some((1920, 1080)), output, &source, None);
             assert_eq!((result.width, result.height), (width, height));
         }
     }
@@ -6887,9 +6894,11 @@ mod pipewire_frame_tests {
         let source = LinuxCaptureSource::Window {
             id: "0".parse().unwrap(),
         };
-        let result = wayland_video_info(Some((641, 481)), output, &source);
+        let limited = wayland_video_info(Some((3840, 2160)), output, &source, Some((1600, 1000)));
+        assert_eq!((limited.width, limited.height), (1600, 900));
+        let result = wayland_video_info(Some((641, 481)), output, &source, None);
         assert_eq!((result.width, result.height), (640, 480));
-        let result = wayland_video_info(None, output, &source);
+        let result = wayland_video_info(None, output, &source, None);
         assert_eq!((result.width, result.height), (1920, 1080));
     }
 
