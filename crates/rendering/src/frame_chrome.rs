@@ -587,6 +587,21 @@ fn chrome_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
         .clone()
 }
 
+fn demultiply_in_place(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 || a == 255 {
+            continue;
+        }
+        if let Some(color) = tiny_skia::PremultipliedColorU8::from_rgba(px[0], px[1], px[2], a) {
+            let color = color.demultiply();
+            px[0] = color.red();
+            px[1] = color.green();
+            px[2] = color.blue();
+        }
+    }
+}
+
 /// Rasterize a chrome card to RGBA8 (non-premultiplied). Returns `None` for
 /// [`FrameStyle::None`] or if rasterization fails (the frame layer then skips
 /// drawing rather than erroring the whole frame).
@@ -629,16 +644,9 @@ pub fn rasterize_chrome(
         &mut pixmap.as_mut(),
     );
 
-    Some(
-        pixmap
-            .pixels()
-            .iter()
-            .flat_map(|p| {
-                let c = p.demultiply();
-                [c.red(), c.green(), c.blue(), c.alpha()]
-            })
-            .collect(),
-    )
+    let mut rgba = pixmap.take();
+    demultiply_in_place(&mut rgba);
+    Some(rgba)
 }
 
 #[cfg(test)]
@@ -706,5 +714,26 @@ mod tests {
                 assert!(rgba.chunks_exact(4).any(|px| px[3] > 0));
             }
         }
+    }
+
+    #[test]
+    fn in_place_demultiply_matches_tiny_skia_for_every_premultiplied_pair() {
+        let mut pixels = Vec::new();
+        for a in 0u8..=255 {
+            for c in 0u8..=a {
+                pixels.extend_from_slice(&[c, a.saturating_sub(c), c / 2, a]);
+            }
+        }
+        let expected: Vec<u8> = pixels
+            .chunks_exact(4)
+            .flat_map(|px| {
+                let c = tiny_skia::PremultipliedColorU8::from_rgba(px[0], px[1], px[2], px[3])
+                    .unwrap()
+                    .demultiply();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            })
+            .collect();
+        demultiply_in_place(&mut pixels);
+        assert_eq!(pixels, expected);
     }
 }
