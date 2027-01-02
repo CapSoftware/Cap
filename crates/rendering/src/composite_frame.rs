@@ -1295,6 +1295,10 @@ impl CompositeVideoFramePipeline {
         Self::build(device, plain, true)
     }
 
+    pub(crate) fn new_for_screenshot(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Self {
+        Self::build(device, plain_pipeline_enabled(adapter), false)
+    }
+
     pub(crate) fn new_for_software_gl_preview(device: &wgpu::Device) -> Self {
         Self::build_with_shader(device, false, false, || wgpu::ShaderModuleDescriptor {
             label: Some("Composite software GL preview"),
