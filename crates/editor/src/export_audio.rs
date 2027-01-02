@@ -404,12 +404,35 @@ impl ExportAudioRenderer {
         project: &ProjectConfiguration,
         emit: impl FnMut(usize, &[f32]) -> Result<(), ExportAudioError>,
     ) -> Result<Option<usize>, ExportAudioError> {
+        self.render_chunks_inner(samples, project, None, emit)
+    }
+
+    pub fn render_chunks_prepared(
+        &mut self,
+        samples: usize,
+        prepared: &crate::PreparedAudioProject<'_>,
+        emit: impl FnMut(usize, &[f32]) -> Result<(), ExportAudioError>,
+    ) -> Result<Option<usize>, ExportAudioError> {
+        self.render_chunks_inner(samples, prepared.project(), prepared.plan(), emit)
+    }
+
+    fn render_chunks_inner(
+        &mut self,
+        samples: usize,
+        project: &ProjectConfiguration,
+        plan: Option<&crate::audio::TimelineAudioPlan>,
+        emit: impl FnMut(usize, &[f32]) -> Result<(), ExportAudioError>,
+    ) -> Result<Option<usize>, ExportAudioError> {
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
-        let result = self
-            .renderer
-            .render_export_chunks(&mut self.sources, samples, project, emit);
+        let result = self.renderer.render_export_chunks_with_plan(
+            &mut self.sources,
+            samples,
+            project,
+            plan,
+            emit,
+        );
         if let Err(error) = &result {
             self.failure = Some(error.clone());
         }
