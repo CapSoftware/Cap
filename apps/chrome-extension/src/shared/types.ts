@@ -315,7 +315,7 @@ export type OffscreenRequest =
 	| {
 			target: "offscreen";
 			type: "toggle-microphone-mute";
-			muted: boolean;
+			muted?: boolean;
 	  };
 
 export type OffscreenResponse =
