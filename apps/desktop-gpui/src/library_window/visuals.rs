@@ -342,22 +342,31 @@ impl Acc {
         };
         // The first channel carries the shape well enough for a picture.
         let data = frame.data(0);
-        let (width, read): (usize, fn(&[u8]) -> f32) = match frame.format() {
-            ffmpeg::format::Sample::F32(_) => (4, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-            ffmpeg::format::Sample::I16(_) => {
-                (2, |b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.)
+        match frame.format() {
+            ffmpeg::format::Sample::F32(_) => {
+                self.take_channel(data, stride, n, f32::from_le_bytes)
             }
-            ffmpeg::format::Sample::I32(_) => (4, |b| {
-                i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.
+            ffmpeg::format::Sample::I16(_) => self.take_channel(data, stride, n, |bytes| {
+                f32::from(i16::from_le_bytes(bytes)) / 32768.
+            }),
+            ffmpeg::format::Sample::I32(_) => self.take_channel(data, stride, n, |bytes| {
+                i32::from_le_bytes(bytes) as f32 / 2_147_483_648.
             }),
             _ => return,
-        };
-        for i in 0..n {
-            let at = i * stride * width;
-            let Some(bytes) = data.get(at..at + width) else {
-                break;
-            };
-            let s = read(bytes);
+        }
+        self.samples += n as u64;
+    }
+
+    fn take_channel<const WIDTH: usize>(
+        &mut self,
+        data: &[u8],
+        stride: usize,
+        n: usize,
+        read: impl Fn([u8; WIDTH]) -> f32,
+    ) {
+        let (samples, _) = data.as_chunks::<WIDTH>();
+        for &sample in samples.iter().step_by(stride).take(n) {
+            let s = read(sample);
             self.sum += f64::from(s * s);
             self.count += 1;
             if self.count == self.step_len {
@@ -367,7 +376,6 @@ impl Acc {
                 self.count = 0;
             }
         }
-        self.samples += n as u64;
     }
 }
 
@@ -749,6 +757,30 @@ fn rasterize(wave: &Wave, w: f32, h: f32, ink: gpui::Hsla) -> image::RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_accumulation_skips_other_channels_and_preserves_partial_buckets() {
+        let mut acc = Acc {
+            step_len: 2,
+            ..Acc::default()
+        };
+        let samples = [16384_i16, 32767, -16384, -32768, 8192];
+        let mut bytes = samples
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect::<Vec<_>>();
+        bytes.push(1);
+        let read = |bytes| f32::from(i16::from_le_bytes(bytes)) / 32768.;
+        acc.take_channel(&bytes, 2, 100, read);
+        assert_eq!(acc.steps, [0.5]);
+        assert_eq!(acc.count, 1);
+        assert_eq!(acc.sum, 0.0625);
+
+        acc.take_channel(&bytes, 2, 1, read);
+        assert_eq!(acc.steps, [0.5, (0.3125_f64 / 2.).sqrt() as f32]);
+        assert_eq!(acc.count, 0);
+        assert_eq!(acc.sum, 0.);
+    }
 
     #[test]
     fn a_wave_survives_the_cache_text() {
