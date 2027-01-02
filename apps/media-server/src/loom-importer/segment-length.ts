@@ -1,9 +1,11 @@
 import { open } from "node:fs/promises";
 import { after, readStamp } from "./join-clips";
+import {
+	logLengthRefusal,
+	PartLengths,
+	SEGMENT_TOLERANCE_SECONDS,
+} from "./length-refusal";
 import { readSegment } from "./transport-stream";
-
-export const SEGMENT_TOLERANCE_SECONDS = 1;
-export const RECORDING_TOLERANCE_SECONDS = 2;
 
 const TICKS = 90_000;
 const PACKET_BYTES = 188;
@@ -32,7 +34,7 @@ interface Track {
 }
 
 // One packet can carry several seconds of AAC and only says when the first starts.
-function aacTicks(parts: Uint8Array[]): number {
+function aacTicks(parts: Uint8Array[]) {
 	const payload = Buffer.concat(parts);
 	let offset = 9 + at(payload, 8);
 	let frames = 0;
@@ -52,10 +54,17 @@ function aacTicks(parts: Uint8Array[]): number {
 		frames++;
 		offset += bytes;
 	}
-	return rate && frames ? ((frames - 1) * AAC_FRAME_SAMPLES * TICKS) / rate : 0;
+	return rate && frames
+		? {
+				ticks: ((frames - 1) * AAC_FRAME_SAMPLES * TICKS) / rate,
+				step: (AAC_FRAME_SAMPLES * TICKS) / rate,
+			}
+		: null;
 }
 
 export interface SegmentSpan {
+	picture: number | null;
+	sound: { first: number; end: number; seconds: number } | null;
 	first: number;
 	last: number;
 	// How much the longest track holds.
@@ -72,6 +81,7 @@ export async function readSegmentSpan(
 		const chunk = Buffer.alloc(CHUNK_BYTES);
 		const tracks = new Map<number, Track | null>();
 		let aac: number | undefined;
+		let video: number | undefined;
 		for (let position = 0; ; position += CHUNK_BYTES) {
 			signal.throwIfAborted();
 			const { bytesRead } = await handle.read(chunk, 0, CHUNK_BYTES, position);
@@ -80,6 +90,7 @@ export async function readSegmentSpan(
 				if (!segment) return null;
 				for (const pid of segment.tracks.values()) tracks.set(pid, null);
 				aac = segment.tracks.get(AAC_STREAM);
+				video = segment.tracks.get(0x1b) ?? segment.tracks.get(0x24);
 			}
 			for (
 				let packet = 0;
@@ -127,13 +138,16 @@ export async function readSegmentSpan(
 		let span = null as SegmentSpan | null;
 		for (const [pid, track] of tracks) {
 			if (!track) continue;
-			const inLastPacket =
-				track.lastPacket.start +
-				(pid === aac ? aacTicks(track.lastPacket.parts) : 0);
+			const packet = pid === aac ? aacTicks(track.lastPacket.parts) : null;
+			const inLastPacket = track.lastPacket.start + (packet?.ticks ?? 0);
 			const last =
 				after(inLastPacket, track.last) > 0 ? inLastPacket : track.last;
 			const seconds = after(last, track.first) / TICKS;
 			span = {
+				picture: pid === video ? seconds : (span?.picture ?? null),
+				sound: packet
+					? { first: track.first, end: last + packet.step, seconds }
+					: (span?.sound ?? null),
 				first:
 					span && after(track.first, span.first) > 0 ? span.first : track.first,
 				last: span && after(last, span.last) < 0 ? span.last : last,
@@ -159,28 +173,97 @@ export interface ListedSegment {
 export async function readClockSeconds(
 	segments: ListedSegment[],
 	signal: AbortSignal,
+	lengths = new PartLengths([segments]),
 ): Promise<number | null> {
-	const clips = new Map<number, { first: number; last: number }>();
+	const clips = new Map<
+		number,
+		{
+			first: number;
+			last: number;
+			held: number;
+			longs: number;
+			endsLong: boolean;
+		}
+	>();
+	const listed = new Map<number, number>();
+	const lost = new Map<number, number>();
+	const add = (into: Map<number, number>, clip: number, seconds: number) =>
+		into.set(clip, (into.get(clip) ?? 0) + seconds);
 	let compared = true;
-	for (const { path, seconds, clip, missing } of segments) {
-		if (missing) continue;
-		const span = seconds > 0 ? await readSegmentSpan(path, signal) : null;
+	for (const [index, { path, seconds, clip, missing }] of segments.entries()) {
+		const span =
+			!missing && seconds > 0 ? await readSegmentSpan(path, signal) : null;
 		if (!span) {
-			compared = false;
+			if (missing) lengths.missingPart();
+			else {
+				compared = false;
+				lengths.unreadablePart(index === segments.length - 1);
+			}
+			add(lost, clip, seconds);
 			continue;
 		}
-		if (span.seconds > seconds + SEGMENT_TOLERANCE_SECONDS)
+		const known = clips.get(clip);
+		const long = span.seconds > seconds + SEGMENT_TOLERANCE_SECONDS;
+		const gap = known ? after(span.first, known.last) / TICKS : 0;
+		const bridged = gap - (lost.get(clip) ?? 0);
+		lengths.part(
+			span,
+			seconds,
+			index >= segments.length - 2,
+			bridged,
+			segments[index - 1]?.clip === clip,
+		);
+		// Loom can swap the lengths it lists for the last two segments. So once a
+		// segment holds more than it lists, refuse only a segment that goes back
+		// over the ones before it, or a clip whose segments hold more than the
+		// playlist lists. A segment's span ends where its last frame starts, so
+		// a short gap, less what lost segments in it list, counts as held; a longer
+		// one is a clock jump. A lost or unreadable segment only lends its
+		// listed length when it ends the clip right after its one long segment,
+		// the way a swap leaves it.
+		if (
+			(long || (known?.longs ?? 0) > 0) &&
+			known &&
+			after(span.first, known.last) < -SEGMENT_TOLERANCE_SECONDS * TICKS
+		) {
+			logLengthRefusal({ rule: "backwards", lengths, seconds: -gap });
 			throw new LoomLengthMismatchError();
-		const { first, last } = clips.get(clip) ?? span;
+		}
+		const start = known && gap < 0 ? known.last : span.first;
+		add(listed, clip, seconds);
+		lost.delete(clip);
+		const { first, last } = known ?? span;
 		clips.set(clip, {
 			first: after(span.first, first) < 0 ? span.first : first,
 			last: after(span.last, last) > 0 ? span.last : last,
+			held:
+				(known?.held ?? 0) +
+				Math.max(0, after(span.last, start)) / TICKS +
+				(bridged > 0 && bridged <= SEGMENT_TOLERANCE_SECONDS ? bridged : 0),
+			longs: (known?.longs ?? 0) + (long ? 1 : 0),
+			endsLong: long,
 		});
 	}
-	return compared
+	for (const [clip, { held, longs, endsLong }] of clips) {
+		const lent = longs === 1 && endsLong ? (lost.get(clip) ?? 0) : 0;
+		if (
+			longs > 0 &&
+			held > (listed.get(clip) ?? 0) + lent + SEGMENT_TOLERANCE_SECONDS
+		) {
+			logLengthRefusal({
+				rule: "clip",
+				lengths,
+				seconds: held - (listed.get(clip) ?? 0) - lent,
+			});
+			throw new LoomLengthMismatchError();
+		}
+	}
+	const clock = compared
 		? [...clips.values()].reduce(
 				(sum, { first, last }) => sum + after(last, first) / TICKS,
 				0,
 			)
 		: null;
+	lengths.finishPlaylist(clock);
+	return clock;
 }

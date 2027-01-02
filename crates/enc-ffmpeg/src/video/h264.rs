@@ -445,6 +445,10 @@ impl H264EncoderBuilder {
             injected_failure: None,
             #[cfg(test)]
             handover_drain_failure: None,
+            #[cfg(test)]
+            takes_before_failing: false,
+            #[cfg(test)]
+            drains_while_failing: false,
             hardware_session: None,
             past_ceiling_hardware: false,
         })
@@ -489,6 +493,10 @@ impl H264EncoderBuilder {
             injected_failure: None,
             #[cfg(test)]
             handover_drain_failure: None,
+            #[cfg(test)]
+            takes_before_failing: false,
+            #[cfg(test)]
+            drains_while_failing: false,
             hardware_session: None,
             past_ceiling_hardware: false,
         })
@@ -657,6 +665,10 @@ impl H264EncoderBuilder {
             injected_failure: None,
             #[cfg(test)]
             handover_drain_failure: None,
+            #[cfg(test)]
+            takes_before_failing: false,
+            #[cfg(test)]
+            drains_while_failing: false,
             hardware_session: None,
             past_ceiling_hardware: session == VideoToolboxHwInputSession::NonRealtime,
         })
@@ -1199,6 +1211,10 @@ pub struct H264Encoder {
     injected_failure: Option<InjectedCodecFailure>,
     #[cfg(test)]
     handover_drain_failure: Option<ffmpeg::Error>,
+    #[cfg(test)]
+    takes_before_failing: bool,
+    #[cfg(test)]
+    drains_while_failing: bool,
     /// Last, so the hardware encoder is released before it reports idle.
     hardware_session: Option<HardwareEncoderSession>,
     past_ceiling_hardware: bool,
@@ -1342,12 +1358,21 @@ impl H264Encoder {
             }
         };
         #[cfg(test)]
-        let drained = match self.handover_drain_failure.take() {
+        let drained = match self.handover_drain_failure.take().or(self.dead_encoder()) {
             Some(error) => Err((error, self.base.abandon_for_handover())),
             None => self.base.drain_for_handover(output, &mut self.encoder),
         };
         #[cfg(not(test))]
         let drained = self.base.drain_for_handover(output, &mut self.encoder);
+        #[cfg(windows)]
+        if drained.is_err()
+            && let Some(release) = self.release_thread_for_failed_encoder()
+        {
+            self.install_software_retiring(opened, release);
+        } else {
+            self.install_software(opened);
+        }
+        #[cfg(not(windows))]
         self.install_software(opened);
         Ok(drained
             .err()
@@ -1433,6 +1458,23 @@ impl H264Encoder {
         self.base.frames_in_codec()
     }
 
+    pub(crate) fn base(&mut self) -> &mut EncoderBase {
+        &mut self.base
+    }
+
+    pub(crate) fn track_frames(&mut self) {
+        self.base.track_frames();
+    }
+
+    pub(crate) fn frames_overtaken(&self) -> u64 {
+        self.base.frames_overtaken()
+    }
+
+    pub(crate) fn stamp_failed_frame(&mut self, timestamp: Duration) {
+        self.base
+            .stamp_failed_frame(timestamp, self.encoder.time_base());
+    }
+
     pub fn next_packet_pts(&self, timestamp: Duration, time_base: ffmpeg::Rational) -> i64 {
         let pts = self.base.next_pts(timestamp, self.encoder.time_base());
         ffmpeg::Rescale::rescale(&pts, self.encoder.time_base(), time_base)
@@ -1487,12 +1529,17 @@ impl H264Encoder {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold_frames(&mut self, hold: bool) {
+        self.base.leave_packets_in_codec(hold);
+    }
+
     /// Makes the next handover fail like a hardware encoder that dies while
     /// draining, holding every frame queued from now on.
     #[cfg(test)]
     pub(crate) fn fail_handover_drain(&mut self, error: ffmpeg::Error) {
         self.handover_drain_failure = Some(error);
-        self.base.leave_packets_in_codec();
+        self.base.leave_packets_in_codec(true);
     }
 
     #[cfg(test)]
@@ -1526,7 +1573,63 @@ impl H264Encoder {
     }
 
     #[cfg(test)]
+    pub(crate) fn use_x264(&mut self, parameters: &str) {
+        let config = self
+            .software_fallback
+            .as_ref()
+            .expect("a software encoder")
+            .input_config;
+        let mut options = Dictionary::new();
+        options.set("preset", "ultrafast");
+        options.set("g", "60");
+        options.set(
+            "x264-params",
+            &format!("threads=1:force-cfr=1:scenecut=0:sync-lookahead=0:{parameters}"),
+        );
+        let opened = open_video_encoder(
+            encoder::find_by_name("libx264").expect("libx264 available"),
+            options,
+            &config,
+            self.output_width,
+            self.output_height,
+            H264EncoderBuilder::QUALITY_BPP,
+            false,
+            None,
+        )
+        .expect("libx264 opens");
+        self.install_software(opened);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_frames_before_failing(&mut self) {
+        self.takes_before_failing = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_while_failing(&mut self, drains: bool) {
+        self.drains_while_failing = drains;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failure_after_taking(&mut self) -> Option<ffmpeg::Error> {
+        let takes = std::mem::take(&mut self.takes_before_failing);
+        let failure = takes.then(|| self.injected_codec_failure()).flatten();
+        self.takes_before_failing = takes;
+        failure
+    }
+
+    #[cfg(test)]
+    fn dead_encoder(&self) -> Option<ffmpeg::Error> {
+        self.injected_failure
+            .filter(|failure| failure.frames_until_failure == 0 && !self.drains_while_failing)
+            .map(|failure| failure.error)
+    }
+
+    #[cfg(test)]
     fn injected_codec_failure(&mut self) -> Option<ffmpeg::Error> {
+        if self.takes_before_failing {
+            return None;
+        }
         let failure = self.injected_failure.as_mut()?;
         if failure.frames_until_failure == 0 {
             if let Some(healthy) = failure.healthy_frames_between_failures {
@@ -1568,30 +1671,43 @@ impl H264Encoder {
         timestamp: Duration,
         output: &mut S,
     ) -> Result<(), QueueFrameError> {
+        self.queue_kept_frame_to(&mut frame, timestamp, output)
+    }
+
+    pub(crate) fn queue_kept_frame_to<S: PacketSink + ?Sized>(
+        &mut self,
+        frame: &mut frame::Video,
+        timestamp: Duration,
+        output: &mut S,
+    ) -> Result<(), QueueFrameError> {
+        #[cfg(target_os = "macos")]
+        let mut software;
+        #[cfg(target_os = "macos")]
+        let frame = if frame.format() == format::Pixel::VIDEOTOOLBOX
+            && self.output_format != format::Pixel::VIDEOTOOLBOX
+        {
+            software = download_videotoolbox_frame(frame).map_err(QueueFrameError::Converter)?;
+            &mut software
+        } else {
+            frame
+        };
+
+        self.base.update_pts(frame, timestamp, &mut self.encoder);
+
         #[cfg(test)]
         if let Some(error) = self.injected_codec_failure() {
             return Err(QueueFrameError::Encode(error));
         }
 
-        #[cfg(target_os = "macos")]
-        if frame.format() == format::Pixel::VIDEOTOOLBOX
-            && self.output_format != format::Pixel::VIDEOTOOLBOX
-        {
-            frame = download_videotoolbox_frame(&frame).map_err(QueueFrameError::Converter)?;
-        }
-
-        self.base
-            .update_pts(&mut frame, timestamp, &mut self.encoder);
-
         let frame_to_send = if let Some(converter) = &mut self.converter {
             let pts = frame.pts();
             let converted = self.converted_frame_pool.as_mut().unwrap();
-            super::convert_or_scale(&frame, converted, converter)
+            super::convert_or_scale(frame, converted, converter)
                 .map_err(QueueFrameError::Converter)?;
             converted.set_pts(pts);
             converted as &frame::Video
         } else {
-            &frame
+            &*frame
         };
         let frame_to_send = self
             .hw_upload
@@ -1677,10 +1793,9 @@ impl H264Encoder {
         output: &mut S,
     ) -> Result<(), ffmpeg::Error> {
         #[cfg(test)]
-        if let Some(failure) = &self.injected_failure
-            && failure.frames_until_failure == 0
-        {
-            return Err(failure.error);
+        if let Some(error) = self.dead_encoder() {
+            self.base.write_held(output)?;
+            return Err(error);
         }
         self.base.process_eof(output, &mut self.encoder)
     }
@@ -3598,6 +3713,74 @@ mod video_bitrate_tests {
                 "{fps} fps: {}",
                 encoder.bit_rate()
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod recording_order_tests {
+    use super::*;
+
+    /// No recording may ask for frames out of order where the encoder can be
+    /// replaced in the middle: the frames it held are lost then.
+    #[test]
+    fn recording_encoders_keep_the_order() {
+        ffmpeg::init().unwrap();
+        let names: &'static [&'static str] = &[
+            "h264_videotoolbox",
+            "h264_nvenc",
+            "h264_qsv",
+            "h264_amf",
+            "h264_mf",
+            "libx264",
+        ];
+        for preset in [
+            H264Preset::Slow,
+            H264Preset::Medium,
+            H264Preset::Ultrafast,
+            H264Preset::HighThroughput,
+        ] {
+            let config = VideoInfo::from_raw_ffmpeg(format::Pixel::NV12, 640, 360, 30);
+            for (codec, options) in get_codec_and_options(&config, preset, Some(names), false, None)
+            {
+                let name = codec.name().to_owned();
+                for key in [
+                    "bf",
+                    "max_b_frames",
+                    "b_ref_mode",
+                    "x264-params",
+                    "x264opts",
+                ] {
+                    assert!(
+                        options.get(key).is_none_or(|value| value == "0"),
+                        "{name} {key}"
+                    );
+                }
+                match name.as_str() {
+                    "libx264" => assert_eq!(options.get("tune"), Some("zerolatency")),
+                    "h264_nvenc" => assert_eq!(options.get("tune"), Some("ll")),
+                    _ => {}
+                }
+                // Only what this machine has opens.
+                let opened = open_video_encoder(
+                    codec,
+                    options,
+                    &config,
+                    640,
+                    360,
+                    H264EncoderBuilder::QUALITY_BPP,
+                    false,
+                    None,
+                );
+                match opened {
+                    Ok(opened) => {
+                        let reordered = unsafe { (*opened.encoder.as_ptr()).has_b_frames };
+                        eprintln!("{name} {preset:?}: {reordered}");
+                        assert_eq!(reordered, 0, "{name} {preset:?}");
+                    }
+                    Err(error) => assert_ne!(name, "libx264", "{error}"),
+                }
+            }
         }
     }
 }

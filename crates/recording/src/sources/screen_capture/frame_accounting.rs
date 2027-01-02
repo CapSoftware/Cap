@@ -274,7 +274,8 @@ pub struct FrameLossCarry {
 /// repeats. Writer losses are only taken until the first repeat encodes, so
 /// they are all real frames; later ones count at finish, except that a real
 /// frame failing to write after the repeats can leave `written` high by at
-/// most the repeats written.
+/// most the repeats written. Frames lost in the encoder never include a
+/// repeat, so they are taken at any time.
 #[derive(Debug, Default)]
 pub struct ScreenFrameAccounting {
     attached: AtomicBool,
@@ -290,6 +291,7 @@ pub struct ScreenFrameAccounting {
     repeats_encoded: AtomicU64,
     packets_written: AtomicU64,
     writer_lost: AtomicU64,
+    encoder_lost: AtomicU64,
     repeat_flags: Mutex<VecDeque<bool>>,
     capture_buffers: u64,
     switched_to_software: AtomicBool,
@@ -389,6 +391,10 @@ impl ScreenFrameAccounting {
         }
     }
 
+    pub fn record_lost_in_encoder(&self, lost: u64) {
+        self.encoder_lost.store(lost, Ordering::Relaxed);
+    }
+
     pub fn record_finished(&self, packets_written: Option<u64>) {
         if let Some(packets_written) = packets_written {
             self.packets_written
@@ -409,11 +415,14 @@ impl ScreenFrameAccounting {
         let callback_dropped = self.callback_dropped.load(Ordering::Relaxed);
         let handed_to_encoder = self.handed_to_encoder.load(Ordering::Relaxed);
         let packets = self.packets_written.load(Ordering::Relaxed);
+        let encoder_lost = self.encoder_lost.load(Ordering::Relaxed);
+        let real_encoded = self.real_encoded.load(Ordering::Relaxed);
         let repeats_written = packets
-            .saturating_sub(self.real_encoded.load(Ordering::Relaxed))
+            .saturating_sub(real_encoded.saturating_sub(encoder_lost))
             .min(self.repeats_encoded.load(Ordering::Relaxed));
         let encoder_failed = self.encoder_failed.load(Ordering::Relaxed);
         let known_lost = encoder_failed
+            + encoder_lost
             + self.writer_lost.load(Ordering::Relaxed)
             + self.lost_at_handover.load(Ordering::Relaxed);
         let written = (packets - repeats_written).min(handed_to_encoder.saturating_sub(known_lost));
@@ -1290,6 +1299,30 @@ mod tests {
             "a written repeat does not hide a lost frame"
         );
         assert_eq!(run(Some(3), true), (1, 1));
+    }
+
+    #[test]
+    fn frames_lost_in_the_encoder_count_after_a_repeat_too() {
+        for known_before_the_repeat in [false, true] {
+            let accounting = ScreenFrameAccounting::default();
+            for i in 0..10u64 {
+                accounting.record_accepted(FrameLossCarry::default(), i == 0);
+                hand(&accounting, false);
+                let repeat = accounting.next_is_repeat();
+                // The encoder keeps the last frame it refused and answers Ok.
+                accounting.record_encoded(repeat, true, Some((i + 1).min(9)));
+            }
+            accounting.record_lost_in_encoder(u64::from(known_before_the_repeat));
+            hand(&accounting, true);
+            let repeat = accounting.next_is_repeat();
+            accounting.record_encoded(repeat, true, Some(10));
+            accounting.record_writer_lost(0);
+            accounting.record_lost_in_encoder(1);
+            assert_eq!(accounting.totals().lost_in_encoder, 1);
+            accounting.record_finished(Some(10));
+            assert_eq!(accounting.totals().written, 9);
+            assert_eq!(accounting.totals().lost_in_encoder, 1);
+        }
     }
 
     #[test]

@@ -83,7 +83,7 @@ beforeEach(() => {
 	intervals = new Map();
 	let nextInterval = 0;
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-	vi.spyOn(Date, "now").mockImplementation(() => now);
+	vi.spyOn(performance, "now").mockImplementation(() => now);
 	vi.stubGlobal("setInterval", (callback: () => void) => {
 		const id = ++nextInterval;
 		intervals.set(id, callback);
@@ -133,6 +133,43 @@ const start = async () => {
 };
 
 describe("SDK React recorder ownership", () => {
+	it("does not start a microphone-only take when camera access fails", async () => {
+		const denied = new DOMException("Camera access denied", "NotAllowedError");
+		const capture = vi
+			.spyOn(navigator.mediaDevices, "getUserMedia")
+			.mockRejectedValueOnce(denied);
+		await render({ createUpload, mode: "camera" });
+
+		await act(async () => {
+			await expect(value().start()).rejects.toBe(denied);
+		});
+		expect(value().phase).toBe("error");
+		expect(capture).toHaveBeenCalledOnce();
+
+		await start();
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
+	});
+
+	it("records only the microphone when the camera is switched off on purpose", async () => {
+		await render({ createUpload, mode: "camera", camera: { enabled: false } });
+		await start();
+
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["audio"]);
+	});
+
+	it("keeps recording the screen when the webcam is missing", async () => {
+		vi.spyOn(navigator.mediaDevices, "getUserMedia").mockRejectedValueOnce(
+			new DOMException("Camera not found", "NotFoundError"),
+		);
+		await render({ createUpload, mode: "fullscreen" });
+		await start();
+
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
+	});
+
 	it.each([
 		["server", { apiBase: "https://other.cap.test" }],
 		["camera", { camera: { enabled: true, deviceId: "second-camera" } }],

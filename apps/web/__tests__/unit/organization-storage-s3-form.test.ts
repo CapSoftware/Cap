@@ -2,13 +2,25 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationStorageSettings } from "@/actions/organization/storage";
 import { OrganizationStorageIntegrations } from "@/app/(org)/dashboard/settings/organization/integrations/storage-integrations";
 
+type S3ConfigResult = { success: true } | { success: false; error: string };
+
 const mocks = vi.hoisted(() => ({
 	refresh: vi.fn(),
-	testOrganizationS3Config: vi.fn(async () => ({ success: true })),
+	saveOrganizationS3Config: vi.fn(
+		async (): Promise<S3ConfigResult> => ({ success: true }),
+	),
+	testOrganizationS3Config: vi.fn(
+		async (): Promise<
+			{ success: true } | { success: false; error: string }
+		> => ({
+			success: true,
+		}),
+	),
 }));
 
 vi.mock("@/actions/organization/storage", () => ({
@@ -17,7 +29,7 @@ vi.mock("@/actions/organization/storage", () => ({
 	getOrganizationGoogleDrivePickerToken: vi.fn(),
 	listOrganizationGoogleDriveFolders: vi.fn(),
 	removeOrganizationS3Config: vi.fn(),
-	saveOrganizationS3Config: vi.fn(),
+	saveOrganizationS3Config: mocks.saveOrganizationS3Config,
 	setOrganizationGoogleDriveLocation: vi.fn(),
 	setOrganizationStorageProvider: vi.fn(),
 	testOrganizationS3Config: mocks.testOrganizationS3Config,
@@ -78,6 +90,7 @@ const type = (input: HTMLInputElement, value: string) => {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	mocks.testOrganizationS3Config.mockClear();
+	mocks.saveOrganizationS3Config.mockClear();
 	mocks.refresh.mockReset();
 	mocks.refresh.mockImplementation(() => render(settings()));
 	container = document.createElement("div");
@@ -91,25 +104,58 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-describe("organization S3 storage form", () => {
-	it("keeps unsaved values after a successful connection test", async () => {
-		await render(settings());
-		await act(async () => button("S3-Compatible Storage").click());
+const values = [
+	"AKIATEST",
+	"secret",
+	"https://r2.example.com",
+	"my-bucket",
+	"auto",
+];
 
-		const values = [
-			"AKIATEST",
-			"secret",
-			"https://r2.example.com",
-			"my-bucket",
-			"auto",
-		];
-		await act(async () => {
-			inputs().forEach((input, index) => {
-				type(input, values[index] ?? "");
-			});
+const fillForm = async () => {
+	await render(settings());
+	await act(async () => button("S3-Compatible Storage").click());
+	await act(async () => {
+		inputs().forEach((input, index) => {
+			type(input, values[index] ?? "");
 		});
+	});
+};
 
-		await act(async () => button("Test").click());
+const testConnection = async () => {
+	await fillForm();
+	await act(async () => button("Test").click());
+};
+
+describe("organization S3 storage form", () => {
+	it("shows why a connection test failed", async () => {
+		mocks.testOrganizationS3Config.mockResolvedValueOnce({
+			success: false,
+			error: "Invalid Access Key ID",
+		});
+		await testConnection();
+
+		expect(toast.error).toHaveBeenCalledWith("Invalid Access Key ID");
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("shows why saving was refused", async () => {
+		mocks.saveOrganizationS3Config.mockResolvedValueOnce({
+			success: false,
+			error: "Custom storage endpoints must use https",
+		});
+		await fillForm();
+		await act(async () => button("Save").click());
+
+		expect(mocks.saveOrganizationS3Config).toHaveBeenCalledOnce();
+		expect(toast.error).toHaveBeenCalledWith(
+			"Custom storage endpoints must use https",
+		);
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("keeps unsaved values after a successful connection test", async () => {
+		await testConnection();
 
 		expect(mocks.testOrganizationS3Config).toHaveBeenCalledWith(
 			expect.objectContaining({

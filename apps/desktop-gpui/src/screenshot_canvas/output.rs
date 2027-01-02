@@ -218,17 +218,17 @@ impl SaveFormat {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn sheet_destination(chosen: &Path, format: SaveFormat) -> PathBuf {
     let extension = format.extension();
-    if chosen
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
-    {
+    let names = |ext: &str, format: SaveFormat| {
+        ext.eq_ignore_ascii_case(format.extension())
+            || (format == SaveFormat::Jpeg && ext.eq_ignore_ascii_case("jpeg"))
+    };
+    let typed = chosen.extension().and_then(|ext| ext.to_str());
+    if typed.is_some_and(|ext| names(ext, format)) {
         return chosen.to_path_buf();
     }
     let known = SaveFormat::all();
-    let stem = match chosen.extension().and_then(|ext| ext.to_str()) {
-        Some(ext) if known.iter().any(|format| format.extension().eq_ignore_ascii_case(ext)) => {
-            chosen.file_stem()
-        }
+    let stem = match typed {
+        Some(ext) if known.iter().any(|&format| names(ext, format)) => chosen.file_stem(),
         _ => chosen.file_name(),
     }
     .map(|name| name.to_string_lossy().into_owned())
@@ -4667,6 +4667,9 @@ mod tests {
         assert_eq!(sheet_destination(&confirmed, SaveFormat::Png), confirmed);
         std::fs::write(dir.path().join("Shot.webp"), b"x").unwrap();
         assert_eq!(sheet_destination(&typed, SaveFormat::WebP), dir.path().join("Shot 2.webp"));
+        let jpeg = dir.path().join("Shot.JPEG");
+        assert_eq!(sheet_destination(&jpeg, SaveFormat::Jpeg), jpeg);
+        assert_eq!(sheet_destination(&jpeg, SaveFormat::Png), dir.path().join("Shot.png"));
     }
 
     #[test]
