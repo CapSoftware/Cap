@@ -2578,7 +2578,7 @@ impl ScreenshotEditorWindow {
                     Ok(cx
                         .background_executor()
                         .spawn(async move {
-                            crate::screenshot_export::composite(&raw, &composite_config)
+                            crate::screenshot_export::composite(raw, &composite_config)
                         })
                         .await)
                 }
@@ -5624,7 +5624,7 @@ mod tests {
         let source = DecodedFrame::new(pixels.clone(), 5, 3);
         let plain = crate::screenshot_output::capture_config();
         let raw = unstyled_capture_pixels(&source, &plain, 8192).unwrap();
-        let out = crate::screenshot_export::composite(&raw, &plain);
+        let out = crate::screenshot_export::composite(raw, &plain);
         assert_eq!((out.width, out.height), (5, 3));
         assert_eq!(out.rgba, pixels);
         assert!(unstyled_capture_pixels(&source, &plain, 4).is_none());
@@ -6265,7 +6265,7 @@ mod tests {
                 .await
                 .expect("renderer stopped before export");
             let raw = receive.await.unwrap().unwrap();
-            let saved = crate::screenshot_export::composite(&raw, &config);
+            let saved = crate::screenshot_export::composite(raw, &config);
             assert_eq!((saved.width, saved.height), (640, 360));
             for (stage, data) in [("preview", &preview[..]), ("export", &saved.rgba[..])] {
                 assert_eq!(data.len(), expected.len());
@@ -6489,10 +6489,10 @@ mod tests {
             base_width: width,
             base_height: height,
         };
-        let done = crate::screenshot_export::composite(&raw, &reopened.config);
+        let done = crate::screenshot_export::composite(raw.clone(), &reopened.config);
         let mut clear = reopened.config.clone();
         clear.annotations.clear();
-        let unmasked = crate::screenshot_export::composite(&raw, &clear);
+        let unmasked = crate::screenshot_export::composite(raw, &clear);
         assert_eq!((done.width, done.height), (width, height));
         assert_eq!((unmasked.width, unmasked.height), (width, height));
         let pixel = |image: &crate::screenshot_export::Composited, x: u32, y: u32| {

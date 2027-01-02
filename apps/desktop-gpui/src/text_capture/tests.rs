@@ -513,7 +513,7 @@ fn vision_reads_rendered_text_from_an_image_file() {
         base_width: width,
         base_height: height,
     };
-    let out = crate::screenshot_export::composite(&raw, &config);
+    let out = crate::screenshot_export::composite(raw, &config);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("text.png");
     image::RgbaImage::from_raw(out.width, out.height, out.rgba)
