@@ -130,6 +130,7 @@ export interface Job {
 	recordingRequestKey?: string;
 	terminalAt?: number;
 	terminalWebhookAcknowledgedAt?: number;
+	terminalWebhookDeferred?: boolean;
 	webhookInFlight?: boolean;
 	webhookPending?: boolean;
 	webhookPromise?: Promise<RecordingWorkerAcknowledgement | undefined>;
@@ -1009,7 +1010,11 @@ async function deliverWebhook(
 export function sendWebhook(
 	job: Job,
 ): Promise<RecordingWorkerAcknowledgement | undefined> {
-	if (!job.webhookUrl || job.recordingWorkerRevoked)
+	if (
+		!job.webhookUrl ||
+		job.recordingWorkerRevoked ||
+		job.terminalWebhookDeferred
+	)
 		return Promise.resolve(undefined);
 	job.webhookPending = true;
 	if (job.webhookPromise) return job.webhookPromise;
@@ -1019,6 +1024,7 @@ export function sendWebhook(
 		while (
 			job.webhookPending &&
 			!job.recordingWorkerRevoked &&
+			!job.terminalWebhookDeferred &&
 			jobs.get(job.jobId) === job
 		) {
 			job.webhookPending = false;
