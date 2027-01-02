@@ -117,16 +117,13 @@ struct Shown {
     text: String,
 }
 
-/// Mirrors `find_active_caption_segment`: at any moment the first caption in
-/// track order that is drawn there wins, and a fade-out shows only where no
-/// caption is drawn, again first in track order.
-pub(crate) fn cues(project: &ProjectConfiguration) -> Vec<Cue> {
+fn shown_captions(project: &ProjectConfiguration) -> Vec<Shown> {
     let (Some(captions), Some(timeline)) = (&project.captions, &project.timeline) else {
         return Vec::new();
     };
     let settings = &captions.settings;
     let hide_fillers = settings.hides_fillers();
-    let shown: Vec<Shown> = timeline
+    timeline
         .caption_segments
         .iter()
         .filter_map(|segment| {
@@ -148,8 +145,44 @@ pub(crate) fn cues(project: &ProjectConfiguration) -> Vec<Cue> {
                 },
             )
         })
-        .collect();
+        .collect()
+}
 
+pub(crate) fn cues(project: &ProjectConfiguration) -> Vec<Cue> {
+    let shown = shown_captions(project);
+    // A fade that outlasts the next caption can reappear after it, so
+    // clipping that fade to the next start would lose a visible piece.
+    if shown
+        .windows(2)
+        .any(|pair| pair[0].drawn.1 > pair[1].drawn.0 || pair[0].fading.1 > pair[1].drawn.1)
+    {
+        return overlapping_cues(&shown);
+    }
+
+    let mut cues = Vec::with_capacity(shown.len());
+    let mut captions = shown.into_iter().peekable();
+    while let Some(caption) = captions.next() {
+        let mut end = caption.fading.1;
+        if let Some(next) = captions.peek() {
+            end = end.min(next.drawn.0);
+        }
+        let start_ms = milliseconds(caption.drawn.0);
+        let end_ms = milliseconds(end);
+        if end_ms > start_ms {
+            cues.push(Cue {
+                start_ms,
+                end_ms,
+                text: caption.text,
+            });
+        }
+    }
+    cues
+}
+
+/// Mirrors `find_active_caption_segment`: at any moment the first caption in
+/// track order that is drawn there wins, and a fade-out shows only where no
+/// caption is drawn, again first in track order.
+fn overlapping_cues(shown: &[Shown]) -> Vec<Cue> {
     let mut pieces: Vec<(f64, f64, usize)> = Vec::new();
     let mut drawn = Covered::default();
     for (index, caption) in shown.iter().enumerate() {
@@ -423,7 +456,34 @@ mod tests {
     }
 
     #[test]
-    fn two_hours_of_captions_export_quickly_with_long_timestamps() {
+    fn a_long_fade_resumes_after_a_short_caption() {
+        let project = track(serde_json::json!([
+            { "id": "a", "start": 0.0, "end": 1.0, "text": "first", "fadeDurationOverride": 1.0 },
+            { "id": "b", "start": 1.2, "end": 1.4, "text": "second", "fadeDurationOverride": 0.0 }
+        ]));
+        assert_eq!(
+            cues(&project),
+            [
+                cue(0, 1200, "first"),
+                cue(1200, 1400, "second"),
+                cue(1400, 2000, "first"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ordered_cues_match_the_overlap_resolver_at_millisecond_boundaries() {
+        let project = track(serde_json::json!([
+            { "id": "a", "start": 0.0, "end": 0.0003, "text": "brief", "fadeDurationOverride": 0.0 },
+            { "id": "b", "start": 0.0003, "end": 0.0004, "text": "fading" },
+            { "id": "c", "start": 0.0105, "end": 1.0, "text": "next" },
+            { "id": "d", "start": 1.0, "end": 2.0, "text": "last" }
+        ]));
+        let expected = overlapping_cues(&shown_captions(&project));
+        assert_eq!(cues(&project), expected);
+    }
+
+    fn long_track() -> ProjectConfiguration {
         let segments: Vec<serde_json::Value> = (0..4_000)
             .map(|index| {
                 let start = index as f64 * 1.9;
@@ -432,6 +492,43 @@ mod tests {
             .collect();
         let mut project = track(serde_json::Value::Array(segments));
         project.timeline.as_mut().unwrap().segments[0].end = 7_700.0;
+        project
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_subtitle_cues() {
+        use std::{hint::black_box, time::Instant};
+
+        let mut project = long_track();
+        for case in ["ordered", "overlap"] {
+            if case == "overlap" {
+                project.timeline.as_mut().unwrap().caption_segments[1].start = 1.4;
+            }
+            let reference =
+                |project: &ProjectConfiguration| overlapping_cues(&shown_captions(project));
+            assert_eq!(reference(&project), cues(&project));
+            let mut times = [Vec::with_capacity(11), Vec::with_capacity(11)];
+            for run in 0..11 {
+                for i in [run % 2, 1 - run % 2] {
+                    let build = [reference as fn(&ProjectConfiguration) -> Vec<Cue>, cues][i];
+                    let start = Instant::now();
+                    let result = build(black_box(&project));
+                    times[i].push(start.elapsed());
+                    drop(black_box(result));
+                }
+            }
+            let [before, after] = times.map(|mut samples| {
+                samples.sort_unstable();
+                samples[5]
+            });
+            eprintln!("{case} {before:?} -> {after:?}");
+        }
+    }
+
+    #[test]
+    fn two_hours_of_captions_export_quickly_with_long_timestamps() {
+        let project = long_track();
         let started = std::time::Instant::now();
         let cues = cues(&project);
         let text = format(&cues, CaptionFormat::Vtt);
