@@ -363,6 +363,7 @@ export class InstantRecordingUploader {
 	private uploadedBytes = 0;
 	private pendingUploadBytes = 0;
 	private readonly pendingUploadTasks = new Set<Promise<void>>();
+	private readonly uploadConcurrency: number;
 	private availableUploadSlots: number;
 	private readonly uploadSlotWaiters: Array<() => void> = [];
 	private readonly parts: UploadedPartPayload[] = [];
@@ -408,8 +409,9 @@ export class InstantRecordingUploader {
 		this.onOverflow = options.onOverflow;
 		this.onFatalError = options.onFatalError;
 		this.api = options.api ?? {};
-		this.availableUploadSlots =
+		this.uploadConcurrency =
 			this.provider === "googleDrive" ? 1 : MAX_PARALLEL_PART_UPLOADS;
+		this.availableUploadSlots = this.uploadConcurrency;
 	}
 
 	private markFatalError(error: Error) {
@@ -471,7 +473,6 @@ export class InstantRecordingUploader {
 			progress: 0,
 			status: "queued",
 		});
-		this.emitChunkSnapshot();
 	}
 
 	private clearChunkStates() {
@@ -549,7 +550,7 @@ export class InstantRecordingUploader {
 
 			this.bufferedChunks = remainingChunks;
 			this.bufferedBytes = remainingBytes;
-			this.enqueueUpload(part);
+			void this.enqueueUpload(part);
 
 			if (partSize < targetPartSize) return;
 		}
@@ -613,7 +614,10 @@ export class InstantRecordingUploader {
 		this.partOffsets.set(partNumber, this.queuedBytes);
 		this.queuedBytes += part.size;
 		this.pendingUploadBytes += part.size;
-		this.registerChunk(partNumber, part.size);
+		if (!this.chunkStates.has(partNumber)) {
+			this.registerChunk(partNumber, part.size);
+			this.emitChunkSnapshot();
+		}
 		const uploadTask = this.runPartUpload(partNumber, part);
 		this.pendingUploadTasks.add(uploadTask);
 		void uploadTask.catch(() => {});
@@ -625,28 +629,38 @@ export class InstantRecordingUploader {
 				this.pendingUploadTasks.delete(uploadTask);
 			},
 		);
+		return uploadTask;
 	}
 
 	private async uploadFinalBlob(finalBlob: Blob) {
-		let offset = 0;
-
-		while (offset < finalBlob.size) {
-			const partSize = Math.min(
-				FINAL_BLOB_PART_SIZE_BYTES,
-				finalBlob.size - offset,
-			);
-
-			if (this.pendingUploadBytes + partSize > MAX_PENDING_UPLOAD_BYTES) {
-				await this.waitForPendingUploads();
-				continue;
+		if (this.onChunkStateChange && finalBlob.size > 0) {
+			const partCount = Math.ceil(finalBlob.size / FINAL_BLOB_PART_SIZE_BYTES);
+			for (let index = 0; index < partCount; index++) {
+				const remaining = finalBlob.size - index * FINAL_BLOB_PART_SIZE_BYTES;
+				this.registerChunk(
+					this.nextPartNumber + index,
+					Math.min(remaining, FINAL_BLOB_PART_SIZE_BYTES),
+				);
 			}
-
-			const end = offset + partSize;
-			this.enqueueUpload(this.createFinalBlobPart(finalBlob, offset, end));
-			offset = end;
+			this.emitChunkSnapshot();
 		}
 
-		await this.waitForPendingUploads();
+		let offset = 0;
+		const uploadNextParts = async () => {
+			while (offset < finalBlob.size && !this.cancelled && !this.fatalError) {
+				const start = offset;
+				offset = Math.min(start + FINAL_BLOB_PART_SIZE_BYTES, finalBlob.size);
+				await this.enqueueUpload(
+					this.createFinalBlobPart(finalBlob, start, offset),
+				);
+			}
+		};
+
+		await this.waitForUploads(
+			Array.from({ length: this.uploadConcurrency }, uploadNextParts),
+		);
+		if (this.cancelled) throw new CancelledUploadError();
+		if (this.fatalError) throw this.fatalError;
 	}
 
 	private async runPartUpload(partNumber: number, part: Blob) {
@@ -680,20 +694,20 @@ export class InstantRecordingUploader {
 		}
 
 		this.availableUploadSlots = Math.min(
-			this.provider === "googleDrive" ? 1 : MAX_PARALLEL_PART_UPLOADS,
+			this.uploadConcurrency,
 			this.availableUploadSlots + 1,
 		);
 	}
 
+	private async waitForUploads(uploads: Iterable<Promise<void>>) {
+		const results = await Promise.allSettled(uploads);
+		const rejection = results.find((result) => result.status === "rejected");
+		if (rejection) throw rejection.reason;
+	}
+
 	private async waitForPendingUploads() {
 		while (this.pendingUploadTasks.size > 0) {
-			const results = await Promise.allSettled(
-				Array.from(this.pendingUploadTasks),
-			);
-			const rejection = results.find((result) => result.status === "rejected");
-			if (rejection?.status === "rejected") {
-				throw rejection.reason;
-			}
+			await this.waitForUploads(this.pendingUploadTasks);
 		}
 	}
 

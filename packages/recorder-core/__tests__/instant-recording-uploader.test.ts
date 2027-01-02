@@ -6,7 +6,10 @@ import {
 	InstantRecordingUploader,
 	MultipartCompletionUncertainError,
 } from "@cap/recorder-core/instant-mp4-uploader";
-import type { VideoId } from "@cap/recorder-core/recorder-types";
+import type {
+	ChunkUploadState,
+	VideoId,
+} from "@cap/recorder-core/recorder-types";
 import {
 	afterEach,
 	beforeEach,
@@ -116,6 +119,23 @@ const makeJsonResponse = (body: unknown) =>
 const makeBlob = (size: number, type: string) =>
 	new Blob([new Uint8Array(size)], { type });
 const videoId = "video-123" as VideoId;
+
+function expectRetryProgress(
+	snapshots: ChunkUploadState[][],
+	totalBytes: number,
+	partCount: number,
+) {
+	expect(snapshots.length).toBeGreaterThan(1);
+	for (const [index, chunks] of snapshots.entries()) {
+		expect(chunks).toHaveLength(partCount);
+		expect(chunks.reduce((sum, chunk) => sum + chunk.sizeBytes, 0)).toBe(
+			totalBytes,
+		);
+		expect(chunks.every((chunk) => chunk.status === "complete")).toBe(
+			index === snapshots.length - 1,
+		);
+	}
+}
 
 describe("InstantRecordingUploader", () => {
 	beforeEach(() => {
@@ -479,15 +499,17 @@ describe("InstantRecordingUploader", () => {
 	});
 
 	it.each([
-		[DRIVE_PART_BYTES - 1, false],
-		[DRIVE_PART_BYTES, false],
-		[DRIVE_PART_BYTES, true],
-		[DRIVE_PART_BYTES + 1, false],
-		[2 * DRIVE_PART_BYTES, false],
-		[2 * DRIVE_PART_BYTES, true],
+		[DRIVE_PART_BYTES - 1, "stream"],
+		[DRIVE_PART_BYTES, "stream"],
+		[DRIVE_PART_BYTES, "stream with final blob"],
+		[DRIVE_PART_BYTES + 1, "stream"],
+		[2 * DRIVE_PART_BYTES, "stream"],
+		[2 * DRIVE_PART_BYTES, "stream with final blob"],
+		[DRIVE_PART_BYTES + 1, "retry"],
 	] as const)(
-		"declares the final Drive size for %i streamed bytes, final Blob: %s",
-		async (totalBytes, withFinalBlob) => {
+		"declares the final Drive size for %i bytes (%s)",
+		async (totalBytes, mode) => {
+			const snapshots: ChunkUploadState[][] = [];
 			const partCount = Math.ceil(totalBytes / DRIVE_PART_BYTES);
 			const fetchMock = vi.fn(
 				async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -528,14 +550,17 @@ describe("InstantRecordingUploader", () => {
 				subpath: "raw-upload.webm",
 				setUploadStatus: vi.fn(),
 				sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+				onChunkStateChange: (chunks) => snapshots.push(chunks),
 			});
 			const blob = makeBlob(totalBytes, "video/webm");
-			uploader.handleChunk(blob, totalBytes);
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			if (mode !== "retry") {
+				uploader.handleChunk(blob, totalBytes);
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
 
 			const streamedPartCount = MockXMLHttpRequest.recordedParts.length;
 			await uploader.finalize({
-				finalBlob: withFinalBlob ? blob : undefined,
+				finalBlob: mode === "stream" ? undefined : blob,
 				durationSeconds: 20,
 				subpath: "raw-upload.webm",
 			});
@@ -550,7 +575,9 @@ describe("InstantRecordingUploader", () => {
 					return `bytes ${index * DRIVE_PART_BYTES}-${end - 1}/${end === totalBytes ? totalBytes : "*"}`;
 				}),
 			);
-			expect(streamedPartCount).toBe(partCount - 1);
+			expect(streamedPartCount).toBe(mode === "retry" ? 0 : partCount - 1);
+			if (mode === "retry")
+				expectRetryProgress(snapshots, totalBytes, partCount);
 		},
 	);
 
@@ -1078,28 +1105,30 @@ describe("InstantRecordingUploader", () => {
 		).rejects.toThrow("Upload could not keep up with recording");
 	});
 
-	it("uploads large finalized blobs in multiple parts without hitting live overflow limits", async () => {
+	it("keeps uploading a finalized blob past the buffer limit while its first part waits", async () => {
+		const uploads = new EventEmitter();
+		const firstPart = once(uploads, "release");
+		const snapshots: ChunkUploadState[][] = [];
+		let requested = 0;
+		let completed = 0;
+		let peakPending = 0;
+		let completedParts: { partNumber: number; etag: string }[] = [];
 		const fetchMock = vi.fn(
 			async (input: RequestInfo | URL, init?: RequestInit) => {
 				const url = input.toString();
 				const body = init?.body ? JSON.parse(init.body as string) : null;
 
 				if (url === "/api/upload/multipart/presign-part") {
+					requested++;
+					peakPending = Math.max(peakPending, requested - completed);
+					if (body.partNumber === 1) await firstPart;
 					return makeJsonResponse({
 						presignedUrl: `https://uploads.example/part-${body.partNumber}`,
 					});
 				}
 
 				if (url === "/api/upload/multipart/complete") {
-					expect(body.parts).toHaveLength(9);
-					expect(body.parts[0]).toMatchObject({
-						partNumber: 1,
-						etag: "etag-1",
-					});
-					expect(body.parts[8]).toMatchObject({
-						partNumber: 9,
-						etag: "etag-9",
-					});
+					completedParts = body.parts;
 					return makeJsonResponse({ success: true });
 				}
 
@@ -1123,7 +1152,13 @@ describe("InstantRecordingUploader", () => {
 			subpath: "raw-upload.mp4",
 			setUploadStatus: vi.fn(),
 			sendProgressUpdate,
-			onChunkStateChange: vi.fn(),
+			onChunkStateChange: (chunks) => {
+				snapshots.push(chunks);
+				completed = chunks.filter(
+					(chunk) => chunk.status === "complete",
+				).length;
+				if (completed === 8) uploads.emit("release");
+			},
 		});
 
 		await uploader.finalize({
@@ -1136,6 +1171,13 @@ describe("InstantRecordingUploader", () => {
 			([input]) => input.toString() === "/api/upload/multipart/presign-part",
 		);
 		expect(presignCalls).toHaveLength(9);
+		expect(peakPending).toBe(3);
+		expectRetryProgress(snapshots, FINALIZED_BLOB_BYTES, 9);
+		expect(completedParts.map((part) => part.partNumber)).toEqual([
+			1, 2, 3, 4, 5, 6, 7, 8, 9,
+		]);
+		expect(completedParts[0]?.etag).toBe("etag-9");
+		expect(completedParts[8]?.etag).toBe("etag-8");
 		expect(sendProgressUpdate).toHaveBeenLastCalledWith(
 			FINALIZED_BLOB_BYTES,
 			FINALIZED_BLOB_BYTES,
@@ -1436,38 +1478,49 @@ describe("InstantRecordingUploader", () => {
 			]),
 		).resolves.toBe("cancelled");
 	});
-	it("stops retrying a part when its recording no longer exists", async () => {
-		const fetchMock = vi.fn(
-			async () =>
-				new Response(
-					JSON.stringify({ error: "Video not found", code: "VIDEO_NOT_FOUND" }),
-					{
-						status: 404,
-					},
-				),
-		);
-		vi.stubGlobal("fetch", fetchMock);
-		const uploader = new InstantRecordingUploader({
-			videoId,
-			uploadId: "upload-123",
-			mimeType: "video/webm",
-			subpath: "raw-upload.webm",
-			setUploadStatus: vi.fn(),
-			sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
-		});
-		const chunk = makeBlob(STREAMED_PART_BYTES, "video/webm");
-		uploader.handleChunk(chunk, chunk.size);
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(fetchMock).toHaveBeenCalledTimes(1);
-		await expect(
-			uploader.finalize({
-				durationSeconds: 1,
-				width: 320,
-				height: 180,
+	it.each(["streamed", "finalized"])(
+		"stops scheduling %s parts when the recording no longer exists",
+		async (mode) => {
+			const fetchMock = vi.fn(
+				async () =>
+					new Response(
+						JSON.stringify({
+							error: "Video not found",
+							code: "VIDEO_NOT_FOUND",
+						}),
+						{
+							status: 404,
+						},
+					),
+			);
+			vi.stubGlobal("fetch", fetchMock);
+			const uploader = new InstantRecordingUploader({
+				videoId,
+				uploadId: "upload-123",
+				mimeType: "video/webm",
 				subpath: "raw-upload.webm",
-			}),
-		).rejects.toThrow("404");
-	});
+				setUploadStatus: vi.fn(),
+				sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+			});
+			const streamed = mode === "streamed";
+			if (streamed) {
+				const chunk = makeBlob(STREAMED_PART_BYTES, "video/webm");
+				uploader.handleChunk(chunk, chunk.size);
+			}
+			await expect(
+				uploader.finalize({
+					finalBlob: streamed
+						? undefined
+						: makeBlob(49 * 1024 * 1024, "video/webm"),
+					durationSeconds: 1,
+					width: 320,
+					height: 180,
+					subpath: "raw-upload.webm",
+				}),
+			).rejects.toThrow("404");
+			expect(fetchMock).toHaveBeenCalledTimes(streamed ? 1 : 3);
+		},
+	);
 	it("retains retries for an unrelated presign 404", async () => {
 		const fetchMock = vi.fn(
 			async () => new Response("Not found", { status: 404 }),
