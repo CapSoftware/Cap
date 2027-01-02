@@ -2572,23 +2572,25 @@ index 729a5c4..2bfbc4e 100644
          self.draw_instances_with_texture(
              data,
 diff --git a/crates/gpui_windows/src/directx_atlas.rs b/crates/gpui_windows/src/directx_atlas.rs
-index d49ec18..719fd3c 100644
+index d49ec18..04fa364 100644
 --- a/crates/gpui_windows/src/directx_atlas.rs
 +++ b/crates/gpui_windows/src/directx_atlas.rs
-@@ -11,9 +11,11 @@ use windows::Win32::Graphics::{
+@@ -11,8 +11,13 @@ use windows::Win32::Graphics::{
  
  use gpui::{
      AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTextureList, AtlasTile, Bounds, DevicePixels,
 -    PlatformAtlas, Point, Size,
 +    PlatformAtlas, Point, Size, StreamFrame, StreamingImageFormat, StreamingImageId,
  };
- 
-+const MAX_STREAM_TEXTURE_SIZE: i32 = 16384;
++use windows::Win32::Graphics::Direct3D11::{
++    D3D11_CPU_ACCESS_WRITE, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_DYNAMIC,
++};
 +
++const MAX_STREAM_TEXTURE_SIZE: i32 = 16384;
+ 
  pub(crate) struct DirectXAtlas(Mutex<DirectXAtlasState>);
  
- struct DirectXAtlasState {
-@@ -23,6 +25,20 @@ struct DirectXAtlasState {
+@@ -23,6 +28,20 @@ struct DirectXAtlasState {
      polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
      subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
      tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
@@ -2596,8 +2598,8 @@ index d49ec18..719fd3c 100644
 +    next_stream_index: u32,
 +}
 +
-+/// A streaming image's texture, written with `UpdateSubresource`; the
-+/// immediate context orders each write after earlier draws that sample it.
++/// A streaming image's dynamic texture, written with `Map(WRITE_DISCARD)` so
++/// the driver can rename the backing allocation without stalling in-flight draws.
 +struct DirectXAtlasStream {
 +    id: StreamingImageId,
 +    index: u32,
@@ -2609,7 +2611,7 @@ index d49ec18..719fd3c 100644
  }
  
  struct DirectXAtlasTexture {
-@@ -43,9 +59,23 @@ impl DirectXAtlas {
+@@ -43,9 +62,23 @@ impl DirectXAtlas {
              polychrome_textures: Default::default(),
              subpixel_textures: Default::default(),
              tiles_by_key: Default::default(),
@@ -2633,7 +2635,7 @@ index d49ec18..719fd3c 100644
      pub(crate) fn get_texture_view(
          &self,
          id: AtlasTextureId,
-@@ -67,6 +97,7 @@ impl DirectXAtlas {
+@@ -67,6 +100,7 @@ impl DirectXAtlas {
          lock.polychrome_textures = AtlasTextureList::default();
          lock.subpixel_textures = AtlasTextureList::default();
          lock.tiles_by_key.clear();
@@ -2641,7 +2643,7 @@ index d49ec18..719fd3c 100644
      }
  }
  
-@@ -107,6 +138,7 @@ impl PlatformAtlas for DirectXAtlas {
+@@ -107,6 +141,7 @@ impl PlatformAtlas for DirectXAtlas {
              AtlasTextureKind::Monochrome => &mut lock.monochrome_textures,
              AtlasTextureKind::Polychrome => &mut lock.polychrome_textures,
              AtlasTextureKind::Subpixel => &mut lock.subpixel_textures,
@@ -2649,7 +2651,7 @@ index d49ec18..719fd3c 100644
          };
          let cached_texture_index = if id.kind == AtlasTextureKind::Polychrome {
              textures.textures.iter().position(|entry| {
-@@ -138,6 +170,18 @@ impl PlatformAtlas for DirectXAtlas {
+@@ -138,6 +173,18 @@ impl PlatformAtlas for DirectXAtlas {
              }
          }
      }
@@ -2668,7 +2670,7 @@ index d49ec18..719fd3c 100644
  }
  
  impl DirectXAtlasState {
-@@ -151,6 +195,7 @@ impl DirectXAtlasState {
+@@ -151,6 +198,7 @@ impl DirectXAtlasState {
                  AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
                  AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
                  AtlasTextureKind::Subpixel => &mut self.subpixel_textures,
@@ -2676,7 +2678,7 @@ index d49ec18..719fd3c 100644
              };
  
              if let Some(tile) = textures
-@@ -201,6 +246,7 @@ impl DirectXAtlasState {
+@@ -201,6 +249,7 @@ impl DirectXAtlasState {
                  bind_flag = D3D11_BIND_SHADER_RESOURCE;
                  bytes_per_pixel = 4;
              }
@@ -2684,7 +2686,7 @@ index d49ec18..719fd3c 100644
          }
          let texture_desc = D3D11_TEXTURE2D_DESC {
              Width: size.width.0 as u32,
-@@ -231,6 +277,7 @@ impl DirectXAtlasState {
+@@ -231,6 +280,7 @@ impl DirectXAtlasState {
              AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
              AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
              AtlasTextureKind::Subpixel => &mut self.subpixel_textures,
@@ -2692,7 +2694,7 @@ index d49ec18..719fd3c 100644
          };
          let index = texture_list.free_list.pop();
          let view = unsafe {
-@@ -271,7 +318,113 @@ impl DirectXAtlasState {
+@@ -271,7 +321,134 @@ impl DirectXAtlasState {
              AtlasTextureKind::Subpixel => {
                  &self.subpixel_textures[id.index as usize].as_ref().unwrap()
              }
@@ -2712,8 +2714,6 @@ index d49ec18..719fd3c 100644
 +            size.width.0,
 +            size.height.0
 +        );
-+        let stride = u32::try_from(frame.stride())
-+            .map_err(|_| anyhow::anyhow!("streaming image stride is too large"))?;
 +        let format = match frame.format() {
 +            StreamingImageFormat::Bgra8 => DXGI_FORMAT_B8G8R8A8_UNORM,
 +            StreamingImageFormat::Rgba8 => DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -2747,15 +2747,38 @@ index d49ec18..719fd3c 100644
 +        };
 +        let stream = &mut self.streams[position];
 +        if stream.generation != frame.generation() {
-+            unsafe {
-+                self.device_context.UpdateSubresource(
++            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++            let mapped_result = unsafe {
++                self.device_context.Map(
 +                    &stream.texture,
 +                    0,
-+                    None,
-+                    frame.bytes().as_ptr() as _,
-+                    stride,
++                    D3D11_MAP_WRITE_DISCARD,
 +                    0,
-+                );
++                    Some(&mut mapped),
++                )
++            };
++            if mapped_result.is_err() {
++                return Ok(None);
++            }
++            let height = size.height.0 as usize;
++            let row_bytes = size.width.0 as usize * 4;
++            let src_stride = frame.stride();
++            let dst_pitch = mapped.RowPitch as usize;
++            let src = frame.bytes().as_ptr();
++            let dst = mapped.pData as *mut u8;
++            unsafe {
++                if dst_pitch == src_stride {
++                    std::ptr::copy_nonoverlapping(src, dst, src_stride * (height - 1) + row_bytes);
++                } else {
++                    for row in 0..height {
++                        std::ptr::copy_nonoverlapping(
++                            src.add(row * src_stride),
++                            dst.add(row * dst_pitch),
++                            row_bytes,
++                        );
++                    }
++                }
++                self.device_context.Unmap(&stream.texture, 0);
 +            }
 +            stream.generation = frame.generation();
          }
@@ -2779,9 +2802,9 @@ index d49ec18..719fd3c 100644
 +                Count: 1,
 +                Quality: 0,
 +            },
-+            Usage: D3D11_USAGE_DEFAULT,
++            Usage: D3D11_USAGE_DYNAMIC,
 +            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-+            CPUAccessFlags: 0,
++            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
 +            MiscFlags: 0,
 +        };
 +        let mut texture: Option<ID3D11Texture2D> = None;
@@ -2806,7 +2829,7 @@ index d49ec18..719fd3c 100644
      }
  }
  
-@@ -357,17 +510,31 @@ fn etagere_point_to_device(value: etagere::Point) -> Point<DevicePixels> {
+@@ -357,17 +534,31 @@ fn etagere_point_to_device(value: etagere::Point) -> Point<DevicePixels> {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -2840,7 +2863,7 @@ index d49ec18..719fd3c 100644
          let mut device: Option<ID3D11Device> = None;
          let mut device_context: Option<ID3D11DeviceContext> = None;
          unsafe {
-@@ -384,7 +551,7 @@ mod tests {
+@@ -384,7 +575,7 @@ mod tests {
              )
          }
          .ok()?;
@@ -2849,7 +2872,7 @@ index d49ec18..719fd3c 100644
      }
  
      fn make_image_key(image_id: usize) -> AtlasKey {
-@@ -433,6 +600,264 @@ mod tests {
+@@ -433,6 +624,324 @@ mod tests {
          assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
      }
  
@@ -3098,6 +3121,66 @@ index d49ec18..719fd3c 100644
 +
 +        assert_eq!(read_stream(&atlas, &bgra_image), bgra);
 +        assert_eq!(read_stream(&atlas, &rgba_image), rgba);
++    }
++
++    #[test]
++    fn dynamic_stream_updates_with_matching_and_padded_strides() {
++        let Some(atlas) = create_atlas() else {
++            return;
++        };
++        let image = StreamingImage::new(StreamingImageFormat::Rgba8);
++        let size = stream_size(37, 19);
++        let row_bytes = size.width.0 as usize * 4;
++
++        let initial = pixels(size, 1);
++        update(&atlas, &image, &set_frame(&image, size, initial.clone()));
++        let texture = stream_texture(&atlas, &image);
++
++        let mut desc = D3D11_TEXTURE2D_DESC::default();
++        unsafe { texture.GetDesc(&mut desc) };
++        assert_eq!(desc.Usage, D3D11_USAGE_DYNAMIC);
++        assert_eq!(desc.CPUAccessFlags, D3D11_CPU_ACCESS_WRITE.0 as u32);
++        assert_eq!(desc.BindFlags, D3D11_BIND_SHADER_RESOURCE.0 as u32);
++        assert_eq!(read_stream(&atlas, &image), initial);
++
++        let row_pitch = {
++            let lock = atlas.0.lock();
++            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++            unsafe {
++                lock.device_context
++                    .Map(&texture, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
++                    .unwrap();
++                lock.device_context.Unmap(&texture, 0);
++            }
++            mapped.RowPitch as usize
++        };
++
++        let make_padded = |src: &[u8], stride: usize| {
++            let mut buf = vec![0xee; stride * size.height.0 as usize];
++            for (dst_row, src_row) in buf
++                .chunks_exact_mut(stride)
++                .zip(src.chunks_exact(row_bytes))
++            {
++                dst_row[..row_bytes].copy_from_slice(src_row);
++            }
++            buf
++        };
++
++        let matching = pixels(size, 2);
++        image
++            .set_frame(size, row_pitch, make_padded(&matching, row_pitch))
++            .unwrap();
++        update(&atlas, &image, &image.current().unwrap());
++        assert_eq!(read_stream(&atlas, &image), matching);
++
++        let padded_stride = row_pitch + 32;
++        let padded = pixels(size, 3);
++        image
++            .set_frame(size, padded_stride, make_padded(&padded, padded_stride))
++            .unwrap();
++        update(&atlas, &image, &image.current().unwrap());
++        assert_eq!(read_stream(&atlas, &image), padded);
++        assert_eq!(stream_texture(&atlas, &image), texture);
 +    }
 +
 +    #[test]
