@@ -173,17 +173,239 @@ pub fn inspect_overlay_image(encoded: &[u8]) -> Result<(&'static str, u32, u32),
         return Err("Images must have at most 16,777,216 pixels (32,768 per side) and decode to at most 128 MiB".into());
     }
     let orientation = decoder.orientation().map_err(|error| error.to_string())?;
-    let decoded = image::DynamicImage::from_decoder(decoder)
-        .map_err(|error| format!("Cannot decode image: {error}"))?;
+    validate_image_structure(extension, encoded)?;
     use image::metadata::Orientation;
     let (width, height) = match orientation {
         Orientation::Rotate90
         | Orientation::Rotate270
         | Orientation::Rotate90FlipH
-        | Orientation::Rotate270FlipH => (decoded.height(), decoded.width()),
-        _ => (decoded.width(), decoded.height()),
+        | Orientation::Rotate270FlipH => (source_height, source_width),
+        _ => (source_width, source_height),
     };
     Ok((extension, width, height))
+}
+
+fn validate_image_structure(extension: &str, encoded: &[u8]) -> Result<(), String> {
+    let valid = match extension {
+        "png" => validate_png_structure(encoded),
+        "jpg" => validate_jpeg_structure(encoded),
+        "webp" => validate_webp_structure(encoded),
+        "gif" => validate_gif_structure(encoded),
+        "bmp" => validate_bmp_structure(encoded),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "Cannot decode image: truncated or corrupt {extension} data"
+        ))
+    }
+}
+
+fn validate_png_structure(encoded: &[u8]) -> bool {
+    if encoded.len() < 8 || !encoded.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let mut offset = 8;
+    let mut first = true;
+    let mut has_idat = false;
+    loop {
+        if encoded.len() - offset < 8 {
+            return false;
+        }
+        let chunk_len = u32::from_be_bytes([
+            encoded[offset],
+            encoded[offset + 1],
+            encoded[offset + 2],
+            encoded[offset + 3],
+        ]) as usize;
+        let kind = &encoded[offset + 4..offset + 8];
+        if first && kind != b"IHDR" {
+            return false;
+        }
+        first = false;
+        let Some(data_end) = offset
+            .checked_add(8)
+            .and_then(|start| start.checked_add(chunk_len))
+        else {
+            return false;
+        };
+        let Some(crc_end) = data_end.checked_add(4) else {
+            return false;
+        };
+        if crc_end > encoded.len() {
+            return false;
+        }
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(kind);
+        hasher.update(&encoded[offset + 8..data_end]);
+        let stored_crc = u32::from_be_bytes([
+            encoded[data_end],
+            encoded[data_end + 1],
+            encoded[data_end + 2],
+            encoded[data_end + 3],
+        ]);
+        if hasher.finalize() != stored_crc {
+            return false;
+        }
+        if kind == b"IDAT" {
+            has_idat = true;
+        }
+        if kind == b"IEND" {
+            return has_idat;
+        }
+        offset = crc_end;
+    }
+}
+
+fn validate_jpeg_structure(encoded: &[u8]) -> bool {
+    if encoded.len() < 2 || encoded[0] != 0xFF || encoded[1] != 0xD8 {
+        return false;
+    }
+    let mut pos = 2;
+    let mut has_sos = false;
+    loop {
+        if pos >= encoded.len() || encoded[pos] != 0xFF {
+            return false;
+        }
+        while pos < encoded.len() && encoded[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= encoded.len() {
+            return false;
+        }
+        let marker = encoded[pos];
+        pos += 1;
+        match marker {
+            0xD9 => return has_sos,
+            0xD8 | 0x01 | 0xD0..=0xD7 => {}
+            0x00 => return false,
+            _ => {
+                if encoded.len() - pos < 2 {
+                    return false;
+                }
+                let segment_len = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]) as usize;
+                if segment_len < 2 || segment_len > encoded.len() - pos {
+                    return false;
+                }
+                pos += segment_len;
+                if marker == 0xDA {
+                    has_sos = true;
+                    loop {
+                        if pos >= encoded.len() {
+                            return false;
+                        }
+                        if encoded[pos] != 0xFF {
+                            pos += 1;
+                            continue;
+                        }
+                        if pos + 1 >= encoded.len() {
+                            return false;
+                        }
+                        match encoded[pos + 1] {
+                            0x00 | 0xD0..=0xD7 => pos += 2,
+                            0xFF => pos += 1,
+                            _ => break,
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn validate_webp_structure(encoded: &[u8]) -> bool {
+    if encoded.len() < 8 {
+        return false;
+    }
+    let riff_size = u64::from(u32::from_le_bytes([
+        encoded[4], encoded[5], encoded[6], encoded[7],
+    ]));
+    riff_size <= (encoded.len() - 8) as u64
+}
+
+fn validate_gif_structure(encoded: &[u8]) -> bool {
+    if encoded.len() < 13 {
+        return false;
+    }
+    let mut pos = 13;
+    let packed = encoded[10];
+    if packed & 0x80 != 0 {
+        let table_size = 3 * (1usize << ((packed & 0x07) + 1));
+        if table_size > encoded.len() - pos {
+            return false;
+        }
+        pos += table_size;
+    }
+    loop {
+        if pos >= encoded.len() {
+            return false;
+        }
+        let block = encoded[pos];
+        pos += 1;
+        match block {
+            0x3B => return true,
+            0x21 => {
+                if pos >= encoded.len() {
+                    return false;
+                }
+                pos += 1;
+                if !skip_gif_sub_blocks(encoded, &mut pos) {
+                    return false;
+                }
+            }
+            0x2C => {
+                if encoded.len() - pos < 9 {
+                    return false;
+                }
+                let image_packed = encoded[pos + 8];
+                pos += 9;
+                if image_packed & 0x80 != 0 {
+                    let table_size = 3 * (1usize << ((image_packed & 0x07) + 1));
+                    if table_size > encoded.len() - pos {
+                        return false;
+                    }
+                    pos += table_size;
+                }
+                if pos >= encoded.len() {
+                    return false;
+                }
+                pos += 1;
+                if !skip_gif_sub_blocks(encoded, &mut pos) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn skip_gif_sub_blocks(encoded: &[u8], pos: &mut usize) -> bool {
+    loop {
+        if *pos >= encoded.len() {
+            return false;
+        }
+        let size = encoded[*pos] as usize;
+        *pos += 1;
+        if size == 0 {
+            return true;
+        }
+        if size > encoded.len() - *pos {
+            return false;
+        }
+        *pos += size;
+    }
+}
+
+fn validate_bmp_structure(encoded: &[u8]) -> bool {
+    if encoded.len() < 6 {
+        return false;
+    }
+    let file_size = u64::from(u32::from_le_bytes([
+        encoded[2], encoded[3], encoded[4], encoded[5],
+    ]));
+    file_size == 0 || file_size <= encoded.len() as u64
 }
 
 pub fn decode_jpeg_to_bgra(bytes: &[u8]) -> Option<image::RgbaImage> {
