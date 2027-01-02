@@ -442,14 +442,20 @@ impl<'a> GroupPlan<'a> {
         lead: &'a [Knot],
         speed: &'a [SpeedBump],
     ) -> Self {
+        // The first step samples at or after the anchor, but speed is
+        // sampled at the start of its bucket. Keep the boundary knot and
+        // any speed-ups still easing out there. Groups end in order and
+        // every speed-up has the same ease-out duration.
+        let bucket = (anchor_ms / SPEED_BUCKET_MS).floor() * SPEED_BUCKET_MS;
+        let expired = speed.partition_point(|bump| bump.ramp_out_end <= bucket);
         Self {
             spring,
             group,
             anchor_ms,
             anchor_lead_ms,
             anchor_state,
-            lead,
-            speed,
+            lead: &lead[lead.len().saturating_sub(1)..],
+            speed: &speed[expired..],
             window_start: anchor_ms
                 .max(group.start - APPROACH_WINDOW_MS - MAX_LEAD_MS)
                 .floor(),
@@ -1225,6 +1231,53 @@ mod tests {
     }
 
     #[test]
+    fn planning_keeps_the_speed_bucket_before_a_fractional_anchor() {
+        let path = path(&[(0.0, 0.0, 0.0), (1020.0, 80.0, 30.0), (1120.5, 90.0, 60.0)]);
+        let spring = Spring {
+            path: &path,
+            tension: 125.0,
+            mass: 1.5,
+            friction: 12.0,
+        };
+        let group_at = |time| Group {
+            start: time,
+            end: time,
+            points: vec![(time, 2.0)],
+        };
+        let anchor = 1001.5;
+        let group = group_at(1120.5);
+        let lead = [(0.0, 0.0), (701.0, 50.0), (anchor, 30.0)];
+        let speed = [
+            SpeedBump::new(&group_at(500.0), 0.0, 2.0),
+            SpeedBump::new(&group_at(701.0), 500.0, 4.0),
+        ];
+        let plan = || {
+            GroupPlan::new(
+                &spring,
+                &group,
+                anchor,
+                30.0,
+                State::resting_at((5.0, 5.0)),
+                &lead,
+                &speed,
+            )
+        };
+        let mut bounded = plan();
+        let mut full = plan();
+        full.lead = &lead;
+        full.speed = &speed;
+        assert_eq!(bounded.lead, &lead[2..]);
+        assert_eq!(bounded.speed.len(), 1);
+        for (lead_ms, rate) in [(0.0, 1.0), (40.0, 2.0)] {
+            let expected = full.try_lead(lead_ms, rate, f64::INFINITY).unwrap();
+            let actual = bounded.try_lead(lead_ms, rate, f64::INFINITY).unwrap();
+            assert_eq!(actual.end_state, expected.end_state);
+            assert_eq!(actual.error_ratio, expected.error_ratio);
+            assert_eq!(actual.knots, expected.knots);
+        }
+    }
+
+    #[test]
     fn speed_bumps_blend_on_a_log_scale() {
         let group = Group {
             start: 1000.0,
@@ -1280,6 +1333,61 @@ mod tests {
             cursor_id: "0".into(),
             time_ms,
             down,
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_trailing_cursor_groups() {
+        use std::{hint::black_box, time::Instant};
+
+        let mut cursor = CursorEvents::default();
+        let mut hovers = Vec::new();
+        let mut from = (0.2, 0.3);
+        for index in 0..200 {
+            let start = index as f64 * 3000.0;
+            let to = (
+                0.1 + (index * 17 % 79) as f64 * 0.01,
+                0.15 + (index * 41 % 71) as f64 * 0.01,
+            );
+            let mut moves = moves_along(from, to, start, 550.0);
+            moves[0].time_ms = start;
+            for movement in &mut moves[40..] {
+                movement.cursor_id = "pointer".into();
+            }
+            cursor.moves.extend(moves);
+            hovers.push(start + 385.25);
+            cursor.clicks.push(click(start + 570.5, true));
+            let dragging = index % 5 == 0;
+            from = to;
+            if dragging {
+                from = (1.0 - to.0, to.1);
+                cursor.moves.extend(
+                    moves_along(to, from, start + 600.0, 400.0)
+                        .into_iter()
+                        .skip(1),
+                );
+            }
+            cursor
+                .clicks
+                .push(click(start + if dragging { 1010.0 } else { 660.0 }, false));
+        }
+        for interaction in [true, false] {
+            let mut times = [std::time::Duration::ZERO; 5];
+            for elapsed in &mut times {
+                let start = Instant::now();
+                let timeline = build_trailing_timeline(
+                    black_box(&cursor),
+                    &cursor.moves,
+                    SPRING,
+                    interaction,
+                    &hovers,
+                );
+                *elapsed = start.elapsed();
+                black_box(timeline);
+            }
+            times.sort_unstable();
+            println!("10 min, interaction={interaction}, median {:?}", times[2]);
         }
     }
 
