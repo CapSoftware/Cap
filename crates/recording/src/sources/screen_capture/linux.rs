@@ -1311,14 +1311,14 @@ fn bgrz_frame_to_rgb(frame: &ffmpeg::frame::Video) -> anyhow::Result<image::RgbI
     if stride < row_len || data.len() < stride * (height as usize - 1) + row_len {
         bail!("The window frame is shorter than its size");
     }
-    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-    for row in data.chunks(stride).take(height as usize) {
-        for pixel in row[..row_len].chunks_exact(4) {
-            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-        }
-    }
-    image::RgbImage::from_raw(width, height, rgb)
-        .ok_or_else(|| anyhow!("The window frame could not be read"))
+    crate::screenshot::rgb_from_rgba(
+        data,
+        width as usize,
+        height as usize,
+        stride,
+        crate::screenshot::ChannelOrder::Bgra,
+    )
+    .ok_or_else(|| anyhow!("The window frame could not be read"))
 }
 
 /// A PipeWire video node to capture: the portal's remote and node, or in
@@ -7148,6 +7148,70 @@ mod wayland_window_frame_tests {
     fn frames_in_other_formats_are_not_misread() {
         let frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 2, 2);
         assert!(bgrz_frame_to_rgb(&frame).is_err());
+    }
+
+    fn patterned_bgrz(width: u32, height: u32) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, width, height);
+        for (i, byte) in frame.data_mut(0).iter_mut().enumerate() {
+            *byte = (i.wrapping_mul(2_654_435_761) >> 7) as u8;
+        }
+        frame
+    }
+
+    fn per_pixel_rgb(frame: &ffmpeg::frame::Video) -> image::RgbImage {
+        let (width, height) = (frame.width(), frame.height());
+        let row_len = width as usize * 4;
+        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+        for row in frame.data(0).chunks(frame.stride(0)).take(height as usize) {
+            for pixel in row[..row_len].chunks_exact(4) {
+                rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+            }
+        }
+        image::RgbImage::from_raw(width, height, rgb).unwrap()
+    }
+
+    #[test]
+    fn every_width_matches_the_per_pixel_conversion() {
+        for width in 1..=37 {
+            for height in [1, 2, 5] {
+                let frame = patterned_bgrz(width, height);
+                assert_eq!(
+                    bgrz_frame_to_rgb(&frame).unwrap().as_raw(),
+                    per_pixel_rgb(&frame).as_raw(),
+                    "{width}x{height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual Wayland window frame conversion benchmark"]
+    fn benchmark_wayland_frame_conversion() {
+        const PAIRS: usize = 21;
+        for (width, height) in [(3840, 2160), (2560, 1440), (1920, 1080)] {
+            let frame = patterned_bgrz(width, height);
+            assert_eq!(
+                bgrz_frame_to_rgb(&frame).unwrap().as_raw(),
+                per_pixel_rgb(&frame).as_raw()
+            );
+            let mut before = Vec::with_capacity(PAIRS);
+            let mut after = Vec::with_capacity(PAIRS);
+            for _ in 0..PAIRS {
+                let start = std::time::Instant::now();
+                std::hint::black_box(per_pixel_rgb(&frame));
+                before.push(start.elapsed());
+                let start = std::time::Instant::now();
+                std::hint::black_box(bgrz_frame_to_rgb(&frame).unwrap());
+                after.push(start.elapsed());
+            }
+            before.sort();
+            after.sort();
+            println!(
+                "{width}x{height}: per-pixel median {:?}, row conversion median {:?}",
+                before[PAIRS / 2],
+                after[PAIRS / 2]
+            );
+        }
     }
 }
 
