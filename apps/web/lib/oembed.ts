@@ -126,7 +126,9 @@ export const buildOEmbedVideo = ({
 		webUrl,
 		thumbnailVersion: video.thumbnailVersion,
 	});
-	const html = `<iframe src="${embedUrl}" width="${dimensions.width}" height="${dimensions.height}" frameborder="0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen title="Cap video player" style="border:0;width:100%;aspect-ratio:${dimensions.width}/${dimensions.height}" loading="lazy"></iframe>`;
+	const limit =
+		parsedMaxWidth || parsedMaxHeight ? `max-width:${dimensions.width}px;` : "";
+	const html = `<iframe src="${embedUrl}" width="${dimensions.width}" height="${dimensions.height}" frameborder="0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen title="Cap video player" style="border:0;width:100%;${limit}height:auto;aspect-ratio:${dimensions.width}/${dimensions.height}" loading="lazy"></iframe>`;
 
 	return {
 		version: "1.0",
