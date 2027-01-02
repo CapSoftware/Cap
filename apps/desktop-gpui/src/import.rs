@@ -1476,7 +1476,6 @@ struct ImportAudio {
     sample_rate: Option<u32>,
     frame: ffmpeg::frame::Audio,
     samples: u64,
-    /// Decoded sound that waits for the first picture's time.
     held: std::collections::VecDeque<ffmpeg::frame::Audio>,
     placement: Placement,
     was_cut: bool,
@@ -1571,11 +1570,9 @@ impl SoundStart {
     }
 }
 
-/// What is left to do before the sound can go on as it comes.
 enum Placement {
     First(SoundStart),
-    /// Sound before the picture is cut. Holds where the last one ended, for
-    /// sounds without a time of their own.
+    /// Where the last sound ended, for the next one without a time of its own.
     Cutting(SoundStart, f64),
     Done,
 }
@@ -1694,8 +1691,6 @@ impl ImportAudio {
         self.place_held(false, project_path, cancelled)
     }
 
-    /// Writes the decoded sound where the film has it: silence goes in front of
-    /// a late one, and what lies before the first picture is left out.
     fn place_held(
         &mut self,
         ended: bool,
@@ -1760,7 +1755,7 @@ impl ImportAudio {
                 }
                 if distance < 0. {
                     opus.cut_front(-distance);
-                } else if start.is_late(distance) {
+                } else {
                     opus.add_silence(distance, audio_output, check_cancelled)?;
                 }
                 self.placement = Placement::Done;
@@ -1804,7 +1799,6 @@ impl ImportAudio {
         self.stream_index.is_some() && self.samples == 0
     }
 
-    /// The sample rate, or `None` when the import has no sound.
     fn finish(mut self, audio_output_path: Option<&Path>) -> Result<Option<u32>, String> {
         let Some((mut audio_output, mut opus)) = self.output.take() else {
             return Ok(self.sample_rate);
