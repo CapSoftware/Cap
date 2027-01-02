@@ -609,6 +609,7 @@ pub fn smooth_path(points: &[[f64; 2]]) -> Vec<PathSegment> {
 
 /// The line [`smooth_path`] paints, as short straight runs, so a press is
 /// tested against the curve on screen rather than the samples between it.
+#[cfg(test)]
 pub fn smooth_path_points(points: &[[f64; 2]]) -> Vec<(f64, f64)> {
     const STEPS: u32 = 8;
     let mut at = (0., 0.);

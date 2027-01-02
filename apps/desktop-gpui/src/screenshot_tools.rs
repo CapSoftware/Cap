@@ -1782,6 +1782,43 @@ pub fn grab_for(tool: Tool, annotation: &Annotation) -> Grab {
     }
 }
 
+fn hit_smooth_path(points: &[[f64; 2]], point: (f64, f64), reach: f64) -> bool {
+    use crate::screenshot_annotations::{PathSegment, smooth_path};
+    let mut at = (0., 0.);
+    for segment in smooth_path(points) {
+        match segment {
+            PathSegment::Move { x, y } => at = (x, y),
+            PathSegment::Line { x, y } => {
+                if distance_to_segment(point, at, (x, y)) <= reach {
+                    return true;
+                }
+                at = (x, y);
+            }
+            PathSegment::Quad { cx, cy, x, y } => {
+                // A quadratic stays within its control triangle. Keep the same
+                // eight chords as the painted hit area near the pointer.
+                let within = |v: f64, a: f64, b: f64, c: f64| {
+                    let slack =
+                        reach + 8. * f64::EPSILON * (1. + a.abs().max(b.abs()).max(c.abs()));
+                    v >= a.min(b).min(c) - slack && v <= a.max(b).max(c) + slack
+                };
+                if within(point.0, at.0, cx, x) && within(point.1, at.1, cy, y) {
+                    let mut previous = at;
+                    for step in 1..=8 {
+                        let next = quad_point(at, (cx, cy), (x, y), f64::from(step) / 8.);
+                        if distance_to_segment(point, previous, next) <= reach {
+                            return true;
+                        }
+                        previous = next;
+                    }
+                }
+                at = (x, y);
+            }
+        }
+    }
+    false
+}
+
 pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
     if matches!(
         kind_of(annotation),
@@ -1806,9 +1843,7 @@ pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) ->
             {
                 return false;
             }
-            crate::screenshot_annotations::smooth_path_points(&draw_points(annotation))
-                .windows(2)
-                .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= reach)
+            hit_smooth_path(&draw_points(annotation), point, reach)
         }
         AnnotationType::Arrow => {
             crate::screenshot_annotations::hit_annotation(annotation, point, handle_size)
@@ -2422,3 +2457,60 @@ pub fn lock_axis(dx: f64, dy: f64) -> (f64, f64) {
 #[cfg(test)]
 #[path = "screenshot_tools/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    fn sampled(points: &[[f64; 2]], point: (f64, f64), reach: f64) -> bool {
+        crate::screenshot_annotations::smooth_path_points(points)
+            .windows(2)
+            .any(|p| distance_to_segment(point, p[0], p[1]) <= reach)
+    }
+    #[test]
+    fn freehand_hits_match_sampled_curves() {
+        let stroke: Vec<_> = (0..63)
+            .map(|i| [f64::from(i % 9) * 4., f64::from((i * 11) % 37)])
+            .collect();
+        for count in [0, 1, 2, 3, 8, 63] {
+            let pts = &stroke[..count];
+            for x in -2..42 {
+                for y in -2..42 {
+                    for r in [0., 1.25, 6.] {
+                        let p = (f64::from(x), f64::from(y));
+                        assert_eq!(
+                            hit_smooth_path(pts, p, r),
+                            sampled(pts, p, r),
+                            "{count} {p:?} {r}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "optimized benchmark"]
+    fn bench_freehand_hover() {
+        let stroke: Vec<_> = (0..4096)
+            .map(|i| [f64::from(i) * 0.5, (f64::from(i) / 25.).sin() * 100.])
+            .collect();
+        type Hit = fn(&[[f64; 2]], (f64, f64), f64) -> bool;
+        let run = |hit: Hit| {
+            let mut times = [std::time::Duration::ZERO; 7];
+            let mut hits = Vec::new();
+            for t in &mut times {
+                hits.clear();
+                let start = Instant::now();
+                for i in 0..64 {
+                    hits.push(hit(black_box(&stroke), (f64::from(i) * 32., 0.), 6.));
+                }
+                *t = start.elapsed();
+            }
+            times.sort_unstable();
+            eprintln!("64 pointer tests {:?}", times[3]);
+            hits
+        };
+        assert_eq!(run(sampled), run(hit_smooth_path));
+    }
+}
