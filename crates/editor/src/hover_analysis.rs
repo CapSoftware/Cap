@@ -602,13 +602,54 @@ impl HoverDetector {
         if base < 0.5 {
             return false;
         }
+        // Each shifted scan aborts as soon as its partial sum proves the mean
+        // cannot lower `best`: terms are non-negative, so the final mean is
+        // at least partial/count, and f32 rounding is monotone. The scan also
+        // stops entirely once `best` crosses the threshold, since `best` only
+        // decreases. Both keep the result identical to scanning every shift.
+        let threshold = base * SCROLL_RATIO;
         let mut best = base;
+        let (x0, x1, y0, y1) = self.probe_bounds(cx, cy);
+        let (w, h) = (self.width as i32, self.height as i32);
         for shift in (1..=self.max_shift).filter(|s| *s <= 8 || s % 2 == 0) {
             for (dx, dy) in [(0, shift), (0, -shift), (shift, 0), (-shift, 0)] {
-                best = best.min(self.mean_difference(&a.luma, &b.luma, cx, cy, dx, dy));
+                let ox0 = (x0 as i32).max(-dx);
+                let ox1 = (x1 as i32).min(w - 1 - dx);
+                let oy0 = (y0 as i32).max(-dy);
+                let oy1 = (y1 as i32).min(h - 1 - dy);
+                if ox0 > ox1 || oy0 > oy1 {
+                    continue;
+                }
+                let count = u64::from((ox1 - ox0 + 1) as u32) * u64::from((oy1 - oy0 + 1) as u32);
+                let limit = (f64::from(best) * count as f64) as u64;
+                let mut sum = 0u64;
+                let mut aborted = false;
+                'rows: for y in oy0..=oy1 {
+                    let a_row = ((y + dy) * w) as usize;
+                    let b_row = (y * w) as usize;
+                    for x in ox0..=ox1 {
+                        sum += u64::from(
+                            a.luma[a_row + (x + dx) as usize].abs_diff(b.luma[b_row + x as usize]),
+                        );
+                        if sum > limit {
+                            aborted = true;
+                            break 'rows;
+                        }
+                    }
+                }
+                if aborted {
+                    continue;
+                }
+                let mean = sum as f32 / count as f32;
+                if mean < best {
+                    best = mean;
+                }
+                if best < threshold {
+                    return true;
+                }
             }
         }
-        best < base * SCROLL_RATIO
+        best < threshold
     }
 }
 

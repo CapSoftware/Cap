@@ -289,15 +289,16 @@ fn box2x_scalar(
 }
 
 fn box2x_pixels(row0: &[u8], row1: &[u8], dst: &mut [u8], x0: usize, dw: usize) {
-    for x in x0..dw {
-        let s = x * 8;
-        let d = x * 4;
+    let src0 = &row0[x0 * 8..dw * 8];
+    let src1 = &row1[x0 * 8..dw * 8];
+    let dst = &mut dst[x0 * 4..dw * 4];
+    for (d, (a, b)) in dst
+        .chunks_exact_mut(4)
+        .zip(src0.chunks_exact(8).zip(src1.chunks_exact(8)))
+    {
         for c in 0..4 {
-            let sum = u16::from(row0[s + c])
-                + u16::from(row0[s + 4 + c])
-                + u16::from(row1[s + c])
-                + u16::from(row1[s + 4 + c]);
-            dst[d + c] = ((sum + 2) / 4) as u8;
+            let sum = u16::from(a[c]) + u16::from(a[4 + c]) + u16::from(b[c]) + u16::from(b[4 + c]);
+            d[c] = ((sum + 2) / 4) as u8;
         }
     }
 }
@@ -480,20 +481,20 @@ fn phase_taps(phase: usize) -> (usize, usize, u16, u16) {
 }
 
 fn horizontal_scalar(src: &[u8], src_w: usize, dst: &mut [u16]) {
-    let mut sx = 0usize;
-    let mut dx = 0usize;
-    while sx + 4 <= src_w {
+    let groups = src_w / 4;
+    for (d, s) in dst
+        .chunks_exact_mut(12)
+        .zip(src[..groups * 16].chunks_exact(16))
+    {
         for c in 0..4 {
-            let a = u16::from(src[sx * 4 + c]);
-            let b = u16::from(src[(sx + 1) * 4 + c]);
-            let cpx = u16::from(src[(sx + 2) * 4 + c]);
-            let d = u16::from(src[(sx + 3) * 4 + c]);
-            dst[dx + c] = 3 * a + b;
-            dst[dx + 4 + c] = 2 * b + 2 * cpx;
-            dst[dx + 8 + c] = cpx + 3 * d;
+            let a = u16::from(s[c]);
+            let b = u16::from(s[4 + c]);
+            let cpx = u16::from(s[8 + c]);
+            let dpx = u16::from(s[12 + c]);
+            d[c] = 3 * a + b;
+            d[4 + c] = 2 * b + 2 * cpx;
+            d[8 + c] = cpx + 3 * dpx;
         }
-        sx += 4;
-        dx += 12;
     }
 }
 

@@ -211,6 +211,7 @@ pub(crate) struct PreparingAudioMixer {
     position: usize,
     voice_profiles: Vec<Option<VoiceProfile>>,
     voice_enhancer: Option<(usize, VoiceEnhancer)>,
+    joins: Vec<usize>,
 }
 
 struct PreparedSpan {
@@ -231,12 +232,20 @@ impl PreparingAudioMixer {
             return Err("Preparing audio start is outside the timeline".into());
         }
         let position = (start_seconds * RATE).round() as usize;
+        let joins = sources
+            .project
+            .timeline
+            .as_ref()
+            .map_or_else(Vec::new, |timeline| {
+                crate::join_fade::hard_cut_joins(timeline, AudioData::SAMPLE_RATE)
+            });
         Ok(Self {
             voice_profiles: vec![None; clips.len()],
             voice_enhancer: None,
             sources,
             clips,
             position,
+            joins,
         })
     }
 
@@ -428,9 +437,8 @@ impl PreparingAudioMixer {
                 &mut samples,
             );
         }
-        if let Some(timeline) = self.sources.project.timeline.as_ref() {
-            let joins = crate::join_fade::hard_cut_joins(timeline, AudioData::SAMPLE_RATE);
-            crate::join_fade::apply_join_fades(&mut samples, self.position, &joins);
+        if self.sources.project.timeline.is_some() {
+            crate::join_fade::apply_join_fades(&mut samples, self.position, &self.joins);
         }
         self.sources.check_terminal()?;
         let start_frame = self.position;

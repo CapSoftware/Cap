@@ -401,10 +401,34 @@ pub fn hit_test(
     position: f64,
     secs_per_pixel: f64,
 ) -> Hit {
-    let edges = |segment: &Segment| {
+    hit_test_drawn(segments, lane, x, position, secs_per_pixel, None)
+}
+
+/// [`hit_test`] over as-drawn keyboard presses: `clippers` is
+/// [`editor_timeline::keyboard_clippers`] for `segments`, and each press's
+/// right edge is its drawn end at this zoom -- computed on the fly instead
+/// of cloning every segment with its drawn end first.
+pub fn hit_test_drawn(
+    segments: &[Segment],
+    lane: u32,
+    x: f64,
+    position: f64,
+    secs_per_pixel: f64,
+    clippers: Option<&[Option<f64>]>,
+) -> Hit {
+    let edges = |index: usize, segment: &Segment| {
+        let end = match clippers {
+            Some(clippers) => match clippers.get(index).copied().flatten() {
+                Some(clipper_start) => (clipper_start - 2.0 * secs_per_pixel)
+                    .max(segment.start + 6.0 * secs_per_pixel)
+                    .min(segment.end),
+                None => segment.end,
+            },
+            None => segment.end,
+        };
         (
             (segment.start - position) / secs_per_pixel,
-            (segment.end - position) / secs_per_pixel,
+            (end - position) / secs_per_pixel,
         )
     };
 
@@ -414,7 +438,7 @@ pub fn hit_test(
         if segment.lane != lane {
             continue;
         }
-        let (left, right) = edges(segment);
+        let (left, right) = edges(index, segment);
         if x < left || x > right {
             continue;
         }
@@ -448,7 +472,7 @@ pub fn hit_test(
         if segment.lane != lane {
             continue;
         }
-        let (left, right) = edges(segment);
+        let (left, right) = edges(index, segment);
         if (x - left).abs() <= HANDLE_HIT_PX {
             return Hit::Handle { index, start: true };
         }
@@ -464,7 +488,7 @@ pub fn hit_test(
         if segment.lane != lane {
             continue;
         }
-        let (left, right) = edges(segment);
+        let (left, right) = edges(index, segment);
         if x >= left && x <= right {
             return Hit::Body { index };
         }

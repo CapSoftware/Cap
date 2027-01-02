@@ -69,19 +69,32 @@ fn parse_color(hex: &str) -> [f32; 4] {
 }
 
 fn parse_rgb_color(hex: &str) -> Option<[f32; 4]> {
-    let color = hex.trim_start_matches('#');
-    if color.len() == 6
-        && color.is_ascii()
-        && let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&color[0..2], 16),
-            u8::from_str_radix(&color[2..4], 16),
-            u8::from_str_radix(&color[4..6], 16),
-        )
-    {
-        return Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]);
+    let bytes = hex.trim_start_matches('#').as_bytes();
+    if bytes.len() != 6 {
+        return None;
     }
+    let channel = |index: usize| {
+        let high = match bytes[index] {
+            b'+' => 0,
+            byte => hex_value(byte)?,
+        };
+        Some(high * 16 + hex_value(bytes[index + 1])?)
+    };
+    Some([
+        f32::from(channel(0)?) / 255.0,
+        f32::from(channel(2)?) / 255.0,
+        f32::from(channel(4)?) / 255.0,
+        1.0,
+    ])
+}
 
-    None
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// The block-level background behind a text box. A pill widens the side
@@ -341,17 +354,37 @@ pub fn prepare_texts(
         output_size.y as f32 / REFERENCE_HEIGHT
     };
 
-    let mut ordered = segments
-        .iter()
-        .enumerate()
-        .filter(|(index, segment)| {
-            segment.enabled
-                && !hidden_indices.contains(index)
-                && !(frame_time < segment.start || frame_time > segment.end)
-        })
-        .collect::<Vec<_>>();
-    ordered.sort_by_key(|(index, segment)| (segment.track, *index));
-    for (_, segment) in ordered {
+    let hidden_sorted: std::borrow::Cow<'_, [usize]> = if hidden_indices.is_sorted() {
+        std::borrow::Cow::Borrowed(hidden_indices)
+    } else {
+        let mut sorted = hidden_indices.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        std::borrow::Cow::Owned(sorted)
+    };
+    let visible = |index: usize, segment: &TextSegment| {
+        segment.enabled
+            && hidden_sorted.binary_search(&index).is_err()
+            && !(frame_time < segment.start || frame_time > segment.end)
+    };
+    let presorted = {
+        let mut previous: Option<u32> = None;
+        let mut sorted = true;
+        for (index, segment) in segments.iter().enumerate() {
+            if visible(index, segment) {
+                if let Some(previous_track) = previous
+                    && segment.track < previous_track
+                {
+                    sorted = false;
+                    break;
+                }
+                previous = Some(segment.track);
+            }
+        }
+        sorted
+    };
+
+    let mut push_segment = |segment: &TextSegment| {
         let center = XY::new(
             segment.center.x.clamp(0.0, 1.0),
             segment.center.y.clamp(0.0, 1.0),
@@ -390,22 +423,30 @@ pub fn prepare_texts(
 
         let opacity = segment.opacity.clamp(0.0, 1.0) * enter.alpha * exit.alpha;
         if opacity <= 0.0 {
-            continue;
+            return;
         }
 
         let reveal = enter.reveal.min(exit.reveal);
-        let cased = if segment.uppercase {
-            segment.content.to_uppercase()
+        let content = if reveal >= 1.0 {
+            if segment.uppercase {
+                segment.content.to_uppercase()
+            } else {
+                segment.content.clone()
+            }
         } else {
-            segment.content.clone()
+            let cased = if segment.uppercase {
+                segment.content.to_uppercase()
+            } else {
+                segment.content.clone()
+            };
+            reveal_content(&cased, reveal)
         };
-        let content = reveal_content(&cased, reveal);
         if content.is_empty() {
-            continue;
+            return;
         }
         let wipe = enter.wipe * exit.wipe;
         if wipe <= 0.0 {
-            continue;
+            return;
         }
         let tracking_px = (enter.tracking + exit.tracking) * font_size;
         let stroke_px = segment.stroke_width.clamp(0.0, 40.0) * height_scale;
@@ -441,6 +482,24 @@ pub fn prepare_texts(
             stagger_in: enter.stagger,
             stagger_out: exit.stagger,
         });
+    };
+
+    if presorted {
+        for (index, segment) in segments.iter().enumerate() {
+            if visible(index, segment) {
+                push_segment(segment);
+            }
+        }
+    } else {
+        let mut ordered: Vec<_> = segments
+            .iter()
+            .enumerate()
+            .filter(|(index, segment)| visible(*index, segment))
+            .collect();
+        ordered.sort_by_key(|(index, segment)| (segment.track, *index));
+        for (_, segment) in ordered {
+            push_segment(segment);
+        }
     }
 
     prepared

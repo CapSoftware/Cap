@@ -616,6 +616,21 @@ fn nv12_to_rgba_scalar(
         let uv_row_start = (row / 2) * uv_stride;
         let out_row_start = row * width * 4;
 
+        if let (Some(y_row), Some(uv_row), Some(output_row)) = (
+            y_row_start
+                .checked_add(width)
+                .and_then(|end| y_data.get(y_row_start..end)),
+            uv_row_start
+                .checked_add(width.div_ceil(2) * 2)
+                .and_then(|end| uv_data.get(uv_row_start..end)),
+            out_row_start
+                .checked_add(width * 4)
+                .and_then(|end| output.get_mut(out_row_start..end)),
+        ) {
+            nv12_convert_span(y_row, uv_row, output_row, matrix);
+            continue;
+        }
+
         for col in 0..width {
             let y_idx = y_row_start + col;
             let uv_idx = uv_row_start + (col / 2) * 2;
@@ -731,6 +746,24 @@ fn yuv420p_to_rgba_scalar(
         let y_row_start = row * y_stride;
         let uv_row_start = (row / 2) * uv_stride;
         let out_row_start = row * width * 4;
+
+        if let (Some(y_row), Some(u_row), Some(v_row), Some(output_row)) = (
+            y_row_start
+                .checked_add(width)
+                .and_then(|end| y_data.get(y_row_start..end)),
+            uv_row_start
+                .checked_add(width.div_ceil(2))
+                .and_then(|end| u_data.get(uv_row_start..end)),
+            uv_row_start
+                .checked_add(width.div_ceil(2))
+                .and_then(|end| v_data.get(uv_row_start..end)),
+            out_row_start
+                .checked_add(width * 4)
+                .and_then(|end| output.get_mut(out_row_start..end)),
+        ) {
+            yuv420p_convert_span(y_row, u_row, v_row, output_row, matrix);
+            continue;
+        }
 
         for col in 0..width {
             let y_idx = y_row_start + col;
@@ -1152,7 +1185,6 @@ fn nv12_convert_span_at(
     nv12_convert_span(y_row, uv_row, output_row, matrix);
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 fn nv12_convert_span(y_row: &[u8], uv_row: &[u8], output_row: &mut [u8], matrix: YuvMatrix) {
     for ((luma, chroma), pixels) in y_row
         .chunks(2)
@@ -1606,7 +1638,6 @@ fn yuv420p_convert_span_at(
     yuv420p_convert_span(y_row, u_row, v_row, output_row, matrix);
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 fn yuv420p_convert_span(
     y_row: &[u8],
     u_row: &[u8],
