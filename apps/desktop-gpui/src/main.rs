@@ -472,6 +472,16 @@ fn main() {
         std::process::exit(code);
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        // whisper.cpp's Metal backend otherwise keeps a thread that wakes twice
+        // a second for the rest of the process; captions run no faster with it.
+        // Set before logging starts threads.
+        unsafe {
+            std::env::set_var("GGML_METAL_NO_RESIDENCY", "1");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     if let Some(threads) = cap_utils::linux_runtime::llvmpipe_thread_count() {
         // Mesa counts host CPUs inside containers; apply the process limit before logging starts threads.

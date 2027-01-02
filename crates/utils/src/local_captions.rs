@@ -15,8 +15,9 @@ pub fn ensure_whisper_cpu_support() -> Result<(), &'static str> {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 fn validate_whisper_cpu_features(avx2: bool, fma: bool, f16c: bool) -> Result<(), &'static str> {
-    // whisper-rs-sys 0.9.0 compiles its x86 engine with these instructions;
-    // entering that native code on an older CPU raises an uncatchable SIGILL.
+    // `apps/desktop-gpui/.cargo/config.toml` pins whisper.cpp's x86 engine to
+    // these instructions; entering that code on an older CPU raises an
+    // uncatchable SIGILL.
     if avx2 && fma && f16c {
         Ok(())
     } else {
