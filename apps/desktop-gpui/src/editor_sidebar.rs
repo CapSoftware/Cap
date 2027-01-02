@@ -65,6 +65,7 @@ use crate::{
 
 mod animated_gradient;
 mod cursor;
+mod green_screen;
 mod input_sounds;
 
 pub(crate) use input_sounds::InputSoundSlider;
@@ -761,9 +762,10 @@ pub enum ColorTarget {
     GradientTo,
     AnimatedGradientStop(usize),
     BorderColor,
-    /// The click ripple's ring colour, the one `[u8; 3]` target outside the
-    /// background tab.
+    /// The click ripple's ring colour, one of the two `[u8; 3]` targets
+    /// outside the background tab.
     CursorRipple,
+    ChromaKey,
     CaptionColor,
     CaptionBackground,
     CaptionHighlight,
@@ -793,6 +795,7 @@ impl ColorTarget {
                 | Self::AnimatedGradientStop(_)
                 | Self::BorderColor
                 | Self::CursorRipple
+                | Self::ChromaKey
         )
     }
 }
@@ -860,6 +863,9 @@ pub struct SidebarState {
     pub cursor_physics_open: CollapsibleState,
     /// The click-ripple settings, revealed by their own toggle.
     pub cursor_ripple_open: CollapsibleState,
+    pub green_screen_open: CollapsibleState,
+    pub(crate) key_color_not_found: bool,
+    key_pick_generation: u64,
     /// The style picker's rasterised cursor art, keyed by shape and the device
     /// pixel box it was drawn for. A `BTreeMap` because `CursorShape` is `Ord`
     /// but not `Hash`.
@@ -963,6 +969,9 @@ impl SidebarState {
             camera_shadow_open: CollapsibleState::new(false),
             cursor_physics_open: CollapsibleState::new(!config.cursor.raw),
             cursor_ripple_open: CollapsibleState::new(config.cursor.ripple.enabled),
+            green_screen_open: CollapsibleState::new(config.camera.active_chroma_key().is_some()),
+            key_color_not_found: false,
+            key_pick_generation: 0,
             cursor_previews: std::cell::RefCell::new(BTreeMap::new()),
             cursor_scale: 2.,
             panel_sections: std::cell::RefCell::new(HashMap::new()),
@@ -1249,7 +1258,11 @@ impl EditorWindow {
         }
         // An edit lands on the real project, never on a look being previewed.
         self.end_look_preview(cx);
-        self.end_color_history();
+        if reason != "camera-green-screen-color"
+            || self.sidebar.color_target != Some(ColorTarget::ChromaKey)
+        {
+            self.end_color_history();
+        }
         if !self.apply_control_change(change) {
             return;
         }
@@ -1871,6 +1884,7 @@ impl EditorWindow {
                     .map_or(UI_BORDER_FALLBACK.color, |border| border.color),
             ),
             ColorTarget::CursorRipple => Some(project.cursor.ripple.color),
+            ColorTarget::ChromaKey => project.camera.chroma_key.map(|key| key.color),
             _ => self.hex_string_for(target).and_then(|hex| {
                 hex_to_rgb(&hex).map(|rgba| [rgba[0] as u16, rgba[1] as u16, rgba[2] as u16])
             }),
@@ -1937,16 +1951,20 @@ impl EditorWindow {
         if target.is_hex_string() {
             return self.set_hex_color(target, color, window, cx);
         }
-        // The one `[u8; 3]` target that does not live under `background`, so
-        // it takes the general fan-out rather than `edit_background`.
-        if target == ColorTarget::CursorRipple {
-            return self.edit_project("cursor-ripple-color", window, cx, move |project| {
-                if project.cursor.ripple.color == color {
-                    return false;
-                }
-                project.cursor.ripple.color = color;
-                true
-            });
+        // The `[u8; 3]` targets that do not live under `background` take the
+        // general fan-out rather than `edit_background`.
+        match target {
+            ColorTarget::CursorRipple => {
+                return self.edit_project("cursor-ripple-color", window, cx, move |project| {
+                    if project.cursor.ripple.color == color {
+                        return false;
+                    }
+                    project.cursor.ripple.color = color;
+                    true
+                });
+            }
+            ColorTarget::ChromaKey => return self.set_key_color(color, window, cx),
+            _ => {}
         }
         self.edit_background(
             "color",
@@ -5359,6 +5377,7 @@ impl EditorWindow {
         self.end_field_edit(cx);
         self.close_color_picker(cx);
         self.sidebar.menu = None;
+        self.sidebar.cancel_key_pick();
         self.sidebar.style_target = Some((index, group));
         self.sidebar.tab = match group {
             StyleGroup::Background => SidebarTab::Background,
@@ -5429,6 +5448,7 @@ impl EditorWindow {
                                 this.end_field_edit(cx);
                                 this.close_color_picker(cx);
                                 this.sidebar.menu = None;
+                                this.sidebar.cancel_key_pick();
                                 this.sidebar.style_target = None;
                                 this.ensure_preview(window, cx);
                                 cx.notify();

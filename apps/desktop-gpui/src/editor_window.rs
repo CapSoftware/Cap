@@ -164,7 +164,7 @@ fn mouse_wheel_lines(delta: &gpui::ScrollDelta) -> bool {
 
 /// The last frame a paused request renders; later requests are clamped to it
 /// (`EditorInstance::spawn_preview_renderer`).
-fn last_preview_frame(duration: f64) -> Option<u32> {
+pub(crate) fn last_preview_frame(duration: f64) -> Option<u32> {
     if duration <= 0.0 {
         return None;
     }
@@ -3269,6 +3269,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sidebar.cancel_key_pick();
         self.sidebar.style_target = None;
         self.sidebar.menu = None;
         self.selection = None;
@@ -3983,6 +3984,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sidebar.cancel_key_pick();
         self.sidebar.style_target = None;
         self.sidebar.menu = None;
         self.text_menu = None;
@@ -6269,6 +6271,7 @@ impl EditorWindow {
             self.close_color_picker(cx);
             self.sidebar.menu = None;
             dismiss_indexed_sidebar_menu(&mut self.sidebar.menu);
+            self.sidebar.cancel_key_pick();
             self.sidebar.style_target = None;
             self.sidebar.scroll.set_offset(gpui::point(px(0.), px(0.)));
             self.follow_camera3d_look(selection.as_ref());
@@ -15710,6 +15713,7 @@ impl Render for EditorWindow {
             this.prepare_sidebar_fields(window, cx);
             this.prepare_animated_gradient_fields(window, cx);
             this.prepare_cursor_fields(window, cx);
+            this.prepare_green_screen_fields(window, cx);
             this.sync_hex_inputs(window, cx);
             this.sync_picker_hex(window, cx);
         });
