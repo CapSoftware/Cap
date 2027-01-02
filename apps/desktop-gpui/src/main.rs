@@ -517,7 +517,6 @@ fn main() {
     }
 
     startup::begin(init_logging());
-    failure_points::configure();
     crash_capture::install(&diagnostics::logs_dir());
     #[cfg(target_os = "linux")]
     if let Some(wayland_display) = stale_wayland_display {
@@ -528,6 +527,7 @@ fn main() {
     }
 
     single_instance::acquire();
+    failure_points::configure();
     #[cfg(target_os = "linux")]
     {
         app_sounds::prepare_output();
