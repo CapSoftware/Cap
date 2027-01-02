@@ -1,6 +1,7 @@
 use std::{
+    collections::HashMap,
     fs::{self, File},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         LazyLock, Mutex, PoisonError,
         atomic::{AtomicI64, Ordering},
@@ -9,10 +10,10 @@ use std::{
 
 use cap_nano_metal::{Model, Transcript};
 use cap_project::CaptionWord;
-use sha2::{Digest, Sha256};
 
 use super::{
-    MeetingRetry, NANO_MODEL, fetch, model_path, set_download_progress, supports_nano, tr,
+    FileStamp, MeetingRetry, NANO_MODEL, fetch, model_path, set_download_progress, sha256,
+    supports_nano, tr,
 };
 
 const RELEASE: &str = "https://github.com/CapSoftware/transcription-models/releases/download/cohere-transcribe-2.0-nano-metal-v1";
@@ -41,6 +42,18 @@ const FILES: &[(&str, u64, &str)] = &[
 
 static CONTEXT: LazyLock<Mutex<Option<Result<Model, String>>>> = LazyLock::new(|| Mutex::new(None));
 
+const VERIFIED_CACHE_MIN_BYTES: u64 = 16 * 1024 * 1024;
+
+static VERIFIED_FILES: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, String)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) fn clear_verified_cache() {
+    VERIFIED_FILES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
 fn file_len(path: &Path) -> Option<u64> {
     fs::symlink_metadata(path)
         .ok()
@@ -54,15 +67,68 @@ pub(super) fn installed(dir: &Path) -> bool {
         .all(|(name, size, _)| file_len(&dir.join(name)) == Some(*size))
 }
 
-fn verified(path: &Path, size: u64, expected: &str) -> bool {
-    if file_len(path) != Some(size) {
+fn verified_with_cache(path: &Path, size: u64, expected: &str, min_cache_bytes: u64) -> bool {
+    let Some(stamp) = FileStamp::read_regular(path) else {
         return false;
+    };
+    if stamp.len != size {
+        return false;
+    }
+    let cacheable = size >= min_cache_bytes;
+    if cacheable {
+        let guard = VERIFIED_FILES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.get(path).is_some_and(|(cached_stamp, cached_hash)| {
+            *cached_stamp == stamp && cached_hash == expected
+        }) {
+            return true;
+        }
     }
     let Ok(mut file) = File::open(path) else {
         return false;
     };
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).is_ok() && format!("{:x}", hash.finalize()) == expected
+    if file
+        .metadata()
+        .ok()
+        .map(|meta| FileStamp::from_metadata(&meta))
+        != Some(stamp)
+    {
+        return false;
+    }
+    let mut hasher = sha256::Hasher::new();
+    if hasher.update_file(&mut file).is_err() {
+        return false;
+    }
+    let actual = hasher.finalize_hex();
+    if actual != expected {
+        if cacheable {
+            VERIFIED_FILES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(path);
+        }
+        return false;
+    }
+    if cacheable
+        && stamp.is_settled()
+        && file
+            .metadata()
+            .ok()
+            .map(|meta| FileStamp::from_metadata(&meta))
+            == Some(stamp)
+        && FileStamp::read_regular(path) == Some(stamp)
+    {
+        VERIFIED_FILES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_path_buf(), (stamp, actual));
+    }
+    true
+}
+
+fn verified(path: &Path, size: u64, expected: &str) -> bool {
+    verified_with_cache(path, size, expected, VERIFIED_CACHE_MIN_BYTES)
 }
 
 fn load(dir: &Path) -> Result<Model, String> {
@@ -321,6 +387,7 @@ pub(super) async fn download() -> Result<(), String> {
     }
     let _guard = super::lock_transcription_worker_slot();
     release();
+    clear_verified_cache();
     install(&staging, &dir)?;
     super::hub().nano_load_failed = false;
     Ok(())
@@ -511,6 +578,74 @@ mod tests {
         fs::remove_file(dir.path().join("vocab.json")).unwrap();
         assert!(!installed(dir.path()));
         assert_eq!(FILES.iter().map(|x| x.1).sum::<u64>(), 485_747_810);
+    }
+
+    #[test]
+    fn verified_cache_memoizes_unchanged_files_and_catches_corruption() {
+        use std::{
+            io::{Seek, SeekFrom, Write},
+            time::{Duration, SystemTime},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("weights.bin");
+        let mut payload = vec![0u8; 64 * 1024 + 137];
+        for (i, byte) in payload.iter_mut().enumerate() {
+            *byte = ((i * 31 + 17) & 0xff) as u8;
+        }
+        fs::write(&path, &payload).unwrap();
+        let expected = super::super::sha256::file_hex(&path).unwrap();
+        let size = payload.len() as u64;
+
+        clear_verified_cache();
+        if let Some(past) = SystemTime::now().checked_sub(Duration::from_secs(5)) {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(past)
+                .unwrap();
+        }
+        assert!(verified_with_cache(&path, size, &expected, 1));
+        assert!(
+            VERIFIED_FILES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&path)
+        );
+        assert!(verified_with_cache(&path, size, &expected, 1));
+        assert!(!verified_with_cache(&path, size + 1, &expected, 1));
+        assert!(!verified_with_cache(
+            &path,
+            size,
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            1
+        ));
+
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(4096)).unwrap();
+        file.write_all(&[payload[4096] ^ 0xff]).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        assert!(
+            !verified_with_cache(&path, size, &expected, 1),
+            "in-place 1-byte corruption must invalidate the memo and fail"
+        );
+        assert!(
+            !VERIFIED_FILES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&path)
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("weights-link.bin");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            let corrupted_hash = super::super::sha256::file_hex(&path).unwrap();
+            assert!(!verified_with_cache(&link, size, &corrupted_hash, 1));
+        }
+        clear_verified_cache();
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

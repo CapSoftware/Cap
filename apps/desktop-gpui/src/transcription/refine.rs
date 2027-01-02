@@ -18,11 +18,11 @@ use cap_project::{CaptionSegment, CaptionWord, ProjectConfiguration};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    REFINEMENT_THREADS, TUNING, TranscriptionAudioOffset, Tuning, VerbatimOptions, align,
-    aligns_words_in, caption_segments_from_groups, finish_words_tuned,
+    TUNING, TranscriptionAudioOffset, Tuning, VerbatimOptions, align, aligns_words_in,
+    caption_segments_from_groups, clear_recent_transcription_audio_for, finish_words_tuned,
     invalidate_whisper_cache_for_path, is_parakeet_model, load_word_aligner,
-    lock_transcription_worker_slot, model_files_present, model_path, read_wav_16k_mono,
-    restore_source_timestamps, with_transcription_audio,
+    lock_transcription_worker_slot, model_files_present, model_path, restore_source_timestamps,
+    take_or_extract_transcription_samples,
 };
 
 const REQUEST_FILE: &str = "caption-refinement.json";
@@ -76,6 +76,7 @@ pub fn refinement_request(project_path: &Path) -> Option<RefinementRequest> {
 }
 
 pub fn clear_refinement_request(project_path: &Path) {
+    clear_recent_transcription_audio_for(project_path);
     let path = request_path(project_path);
     if let Err(error) = std::fs::remove_file(&path)
         && error.kind() != std::io::ErrorKind::NotFound
@@ -392,72 +393,70 @@ pub fn refine_blocking(
         recover_speech: is_parakeet_model(model),
         ..VerbatimOptions::default()
     };
-    let segments = with_transcription_audio(
-        project_path,
-        &ranges,
-        recording_durations,
-        stop,
-        |audio_path, offsets| {
-            let samples = read_wav_16k_mono(audio_path)?;
-            let groups = input
+    let audio =
+        take_or_extract_transcription_samples(project_path, &ranges, recording_durations, stop)?;
+    let samples = &audio.samples;
+    let offsets = &audio.offsets;
+    let groups = input
+        .iter()
+        .filter(|segment| !segment.words.is_empty())
+        .map(|segment| {
+            segment
+                .words
                 .iter()
-                .filter(|segment| !segment.words.is_empty())
-                .map(|segment| {
-                    segment
-                        .words
-                        .iter()
-                        .map(|word| {
-                            Some(CaptionWord {
-                                text: word.text.clone(),
-                                start: to_concatenated_time(word.start, offsets)?,
-                                end: to_concatenated_time(word.end, offsets)?,
-                            })
-                        })
-                        .collect::<Option<Vec<_>>>()
+                .map(|word| {
+                    Some(CaptionWord {
+                        text: word.text.clone(),
+                        start: to_concatenated_time(word.start, offsets)?,
+                        end: to_concatenated_time(word.end, offsets)?,
+                    })
                 })
                 .collect::<Option<Vec<_>>>()
-                .ok_or("The captions no longer match the transcribed audio")?;
-            let recover = |words: &mut Vec<CaptionWord>| {
-                #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-                if is_parakeet_model(model) {
-                    super::invalidate_parakeet_cache_for_dir(&model_file);
-                    match super::load_parakeet(
-                        &model_file.to_string_lossy(),
-                        Some(REFINEMENT_THREADS),
-                    ) {
-                        Ok(mut parakeet) => super::recover_unheard_speech(
-                            &samples,
-                            words,
-                            &mut parakeet,
-                            options.parakeet_subword_words,
-                            stop,
-                        ),
-                        Err(error) => tracing::warn!("Skipping speech recovery: {error}"),
-                    }
-                }
-                #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-                let _ = (words, is_parakeet_model(model));
-            };
-            let aligner = || {
-                invalidate_whisper_cache_for_path(&model_file);
-                load_word_aligner(runtime.as_ref())
-            };
-            let pass = Pass {
-                samples: &samples,
-                language: &request.language,
-                options: &options,
-                tuning: &TUNING,
-                stop,
-            };
-            let corrector = super::caption_corrector();
-            Ok(
-                refine_groups(&pass, groups, recover, aligner).map(|mut groups| {
-                    super::spell_caption_groups(&corrector, &mut groups);
-                    keep_caption_identities(input, groups, &request.language, offsets)
-                }),
-            )
-        },
-    )?;
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("The captions no longer match the transcribed audio")?;
+    let recover = |words: &mut Vec<CaptionWord>| {
+        #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+        if is_parakeet_model(model) {
+            let spans = super::unheard_speech_spans(samples, words, stop);
+            if spans.is_empty() {
+                return;
+            }
+            if let Err(error) =
+                super::with_refinement_parakeet(&model_file.to_string_lossy(), |parakeet| {
+                    super::recover_unheard_spans(
+                        samples,
+                        words,
+                        parakeet,
+                        &spans,
+                        options.parakeet_subword_words,
+                        stop,
+                    );
+                })
+            {
+                tracing::warn!("Skipping speech recovery: {error}");
+            }
+        }
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        let _ = (words, is_parakeet_model(model));
+    };
+    let aligner = || {
+        invalidate_whisper_cache_for_path(&model_file);
+        super::release_idle_parakeet_for_aligner();
+        load_word_aligner(runtime.as_ref())
+    };
+    let pass = Pass {
+        samples,
+        language: &request.language,
+        options: &options,
+        tuning: &TUNING,
+        stop,
+    };
+    let corrector = super::caption_corrector();
+    let segments = refine_groups(&pass, groups, recover, aligner).map(|mut groups| {
+        super::spell_caption_groups(&corrector, &mut groups);
+        keep_caption_identities(input, groups, &request.language, offsets)
+    });
     Ok(segments
         .filter(|segments| !segments.is_empty())
         .map(|segments| RefinedCaptions::new(input, segments)))
@@ -655,5 +654,241 @@ mod tests {
         let retimed = match_retimes(&input, &refined);
         assert_eq!(retimed[&word_key(&input[0].words[0])], (1.02, 1.2));
         assert_eq!(retimed[&word_key(&input[0].words[1])], (1.45, 1.6));
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    fn synthetic_speech(seconds: f64, spans: &[(f64, f64)]) -> Vec<f32> {
+        let rate = 16_000.0;
+        let mut seed = 0x2545_f491_u32;
+        (0..(seconds * rate) as usize)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let hiss = (seed as f32 / u32::MAX as f32 - 0.5) * 0.002;
+                let t = i as f64 / rate;
+                let voiced = spans.iter().any(|(a, b)| t >= *a && t < *b);
+                hiss + if voiced {
+                    (t * 180.0 * std::f64::consts::TAU).sin() as f32 * 0.4
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    #[test]
+    fn no_unheard_gaps_skips_parakeet_eviction_and_reload() {
+        use std::sync::{Arc, Mutex};
+
+        let samples = synthetic_speech(3.0, &[(0.5, 1.0), (1.5, 2.0)]);
+        let mut words = vec![word("so", 0.5, 1.0), word("yes", 1.5, 2.0)];
+        let stop = AtomicBool::new(false);
+        let warm_model = Arc::new(Mutex::new("warm-best"));
+        let cache = Mutex::new(Some(super::super::CachedParakeet {
+            model_dir: "/models/parakeet-best".to_string(),
+            model: Arc::clone(&warm_model),
+        }));
+        let mut loads = 0usize;
+        let mut warm_uses = 0usize;
+
+        let spans = super::super::unheard_speech_spans(&samples, &words, &stop);
+        assert!(spans.is_empty());
+        if !spans.is_empty() {
+            let _ = super::super::with_refinement_parakeet_from(
+                &cache,
+                "/models/parakeet-best",
+                0,
+                || {
+                    loads += 1;
+                    Ok("cold-best")
+                },
+                || warm_uses += 1,
+                || {},
+                |_| {},
+            );
+        }
+
+        assert_eq!(loads, 0);
+        assert_eq!(warm_uses, 0);
+        let guard = cache.lock().unwrap();
+        let cached = guard.as_ref().expect("warm cache must stay intact");
+        assert!(Arc::ptr_eq(&cached.model, &warm_model));
+        assert_eq!(words.len(), 2);
+        words.clear();
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    #[test]
+    fn warm_parakeet_reuse_matches_cold_recovery_and_respects_mismatch_and_cancel() {
+        use std::sync::{Arc, Mutex};
+
+        let samples = synthetic_speech(5.0, &[(0.5, 1.0), (1.5, 2.0), (2.6, 4.2)]);
+        let initial = vec![word("so", 0.5, 1.0)];
+        let decode_fake = |tag: &&str, range: Range<usize>| -> Result<Vec<CaptionWord>, String> {
+            assert!(!tag.is_empty());
+            let start = range.start as f32 / 16_000.0;
+            let end = range.end as f32 / 16_000.0;
+            if end - start < 1.0 {
+                Ok(vec![word("um", start + 0.05, end - 0.05)])
+            } else {
+                Ok(vec![
+                    word("missing", start + 0.1, start + 0.5),
+                    word("phrase", start + 0.6, start + 1.1),
+                ])
+            }
+        };
+
+        let stop = AtomicBool::new(false);
+        let spans = super::super::unheard_speech_spans(&samples, &initial, &stop);
+        assert_eq!(spans.len(), 2);
+
+        let warm_model = Arc::new(Mutex::new("warm-best"));
+        let warm_cache = Mutex::new(Some(super::super::CachedParakeet {
+            model_dir: "/models/parakeet-best".to_string(),
+            model: Arc::clone(&warm_model),
+        }));
+        let mut warm_words = initial.clone();
+        let mut warm_loads = 0usize;
+        let mut warm_used = 0usize;
+        let mut warm_scheduled = 0usize;
+        let (_, reused) = super::super::with_refinement_parakeet_from(
+            &warm_cache,
+            "/models/parakeet-best",
+            0,
+            || {
+                warm_loads += 1;
+                Ok("cold-best")
+            },
+            || warm_used += 1,
+            || warm_scheduled += 1,
+            |model| {
+                super::super::recover_unheard_spans_with(
+                    &samples,
+                    &mut warm_words,
+                    &spans,
+                    &stop,
+                    |range| decode_fake(model, range),
+                );
+            },
+        )
+        .unwrap();
+        assert!(reused);
+        assert_eq!((warm_loads, warm_used, warm_scheduled), (0, 1, 1));
+        assert!(Arc::ptr_eq(
+            &warm_cache.lock().unwrap().as_ref().unwrap().model,
+            &warm_model
+        ));
+
+        let cold_cache: Mutex<Option<super::super::CachedParakeet<&str>>> = Mutex::new(None);
+        let mut cold_words = initial.clone();
+        let mut cold_loads = 0usize;
+        let (_, reused_cold) = super::super::with_refinement_parakeet_from(
+            &cold_cache,
+            "/models/parakeet-best",
+            0,
+            || {
+                cold_loads += 1;
+                Ok("cold-best")
+            },
+            || panic!("cold cache must not call on_warm_use"),
+            || panic!("cold cache must not call on_warm_done"),
+            |model| {
+                super::super::recover_unheard_spans_with(
+                    &samples,
+                    &mut cold_words,
+                    &spans,
+                    &stop,
+                    |range| decode_fake(model, range),
+                );
+            },
+        )
+        .unwrap();
+        assert!(!reused_cold);
+        assert_eq!(cold_loads, 1);
+        assert!(cold_cache.lock().unwrap().is_none());
+        assert_eq!(warm_words.len(), cold_words.len());
+        for (a, b) in warm_words.iter().zip(&cold_words) {
+            assert!(same_word(a, b));
+        }
+
+        let mut mismatch_loads = 0usize;
+        let (_, reused_mismatch) = super::super::with_refinement_parakeet_from(
+            &warm_cache,
+            "/models/parakeet-best-max",
+            0,
+            || {
+                mismatch_loads += 1;
+                Ok("cold-best-max")
+            },
+            || panic!("mismatched model path must not reuse warm cache"),
+            || panic!("mismatched model path must not schedule warm release"),
+            |model| assert_eq!(*model, "cold-best-max"),
+        )
+        .unwrap();
+        assert!(!reused_mismatch);
+        assert_eq!(mismatch_loads, 1);
+        assert!(
+            warm_cache.lock().unwrap().is_none(),
+            "idle mismatched warm cache is evicted before cold load"
+        );
+
+        let meeting_model = Arc::new(Mutex::new("meeting-best"));
+        let meeting_cache = Mutex::new(Some(super::super::CachedParakeet {
+            model_dir: "/models/parakeet-best".to_string(),
+            model: Arc::clone(&meeting_model),
+        }));
+        let mut scheduled_during_meeting = 0usize;
+        let (_, reused_during_meeting) = super::super::with_refinement_parakeet_from(
+            &meeting_cache,
+            "/models/parakeet-best",
+            1,
+            || panic!("matching warm cache should be reused during meeting"),
+            || {},
+            || scheduled_during_meeting += 1,
+            |_| {},
+        )
+        .unwrap();
+        assert!(reused_during_meeting);
+        assert_eq!(scheduled_during_meeting, 0);
+
+        let (_, reused_other_during_meeting) = super::super::with_refinement_parakeet_from(
+            &meeting_cache,
+            "/models/parakeet-best-max",
+            1,
+            || Ok("local-best-max"),
+            || panic!("mismatched model must not reuse"),
+            || panic!("mismatched model must not schedule"),
+            |_| {},
+        )
+        .unwrap();
+        assert!(!reused_other_during_meeting);
+        assert!(
+            Arc::ptr_eq(
+                &meeting_cache.lock().unwrap().as_ref().unwrap().model,
+                &meeting_model
+            ),
+            "active meeting model must stay cached"
+        );
+
+        let cancelled = AtomicBool::new(true);
+        assert!(super::super::unheard_speech_spans(&samples, &initial, &cancelled).is_empty());
+
+        let stop_mid = AtomicBool::new(false);
+        let mut decoded_chunks = 0usize;
+        let mut partial_words = initial;
+        super::super::recover_unheard_spans_with(
+            &samples,
+            &mut partial_words,
+            &spans,
+            &stop_mid,
+            |range| {
+                decoded_chunks += 1;
+                stop_mid.store(true, Ordering::Relaxed);
+                decode_fake(&"warm-best", range)
+            },
+        );
+        assert_eq!(decoded_chunks, 1);
     }
 }
