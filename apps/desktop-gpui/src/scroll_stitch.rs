@@ -367,8 +367,8 @@ impl Search<'_> {
             let mut lines: Vec<(u64, usize)> = (self.start..self.end)
                 .map(|i| (key(signature, i), i))
                 .collect();
-            lines.sort_unstable();
-            let mut unique = Vec::with_capacity(lines.len());
+            lines.sort_unstable_by_key(|&(hash, _)| hash);
+            let mut kept = 0;
             let mut i = 0;
             while i < lines.len() {
                 let mut j = i + 1;
@@ -376,11 +376,13 @@ impl Search<'_> {
                     j += 1;
                 }
                 if j == i + 1 {
-                    unique.push(lines[i]);
+                    lines[kept] = lines[i];
+                    kept += 1;
                 }
                 i = j;
             }
-            unique
+            lines.truncate(kept);
+            lines
         };
         let prev = unique(self.prev);
         let cur = unique(self.cur);
@@ -2589,6 +2591,57 @@ mod tests {
             }
         }
         assert_eq!(stitcher.length(), 500 + 90 * 10);
+    }
+
+    #[test]
+    fn repeated_lines_on_either_side_do_not_vote() {
+        let page = Page::new(180, 40, 17);
+        let view = Viewport {
+            page: &page,
+            height: 6,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut prev = Signature::of(&view.frame(0));
+        let mut cur = Signature::of(&view.frame(1));
+        prev.hashes = vec![9, 8, 8, 1, 3, 7];
+        cur.hashes = vec![7, 3, 9, 3, 8, 1];
+        let search = Search {
+            prev: &prev,
+            cur: &cur,
+            start: 0,
+            end: 6,
+        };
+        assert_eq!(search.unique_shifts(), [-2, 5, -2]);
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_stitch_unique() {
+        let page = Page::new(180, 4000, 17);
+        let view = Viewport {
+            page: &page,
+            height: 2160,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let prev = Signature::of(&view.frame(0));
+        let cur = Signature::of(&view.frame(360));
+        let search = Search {
+            prev: &prev,
+            cur: &cur,
+            start: 0,
+            end: 2160,
+        };
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(search.unique_shifts());
+            *sample = start.elapsed().as_micros();
+            assert!(!result.is_empty());
+            assert!(result.iter().all(|&shift| shift == 360));
+        }
+        samples.sort_unstable();
+        eprintln!("stitch_unique {} us", samples[10]);
     }
 
     #[test]
