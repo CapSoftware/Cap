@@ -1,0 +1,33 @@
+{
+	"version": "0.7.1",
+	"description": "Screen recorder and video editor",
+	"homepage": "https://cap.so/",
+	"license": {
+		"identifier": "AGPL-3.0-only",
+		"url": "https://github.com/CapSoftware/Cap/blob/main/LICENSE"
+	},
+	"architecture": {
+		"64bit": {
+			"url": "https://cdn.crabnebula.app/asset/01M9R1RMG862NX0XWE7WR9399X#/setup.exe",
+			"hash": "77f0b5de95efb23d38b27453eb356172469c601aad5d7fa7b9e05cf94813b818"
+		}
+	},
+	"pre_install": [
+		"if ($global) { throw 'Cap supports per-user installation only.' }",
+		"if (Test-Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Cap') { throw 'Uninstall the existing Cap installation before installing with Scoop.' }"
+	],
+	"installer": {
+		"file": "setup.exe",
+		"args": ["/S", "/D=$dir"]
+	},
+	"uninstaller": {
+		"file": "uninstall.exe",
+		"args": ["/S"]
+	},
+	"notes": "Use scoop update cap for upgrades. Updating inside Cap changes the installed files without updating Scoop's version record.",
+	"bin": "cap-cli.exe",
+	"checkver": {
+		"github": "https://github.com/CapSoftware/Cap",
+		"regex": "releases/tag/cap-v([\\d.]+)"
+	}
+}
