@@ -426,11 +426,7 @@ impl InputSounds {
                     frame[1] = add_under_ceiling(frame[1], sample * voice.right);
                 }
             } else {
-                for (index, frame) in out.chunks_exact_mut(2).enumerate() {
-                    let sample = cubic(samples, (first_frame + index) as f32 * voice.step);
-                    frame[0] = add_under_ceiling(frame[0], sample * voice.left);
-                    frame[1] = add_under_ceiling(frame[1], sample * voice.right);
-                }
+                mix_pitched(samples, first_frame, voice, out);
             }
         }
     }
@@ -569,9 +565,55 @@ fn cubic(samples: &[f32], position: f32) -> f32 {
     let t = position - index as f32;
     let at = |offset: isize| samples[(index as isize + offset).clamp(0, last as isize) as usize];
     let (p0, p1, p2, p3) = (at(-1), at(0), at(1), at(2));
+    interpolate([p0, p1, p2, p3], t)
+}
+
+fn interpolate([p0, p1, p2, p3]: [f32; 4], t: f32) -> f32 {
     p1 + 0.5
         * t
         * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
+}
+
+fn cubic_four(samples: &[f32], first_frame: usize, step: f32) -> [f32; 4] {
+    let positions = [0, 1, 2, 3].map(|i| (first_frame + i) as f32 * step);
+    let indices = positions.map(|p| p as u32);
+    let taps = indices.map(|i| {
+        samples
+            .get((i as usize).wrapping_sub(1)..)?
+            .first_chunk::<4>()
+    });
+    let [Some(a), Some(b), Some(c), Some(d)] = taps else {
+        return positions.map(|p| cubic(samples, p));
+    };
+    let taps = [a, b, c, d];
+    [0, 1, 2, 3].map(|i| interpolate(*taps[i], positions[i] - indices[i] as f32))
+}
+
+fn mix_pitched(samples: &[f32], first_frame: usize, voice: &Voice, out: &mut [f32]) {
+    let (groups, tail) = out.as_chunks_mut::<8>();
+    for (group, dest) in groups.iter_mut().enumerate() {
+        let values = cubic_four(samples, first_frame + group * 4, voice.step);
+        let gains = [voice.left, voice.right];
+        let sound: [f32; 8] = std::array::from_fn(|i| values[i / 2] * gains[i % 2]);
+        let mixed: [f32; 8] = std::array::from_fn(|i| dest[i] + sound[i]);
+        // Evaluate every lane so the common, unclipped case can vectorize.
+        if mixed
+            .iter()
+            .fold(true, |under, s| under & (s.abs() <= SOUND_CEILING_KNEE))
+        {
+            *dest = mixed;
+        } else {
+            for (value, sound) in dest.iter_mut().zip(sound) {
+                *value = add_under_ceiling(*value, sound);
+            }
+        }
+    }
+    let first_frame = first_frame + groups.len() * 4;
+    for (index, frame) in tail.chunks_exact_mut(2).enumerate() {
+        let sample = cubic(samples, (first_frame + index) as f32 * voice.step);
+        frame[0] = add_under_ceiling(frame[0], sample * voice.left);
+        frame[1] = add_under_ceiling(frame[1], sample * voice.right);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
