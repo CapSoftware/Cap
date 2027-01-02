@@ -322,6 +322,27 @@ pub struct ScreenCaptureConfig<TCaptureFormat: ScreenCaptureFormat> {
 }
 
 fn constrain_capture_size(size: PhysicalSize, max_size: Option<(u32, u32)>) -> PhysicalSize {
+    let constrained = constrained_capture_size(size, max_size);
+    if let Some((max_width, max_height)) = max_size
+        && (size.width() as u32 > max_width || size.height() as u32 > max_height)
+    {
+        tracing::info!(
+            input_width = size.width() as u32,
+            input_height = size.height() as u32,
+            output_width = constrained.width() as u32,
+            output_height = constrained.height() as u32,
+            max_width,
+            max_height,
+            "Screen capture input constrained for camera recording"
+        );
+    }
+    constrained
+}
+
+pub(crate) fn constrained_capture_size(
+    size: PhysicalSize,
+    max_size: Option<(u32, u32)>,
+) -> PhysicalSize {
     let width = size.width() as u32;
     let height = size.height() as u32;
     let Some((max_width, max_height)) = max_size else {
@@ -337,16 +358,6 @@ fn constrain_capture_size(size: PhysicalSize, max_size: Option<(u32, u32)>) -> P
     let scale = width_scale.min(height_scale);
     let constrained_width = ensure_even((width as f64 * scale).round() as u32);
     let constrained_height = ensure_even((height as f64 * scale).round() as u32);
-
-    tracing::info!(
-        input_width = width,
-        input_height = height,
-        output_width = constrained_width,
-        output_height = constrained_height,
-        max_width,
-        max_height,
-        "Screen capture input constrained for camera recording"
-    );
 
     PhysicalSize::new(constrained_width as f64, constrained_height as f64)
 }

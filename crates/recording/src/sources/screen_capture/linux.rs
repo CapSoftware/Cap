@@ -60,6 +60,7 @@ mod audio_only_null_sink_tests;
 mod wayland_portal_tests;
 
 use frame_scaler::FrameScaler;
+pub(crate) use frame_scaler::has_box_kernel;
 
 #[derive(Debug)]
 pub struct X11Capture;

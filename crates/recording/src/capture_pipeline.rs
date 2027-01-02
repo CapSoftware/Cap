@@ -446,6 +446,7 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
                 output_size,
                 shared_pause_state,
                 segment_tx: None,
+                offload_segment_bookkeeping: true,
             })
             .await
     }
@@ -470,6 +471,7 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
                 output_size: Some(output_size),
                 shared_pause_state: None,
                 segment_tx,
+                offload_segment_bookkeeping: false,
             })
             .await
     }
