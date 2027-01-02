@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranscriptionAudioSource {
     pub samples: Vec<f32>,
@@ -37,11 +39,24 @@ fn offset_samples(offset_secs: f64, sample_rate: u32) -> Result<isize, String> {
     Ok(samples.round() as isize)
 }
 
+pub fn transcription_frame_count(duration_secs: f64, sample_rate: u32) -> Result<usize, String> {
+    if sample_rate == 0 {
+        return Err("Audio sample rate must be positive".to_string());
+    }
+    sample_count(duration_secs, sample_rate, "Display duration")
+}
+
 pub fn assemble_transcription_audio(
     takes: &[TranscriptionAudioTake],
     sample_rate: u32,
 ) -> Result<Vec<f32>, String> {
+    let frames = takes.iter().fold(0_usize, |frames, take| {
+        frames.saturating_add(
+            sample_count(take.display_duration_secs, sample_rate, "Display duration").unwrap_or(0),
+        )
+    });
     let mut output = Vec::new();
+    let _ = output.try_reserve_exact(frames);
     for take in takes {
         append_transcription_audio(&mut output, take, sample_rate)?;
     }
@@ -53,38 +68,69 @@ pub fn append_transcription_audio(
     take: &TranscriptionAudioTake,
     sample_rate: u32,
 ) -> Result<(), String> {
-    if sample_rate == 0 {
-        return Err("Audio sample rate must be positive".to_string());
-    }
-
-    let frames = sample_count(take.display_duration_secs, sample_rate, "Display duration")?;
-    for source in &take.sources {
-        if source.channels == 0 {
-            return Err("Audio source must have at least one channel".to_string());
-        }
-        if source.samples.len() % source.channels != 0 {
-            return Err("Audio source samples are not channel aligned".to_string());
-        }
-        offset_samples(source.offset_secs, sample_rate)?;
-    }
+    let frames = transcription_frame_count(take.display_duration_secs, sample_rate)?;
+    let sources = take
+        .sources
+        .iter()
+        .map(|source| {
+            validate_source(source.samples.len(), source.channels)?;
+            Ok(TranscriptionMixSource {
+                samples: &source.samples,
+                channels: source.channels,
+                offset_frames: offset_samples(source.offset_secs, sample_rate)?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
 
     output
-        .try_reserve_exact(frames)
-        .map_err(|_| "Transcription audio is too large".to_string())?;
-    let mut boundaries = Vec::new();
-    boundaries
-        .try_reserve_exact(take.sources.len() * 2)
+        .try_reserve(frames)
         .map_err(|_| "Transcription audio is too large".to_string())?;
     let start = output.len();
     output.resize(start + frames, 0.0);
-    let sums = &mut output[start..];
+    mix_transcription_sources(&mut output[start..], &sources).inspect_err(|_| {
+        output.truncate(start);
+    })
+}
 
-    for source in &take.sources {
-        let offset = offset_samples(source.offset_secs, sample_rate)?;
+fn validate_source(samples: usize, channels: usize) -> Result<(), String> {
+    if channels == 0 {
+        return Err("Audio source must have at least one channel".to_string());
+    }
+    if samples % channels != 0 {
+        return Err("Audio source samples are not channel aligned".to_string());
+    }
+    Ok(())
+}
+
+/// Interleaved samples whose frame `output frame + offset_frames` lands on
+/// each output frame.
+pub struct TranscriptionMixSource<'a> {
+    pub samples: &'a [f32],
+    pub channels: usize,
+    pub offset_frames: isize,
+}
+
+pub fn mix_transcription_sources(
+    output: &mut [f32],
+    sources: &[TranscriptionMixSource<'_>],
+) -> Result<(), String> {
+    for source in sources {
+        validate_source(source.samples.len(), source.channels)?;
+    }
+    let mut boundaries = Vec::new();
+    boundaries
+        .try_reserve_exact(sources.len() * 2)
+        .map_err(|_| "Transcription audio is too large".to_string())?;
+    output.fill(0.0);
+    let frames = output.len();
+    let sums = output;
+
+    for source in sources {
+        let offset = source.offset_frames;
         let source_frames = source.samples.len() / source.channels;
         let first = (-(offset as i128)).clamp(0, frames as i128) as usize;
         let end = (source_frames as i128 - offset as i128).clamp(0, frames as i128) as usize;
-        if first == end {
+        if first >= end {
             continue;
         }
         boundaries.push((first, true));
@@ -132,12 +178,139 @@ pub fn append_transcription_audio(
     Ok(())
 }
 
+pub struct TranscriptionSourceStream<R> {
+    read: R,
+    channels: usize,
+    offset_frames: isize,
+    buffered: Vec<f32>,
+    buffered_start: usize,
+    finished: bool,
+}
+
+impl<R> TranscriptionSourceStream<R>
+where
+    R: FnMut(&mut Vec<f32>) -> Result<bool, String>,
+{
+    /// Reads until the source yields its first samples (or ends) so a source
+    /// that cannot be decoded fails here, before any of it is mixed.
+    pub fn new(channels: usize, offset_frames: isize, read: R) -> Result<Self, String> {
+        validate_source(0, channels)?;
+        let mut stream = Self {
+            read,
+            channels,
+            offset_frames,
+            buffered: Vec::new(),
+            buffered_start: 0,
+            finished: false,
+        };
+        while stream.buffered.is_empty() && !stream.finished {
+            stream.read_more()?;
+        }
+        Ok(stream)
+    }
+
+    fn read_more(&mut self) -> Result<(), String> {
+        let result = (self.read)(&mut self.buffered);
+        let aligned = self.buffered.len() - self.buffered.len() % self.channels;
+        if aligned != self.buffered.len() {
+            self.buffered.truncate(aligned);
+            self.finished = true;
+            return Err("Audio source samples are not channel aligned".to_string());
+        }
+        match result {
+            Ok(more) => {
+                self.finished = !more;
+                Ok(())
+            }
+            Err(error) => {
+                self.finished = true;
+                Err(error)
+            }
+        }
+    }
+
+    fn source_frame(&self, take_frame: usize) -> i128 {
+        take_frame as i128 + self.offset_frames as i128
+    }
+
+    fn buffered_frames(&self) -> usize {
+        self.buffered.len() / self.channels
+    }
+
+    fn discard_before(&mut self, take_frame: usize) {
+        let frames = (self.source_frame(take_frame) - self.buffered_start as i128)
+            .clamp(0, self.buffered_frames() as i128) as usize;
+        self.buffered.drain(..frames * self.channels);
+        self.buffered_start += frames;
+    }
+
+    fn fill(&mut self, window: Range<usize>) {
+        loop {
+            self.discard_before(window.start);
+            let buffered_end = (self.buffered_start + self.buffered_frames()) as i128;
+            if self.finished || buffered_end >= self.source_frame(window.end) {
+                return;
+            }
+            if let Err(error) = self.read_more() {
+                tracing::warn!("Stopped reading a transcription audio source: {error}");
+            }
+        }
+    }
+
+    fn window_source(&self, take_frame: usize) -> TranscriptionMixSource<'_> {
+        let offset = (self.source_frame(take_frame) - self.buffered_start as i128)
+            .clamp(isize::MIN as i128, isize::MAX as i128) as isize;
+        TranscriptionMixSource {
+            samples: &self.buffered,
+            channels: self.channels,
+            offset_frames: offset,
+        }
+    }
+}
+
+/// Mixes `frames` of a take exactly as [`append_transcription_audio`] would,
+/// handing `emit` at most `window_frames` at a time. A source that fails
+/// part-way contributes what it decoded before the failure.
+pub fn mix_transcription_take<R>(
+    frames: usize,
+    sources: &mut [TranscriptionSourceStream<R>],
+    window_frames: usize,
+    mut emit: impl FnMut(&[f32]) -> Result<(), String>,
+) -> Result<(), String>
+where
+    R: FnMut(&mut Vec<f32>) -> Result<bool, String>,
+{
+    let window_frames = window_frames.max(1);
+    let mut window = Vec::new();
+    window
+        .try_reserve_exact(window_frames.min(frames))
+        .map_err(|_| "Transcription audio is too large".to_string())?;
+    let mut start = 0;
+    while start < frames {
+        let end = start.saturating_add(window_frames).min(frames);
+        for source in sources.iter_mut() {
+            source.fill(start..end);
+        }
+        let inputs: Vec<_> = sources
+            .iter()
+            .map(|source| source.window_source(start))
+            .collect();
+        window.resize(end - start, 0.0);
+        mix_transcription_sources(&mut window, &inputs)?;
+        emit(&window)?;
+        start = end;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        TranscriptionAudioSource, TranscriptionAudioTake, append_transcription_audio,
-        assemble_transcription_audio, offset_samples, sample_count,
+        TranscriptionAudioSource, TranscriptionAudioTake, TranscriptionSourceStream,
+        append_transcription_audio, assemble_transcription_audio, mix_transcription_take,
+        offset_samples, sample_count,
     };
+    use std::{cell::Cell, rc::Rc};
 
     fn take(duration: f64, sources: Vec<TranscriptionAudioSource>) -> TranscriptionAudioTake {
         TranscriptionAudioTake {
@@ -444,5 +617,233 @@ mod tests {
             assert!(append_transcription_audio(&mut output, &take, rate).is_err());
             assert_eq!(bits(&output), expected);
         }
+    }
+
+    #[test]
+    fn assembling_hundreds_of_cut_ranges_reserves_once() {
+        let takes: Vec<_> = (0..320)
+            .map(|index| {
+                take(
+                    0.25 + (index % 7) as f64 / 100.0,
+                    vec![source(vec![0.5; 4_000 + index], 1, 0.0)],
+                )
+            })
+            .collect();
+
+        let output = assemble_transcription_audio(&takes, 16_000).unwrap();
+
+        assert_eq!(output.capacity(), output.len());
+    }
+
+    #[test]
+    fn appending_hundreds_of_cut_ranges_grows_geometrically() {
+        let mut output = Vec::new();
+        let mut capacity = output.capacity();
+        let mut reallocations = 0;
+        for index in 0..320 {
+            let take = take(0.25, vec![source(vec![0.5; 4_000 + index], 1, 0.0)]);
+            append_transcription_audio(&mut output, &take, 16_000).unwrap();
+            if output.capacity() != capacity {
+                capacity = output.capacity();
+                reallocations += 1;
+            }
+        }
+
+        assert_eq!(output.len(), 320 * 4_000);
+        assert!(reallocations <= 16, "{reallocations} reallocations");
+    }
+
+    fn noise(seed: u32, len: usize) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state as i32) as f32 / i32::MAX as f32
+            })
+            .collect()
+    }
+
+    type Reader = Box<dyn FnMut(&mut Vec<f32>) -> Result<bool, String>>;
+
+    fn reader(samples: Vec<f32>, channels: usize, chunk_frames: usize) -> Reader {
+        reader_failing_after(samples, channels, chunk_frames, usize::MAX)
+    }
+
+    fn reader_failing_after(
+        samples: Vec<f32>,
+        channels: usize,
+        chunk_frames: usize,
+        fail_after_reads: usize,
+    ) -> Reader {
+        let mut position = 0;
+        let mut reads = 0;
+        Box::new(move |output: &mut Vec<f32>| {
+            if reads == fail_after_reads {
+                return Err("corrupt packet".to_string());
+            }
+            reads += 1;
+            let end = (position + chunk_frames * channels).min(samples.len());
+            output.extend_from_slice(&samples[position..end]);
+            position = end;
+            Ok(position < samples.len())
+        })
+    }
+
+    fn windowed(
+        frames: usize,
+        sources: &mut [TranscriptionSourceStream<Reader>],
+        window: usize,
+    ) -> Vec<f32> {
+        let mut output = Vec::new();
+        mix_transcription_take(frames, sources, window, |samples| {
+            assert!(samples.len() <= window);
+            output.extend_from_slice(samples);
+            Ok(())
+        })
+        .unwrap();
+        output
+    }
+
+    #[test]
+    fn windowed_take_mix_matches_whole_take_mix_bit_for_bit() {
+        let rate = 48_000;
+        let layouts = [
+            vec![(1, 0_isize, 9_000), (2, 0, 9_000)],
+            vec![(1, -1_234, 7_001), (2, 517, 12_345)],
+            vec![(2, -9_500, 3_000), (1, 0, 1)],
+            vec![(6, 3, 4_801), (1, -4_799, 4_801), (2, 0, 0)],
+        ];
+        for (layout_index, layout) in layouts.iter().enumerate() {
+            let sources: Vec<_> = layout
+                .iter()
+                .enumerate()
+                .map(|(index, &(channels, offset, frames))| {
+                    (
+                        noise(
+                            0x51ed + (layout_index * 8 + index) as u32,
+                            frames * channels,
+                        ),
+                        channels,
+                        offset,
+                    )
+                })
+                .collect();
+            let frames = 9_600;
+            let expected = assemble_transcription_audio(
+                &[take(
+                    frames as f64 / f64::from(rate),
+                    sources
+                        .iter()
+                        .map(|(samples, channels, offset)| {
+                            source(samples.clone(), *channels, *offset as f64 / f64::from(rate))
+                        })
+                        .collect(),
+                )],
+                rate,
+            )
+            .unwrap();
+            for window in [1, 7, 479, 480, 4_800, 1 << 20] {
+                for chunk in [1, 13, 1_024, 1 << 20] {
+                    let mut streams: Vec<_> = sources
+                        .iter()
+                        .map(|(samples, channels, offset)| {
+                            TranscriptionSourceStream::new(
+                                *channels,
+                                *offset,
+                                reader(samples.clone(), *channels, chunk),
+                            )
+                            .unwrap()
+                        })
+                        .collect();
+                    let actual = windowed(frames, &mut streams, window);
+                    assert_eq!(
+                        bits(&actual),
+                        bits(&expected),
+                        "layout {layout_index}, window {window}, chunk {chunk}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windowed_mix_reads_at_most_one_chunk_past_each_window() {
+        let frames = 480_000;
+        let window = 4_800;
+        let chunk = 1_024;
+        let read = Rc::new(Cell::new(0_usize));
+        let counted = |channels: usize| {
+            let read = read.clone();
+            let mut inner = reader(noise(channels as u32, frames * channels), channels, chunk);
+            Box::new(move |output: &mut Vec<f32>| {
+                let before = output.len();
+                let more = inner(output)?;
+                read.set(read.get() + (output.len() - before) / channels);
+                Ok(more)
+            }) as Reader
+        };
+        let mut streams = vec![
+            TranscriptionSourceStream::new(1, 0, counted(1)).unwrap(),
+            TranscriptionSourceStream::new(2, 0, counted(2)).unwrap(),
+        ];
+        let mut emitted = 0;
+        mix_transcription_take(frames, &mut streams, window, |samples| {
+            emitted += samples.len();
+            assert!(read.get() <= 2 * (emitted + chunk));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(emitted, frames);
+        for stream in &streams {
+            assert!(stream.buffered.len() <= (window + chunk) * stream.channels);
+        }
+    }
+
+    #[test]
+    fn source_failing_mid_take_keeps_what_it_decoded() {
+        let mic = noise(7, 10_000);
+        let system = noise(9, 20_000);
+        let mut streams = vec![
+            TranscriptionSourceStream::new(1, 0, reader(mic.clone(), 1, 1_000)).unwrap(),
+            TranscriptionSourceStream::new(2, 0, reader_failing_after(system.clone(), 2, 1_000, 4))
+                .unwrap(),
+        ];
+
+        let actual = windowed(10_000, &mut streams, 2_500);
+
+        let expected = assemble_transcription_audio(
+            &[take(
+                10_000.0 / 48_000.0,
+                vec![
+                    source(mic, 1, 0.0),
+                    source(system[..8_000].to_vec(), 2, 0.0),
+                ],
+            )],
+            48_000,
+        )
+        .unwrap();
+        assert_eq!(bits(&actual), bits(&expected));
+    }
+
+    #[test]
+    fn source_failing_its_first_read_is_rejected() {
+        assert!(
+            TranscriptionSourceStream::new(1, 0, reader_failing_after(vec![1.0; 8], 1, 4, 0))
+                .is_err()
+        );
+        assert!(TranscriptionSourceStream::new(0, 0, reader(vec![1.0; 8], 1, 4)).is_err());
+        let mut reads = 0;
+        let preroll_then_corrupt = move |_: &mut Vec<f32>| {
+            reads += 1;
+            if reads < 3 {
+                Ok(true)
+            } else {
+                Err("corrupt packet".to_string())
+            }
+        };
+        assert!(TranscriptionSourceStream::new(1, 0, preroll_then_corrupt).is_err());
+        let empty = TranscriptionSourceStream::new(1, 0, |_: &mut Vec<f32>| Ok(false)).unwrap();
+        assert!(empty.finished && empty.buffered.is_empty());
+        assert!(TranscriptionSourceStream::new(2, 0, reader(vec![1.0; 3], 2, 4)).is_err());
     }
 }
