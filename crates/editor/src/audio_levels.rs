@@ -28,7 +28,7 @@ pub fn compute_audio_levels(
             (segment.usable_system_audio(), &mut system),
         ] {
             out.push(match audio {
-                Some(audio) => track_peaks(&recording.path(&audio.path), cancel)?,
+                Some(audio) => track_waveform_peaks(&recording.path(&audio.path), cancel)?,
                 None => Vec::new(),
             });
         }
@@ -36,7 +36,7 @@ pub fn compute_audio_levels(
     Ok(AudioLevels::from_waveform_peaks(&mic, &system))
 }
 
-fn track_peaks(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+pub fn track_waveform_peaks(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
     }
@@ -122,7 +122,7 @@ mod tests {
 
         let full = AudioData::from_file(&path).unwrap();
         let expected = waveform_peaks([full.samples()], full.channels());
-        let actual = track_peaks(&path, &AtomicBool::new(false)).unwrap();
+        let actual = track_waveform_peaks(&path, &AtomicBool::new(false)).unwrap();
         assert_eq!(actual, expected);
     }
 
@@ -131,7 +131,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("empty.wav");
         let cancel = AtomicBool::new(true);
-        let err = track_peaks(&path, &cancel).unwrap_err();
+        let err = track_waveform_peaks(&path, &cancel).unwrap_err();
         assert_eq!(err, "Cancelled");
     }
 }

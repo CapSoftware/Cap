@@ -128,6 +128,10 @@ impl AudioSegmentTrack {
         &self.data
     }
 
+    pub fn is_microphone(&self) -> bool {
+        self.is_microphone
+    }
+
     pub fn gain(&self, config: &AudioConfiguration) -> f32 {
         (self.get_gain)(config)
     }
@@ -5142,6 +5146,65 @@ mod tests {
                 assert!((candidate.current_audible_playhead(0.0) - target).abs() < 0.01);
             }
         }
+    }
+
+    #[test]
+    fn sparse_source_windows_match_full_audio_for_trimmed_playback() {
+        let _ = ffmpeg::init();
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("trimmed.wav");
+        write_step_wav(&path, &[1000, 2000, 3000]);
+
+        let full = Arc::new(DecodedAudio::from(Arc::new(
+            AudioData::from_file(&path).unwrap(),
+        )));
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let playback_range = rate..rate * 2;
+        let sparse =
+            cap_audio::decode_audio_windows(&path, std::slice::from_ref(&playback_range), None)
+                .unwrap()
+                .unwrap();
+        let resident_samples =
+            |audio: &DecodedAudio| audio.sample_slices().map(<[f32]>::len).sum::<usize>();
+        assert!(resident_samples(&sparse) < resident_samples(&full));
+
+        let project = ProjectConfiguration {
+            timeline: Some(TimelineConfiguration {
+                segments: vec![segment(0, 1.0, 2.0, 1.0)],
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new(),
+                keyboard_segments: Vec::new(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }),
+            clips: vec![ClipConfiguration {
+                index: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let segment_for = |audio: Arc<DecodedAudio>| {
+            vec![crate::segments::audio_segment_from_decoded(
+                Some(audio),
+                None,
+                crate::SegmentAudioTimingRepair::default(),
+            )]
+        };
+        let mut full_renderer = AudioRenderer::new(segment_for(full));
+        let mut sparse_renderer = AudioRenderer::new(segment_for(sparse));
+
+        assert_eq!(
+            sparse_renderer.render_frame_raw(rate, &project),
+            full_renderer.render_frame_raw(rate, &project)
+        );
     }
 
     #[test]
