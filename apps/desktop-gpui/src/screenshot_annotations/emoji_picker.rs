@@ -474,7 +474,17 @@ impl ScreenshotEditorWindow {
     ) -> Option<AnyElement> {
         let picker = self.annotation_state.emoji_picker.as_ref()?;
         self.annotation_state.editing.as_ref()?;
-        let button = self.annotation_state.emoji_button.get()?;
+        let Some(button) = self.annotation_state.emoji_button.get() else {
+            picker.bounds.set(None);
+            cx.defer_in(window, |this, window, cx| {
+                if this.annotation_state.emoji_picker.is_some()
+                    && this.annotation_state.emoji_button.get().is_none()
+                {
+                    this.close_emoji_picker(window, cx);
+                }
+            });
+            return None;
+        };
         let (left, top) = place(button, self.text_editor_bounds(), window.viewport_size());
         let theme = self.theme;
         let query = picker.search.read(cx).text().to_string();

@@ -1542,6 +1542,7 @@ impl ScreenshotEditorWindow {
             return false;
         }
         annotations::rescale_annotations(&mut self.project.annotations, &previous, &current);
+        self.annotation_state.rescale_text_anchor(&previous, &current);
         true
     }
 
@@ -4535,6 +4536,10 @@ impl ScreenshotEditorWindow {
                                             cx,
                                         )),
                                 )
+                                .children(self.render_text_editor(
+                                    geometry.scaled.0 / self.frame_size.0,
+                                    cx,
+                                ))
                                 .into_any_element(),
                         ),
                         // `fallback={<div class="text-gray-11">Loading

@@ -332,6 +332,7 @@ struct LayoutKey {
     font: Font,
     color: Hsla,
     marked: Option<Range<usize>>,
+    baseline: Option<Pixels>,
 }
 
 impl InputLayout {
@@ -356,6 +357,43 @@ impl InputLayout {
         }
     }
 
+    fn scroll_y(
+        &self,
+        state: &TextInputState,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        pointer_y: Pixels,
+    ) -> Pixels {
+        let Some(baseline) = self.key.baseline.filter(|_| self.rows.len() > 1) else {
+            return px(0.);
+        };
+        let visible = bounds.intersect(&clip);
+        let line = self.key.line_height;
+        if visible.is_empty() || visible.size.height < line {
+            return px(0.);
+        }
+        let min = (bounds.top() - visible.top()).min(px(0.));
+        let max = (bounds.bottom() - visible.bottom()).max(px(0.));
+        if state.drag.is_some() {
+            let outside = pointer_y - pointer_y.clamp(visible.top(), visible.bottom());
+            let limit = line.max(px(0.)) * 0.2;
+            return (state.scroll_y + (outside * 0.25).clamp(-limit, limit)).clamp(min, max);
+        }
+        let row = self.row_for_offset(state.cursor_offset());
+        let descent = self
+            .lines
+            .get(self.rows[row].paragraph)
+            .map_or(px(0.), |line| line.descent());
+        let top = bounds.top() + line * row as f32;
+        let align_top = top - visible.top();
+        let align_bottom = top + line.max(baseline + descent) - visible.bottom();
+        // If the row is taller than the viewport, keep the visible slice instead of snapping to its top.
+        state
+            .scroll_y
+            .clamp(min, max)
+            .clamp(align_top.min(align_bottom), align_top.max(align_bottom))
+    }
+
     /// The x of a caret at `offset`, relative to its row's start.
     fn x_for_offset(&self, offset: usize, line_height: Pixels) -> Pixels {
         let row_index = self.row_for_offset(offset);
@@ -375,24 +413,30 @@ impl InputLayout {
             .unwrap_or(px(0.))
     }
 
-    /// The offset closest to a point given in *text-local* coordinates: x is
-    /// already un-aligned and un-scrolled, y is measured from the first row's
-    /// top.
-    fn offset_for_point(&self, position: Point<Pixels>, line_height: Pixels) -> usize {
-        if self.rows.is_empty() {
-            return 0;
+    fn row_at_y(&self, y: Pixels, origin: Pixels, line_height: Pixels) -> usize {
+        // Subtracting a scrolled origin can round a point just inside the clip onto the next row.
+        let mut row = 0;
+        let mut end = self.row_count();
+        while row + 1 < end {
+            let mid = row.midpoint(end);
+            if origin + line_height * mid as f32 <= y {
+                row = mid;
+            } else {
+                end = mid;
+            }
         }
-        let row_index = if position.y < px(0.) {
-            0
-        } else {
-            ((f32::from(position.y) / f32::from(line_height)) as usize).min(self.rows.len() - 1)
+        row
+    }
+
+    fn offset_for_row(&self, row_index: usize, x: Pixels, line_height: Pixels) -> usize {
+        let Some(row) = self.rows.get(row_index) else {
+            return 0;
         };
-        let row = &self.rows[row_index];
         let Some(line) = self.lines.get(row.paragraph) else {
             return row.range.start;
         };
         let local_row = row_index - self.paragraph_rows[row.paragraph];
-        let local_point = point(position.x, line_height * local_row as f32);
+        let local_point = point(x, line_height * local_row as f32);
         let local = match line.closest_index_for_position(local_point, line_height) {
             Ok(index) => index,
             Err(index) => index,
@@ -538,10 +582,12 @@ pub struct TextInputState {
     layout: Rc<RefCell<Option<InputLayout>>>,
     /// Bounds of the *text* (inside the field's padding), in window space.
     text_bounds: Option<Bounds<Pixels>>,
+    drag_clip: Option<Bounds<Pixels>>,
     mirror: Option<Rc<RefCell<gpui::MirroredText>>>,
     line_height: Pixels,
     /// Single-line fields scroll horizontally to keep the caret visible.
     scroll_x: Pixels,
+    scroll_y: Pixels,
 
     drag: Option<(DragGranularity, Range<usize>)>,
     /// The x an Up/Down run walks along, so a short line does not shorten it.
@@ -579,9 +625,11 @@ impl TextInputState {
             disabled: false,
             layout: Rc::new(RefCell::new(None)),
             text_bounds: None,
+            drag_clip: None,
             mirror: None,
             line_height: px(16.),
             scroll_x: px(0.),
+            scroll_y: px(0.),
             drag: None,
             goal_x: None,
             align: TextAlign::Left,
@@ -678,6 +726,7 @@ impl TextInputState {
     /// arriving, a project reload. Emits nothing: the owner already knows.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text: SharedString = text.into();
+        self.scroll_y = px(0.);
         if text == self.content {
             return;
         }
@@ -809,8 +858,7 @@ impl TextInputState {
         let goal = self
             .goal_x
             .unwrap_or_else(|| layout.x_for_offset(offset, self.line_height));
-        let position = point(goal, self.line_height * target as f32);
-        let next = layout.offset_for_point(position, self.line_height);
+        let next = layout.offset_for_row(target as usize, goal, self.line_height);
         self.goal_x = Some(goal);
         Some(next)
     }
@@ -1152,6 +1200,11 @@ impl TextInputState {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        let text = if self.multi_line && text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        };
         self.replace(None, &text, UndoGroup::Discrete, cx);
     }
 
@@ -1198,23 +1251,15 @@ impl TextInputState {
         let Some(bounds) = self.text_bounds else {
             return 0;
         };
-        let position = point(self.reflect_x(position.x, bounds), position.y);
+        let x = self.reflect_x(position.x, bounds);
         let layout = self.layout.borrow();
         let Some(layout) = layout.as_ref() else {
             return 0;
         };
-        let row_index = if position.y <= bounds.top() {
-            0
-        } else {
-            ((f32::from(position.y - bounds.top()) / f32::from(self.line_height)) as usize)
-                .min(layout.row_count().saturating_sub(1))
-        };
+        let row_index = layout.row_at_y(position.y, bounds.top(), self.line_height);
         let align_offset = self.align_offset(layout, row_index, bounds.size.width);
-        let local = point(
-            position.x - bounds.left() - align_offset + self.scroll_x,
-            self.line_height * row_index as f32,
-        );
-        layout.offset_for_point(local, self.line_height)
+        let local_x = x - bounds.left() - align_offset + self.scroll_x;
+        layout.offset_for_row(row_index, local_x, self.line_height)
     }
 
     fn align_offset(&self, layout: &InputLayout, row: usize, width: Pixels) -> Pixels {
@@ -1274,16 +1319,15 @@ impl TextInputState {
         }
     }
 
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn drag_to(&mut self, mut position: Point<Pixels>) {
         let Some((granularity, anchor)) = self.drag.clone() else {
             return;
         };
-        let offset = self.offset_for_position(event.position);
+        if let Some(clip) = self.drag_clip {
+            let last_y = px(f32::from(clip.bottom()).next_down());
+            position.y = position.y.clamp(clip.top(), last_y.max(clip.top()));
+        }
+        let offset = self.offset_for_position(position);
         let extent = match granularity {
             DragGranularity::Character => offset..offset,
             DragGranularity::Word => word_at(&self.content, offset),
@@ -1295,7 +1339,18 @@ impl TextInputState {
         let end = anchor.end.max(extent.end);
         self.selection_reversed = extent.start < anchor.start;
         self.selected_range = start..end;
-        self.changed(cx);
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.drag.is_some() {
+            self.drag_to(event.position);
+            self.changed(cx);
+        }
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -1691,6 +1746,7 @@ pub struct TextInput {
     gap: Pixels,
     text_size: Pixels,
     line_height: Option<Pixels>,
+    baseline: Option<Pixels>,
     weight: FontWeight,
     align: TextAlign,
     bg: Option<Hsla>,
@@ -1720,6 +1776,7 @@ impl TextInput {
             gap: px(2.),
             text_size: px(12.),
             line_height: None,
+            baseline: None,
             weight: FontWeight::NORMAL,
             align: TextAlign::Left,
             bg: None,
@@ -1844,6 +1901,11 @@ impl TextInput {
         self
     }
 
+    pub fn baseline(mut self, offset: Pixels) -> Self {
+        self.baseline = Some(offset);
+        self
+    }
+
     pub fn font_weight(mut self, weight: FontWeight) -> Self {
         self.weight = weight;
         self
@@ -1965,6 +2027,7 @@ impl RenderOnce for TextInput {
             fit_content: self.fit_content,
             text_size: self.text_size,
             line_height,
+            baseline: self.baseline,
             weight: self.weight,
             align: self.align,
             color: self.text,
@@ -2007,7 +2070,9 @@ impl RenderOnce for TextInput {
             .px(self.padding_x)
             .py(self.padding_y)
             .rounded(self.radius)
-            .overflow_hidden()
+            .when(!(self.fit_content && self.baseline.is_some()), |this| {
+                this.overflow_hidden()
+            })
             .when_some(self.bg, |this, bg| this.bg(bg))
             .when_some(border, |this, border| this.border_1().border_color(border))
             .when(!disabled, |this| this.cursor(gpui::CursorStyle::IBeam))
@@ -2078,6 +2143,7 @@ struct TextBody {
     fit_content: bool,
     text_size: Pixels,
     line_height: Pixels,
+    baseline: Option<Pixels>,
     weight: FontWeight,
     align: TextAlign,
     color: Hsla,
@@ -2118,6 +2184,7 @@ impl TextBody {
             font,
             color: self.color,
             marked: state.marked_range.clone(),
+            baseline: self.baseline.filter(|_| self.fit_content),
         }
     }
 
@@ -2269,7 +2336,13 @@ impl TextBody {
             .iter()
             .map(|row| row.width)
             .fold(px(0.), |a, b| if b > a { b } else { a });
-        let size = size(width, self.line_height * rows.len() as f32);
+        let mut height = self.line_height * rows.len() as f32;
+        if let Some(baseline) = key.baseline {
+            for (index, line) in lines.iter().enumerate() {
+                height = height.max(self.line_height * index as f32 + baseline + line.descent());
+            }
+        }
+        let size = size(width, height);
         let intrinsic_size = intrinsic_text_size(&lines, self.line_height);
         *self.layout.borrow_mut() = Some(InputLayout {
             lines,
@@ -2337,15 +2410,13 @@ impl TextBody {
                             clip,
                         )
                     {
-                        line.paint(
-                            origin,
-                            self.line_height,
-                            self.align,
-                            Some(bounds),
-                            window,
-                            cx,
-                        )
-                        .ok();
+                        let mut at = origin;
+                        if let Some(baseline) = self.baseline {
+                            at.y +=
+                                baseline - (self.line_height + line.ascent() - line.descent()) / 2.;
+                        }
+                        line.paint(at, self.line_height, self.align, Some(bounds), window, cx)
+                            .ok();
                     }
                     origin.y += height;
                 }
@@ -2435,7 +2506,6 @@ impl Element for TextBody {
         let body = self.clone();
         let key = self.layout_key(window, cx);
         let fit_content = self.fit_content;
-        let line_height = self.line_height;
         let layout_id = window.request_measured_layout(
             style,
             move |known_dimensions, available_space, window, cx| {
@@ -2443,7 +2513,7 @@ impl Element for TextBody {
                     let size = body.ensure_layout(key.clone(), None, window, cx);
                     // One pixel of slack so the caret at the very end is inside
                     // the element rather than on its edge.
-                    return gpui::size(size.width + px(1.), line_height);
+                    return gpui::size(size.width + px(1.), size.height);
                 }
                 let wrap_width = known_dimensions.width.or(match available_space.width {
                     gpui::AvailableSpace::Definite(width) => Some(width),
@@ -2488,10 +2558,35 @@ impl Element for TextBody {
                 .shape_line(placeholder, self.text_size, &[run], None)
         });
 
+        let clip = window.content_mask().bounds;
+        let pointer = window.mouse_position();
+        let scroll_y = self.layout.borrow().as_ref().map_or(px(0.), |layout| {
+            layout.scroll_y(self.state.read(cx), bounds, clip, pointer.y)
+        });
+        let visible = bounds.intersect(&clip);
+        let mut bounds = bounds;
+        bounds.origin.y -= scroll_y;
         self.state.update(cx, |state, _| {
+            let scrolled = state.scroll_y != scroll_y;
+            state.scroll_y = scroll_y;
             state.text_bounds = Some(bounds);
             state.line_height = self.line_height;
             state.align = self.align;
+            state.drag_clip = (self.fit_content
+                && self.baseline.is_some()
+                && self.multi_line
+                && !visible.is_empty()
+                && visible.size.height >= self.line_height)
+                .then_some(visible);
+            if state.drag.is_some()
+                && state.drag_clip.is_some()
+                && (pointer.y < visible.top() || pointer.y >= visible.bottom())
+            {
+                state.drag_to(pointer);
+                if scrolled {
+                    window.request_animation_frame();
+                }
+            }
         });
 
         let layout = self.layout.borrow();
@@ -2593,6 +2688,10 @@ impl Element for TextBody {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let scroll_y = self.state.read(cx).scroll_y;
+        let mask = (scroll_y != px(0.)).then_some(gpui::ContentMask { bounds });
+        let mut bounds = bounds;
+        bounds.origin.y -= scroll_y;
         let focus = self.state.read(cx).focus.clone();
         // The IME seam. Only installed for the focused field --
         // `Window::handle_input` checks that itself (`window.rs:4769`), so every
@@ -2617,7 +2716,9 @@ impl Element for TextBody {
                     self.paint_contents(bounds, prepaint, window, cx);
                 });
         } else {
-            self.paint_contents(bounds, prepaint, window, cx);
+            window.with_content_mask(mask, |window| {
+                self.paint_contents(bounds, prepaint, window, cx);
+            });
         }
 
         // Drag-select keeps tracking outside the field's own bounds, which a
@@ -3244,6 +3345,7 @@ mod tests {
             fit_content: false,
             text_size: px(30.),
             line_height: px(45.),
+            baseline: None,
             weight: FontWeight::MEDIUM,
             align: TextAlign::Left,
             color: gpui::black(),
@@ -3518,6 +3620,7 @@ mod tests {
                 font: Font::default(),
                 color: gpui::black(),
                 marked: None,
+                baseline: None,
             },
         }
     }

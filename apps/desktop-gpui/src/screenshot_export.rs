@@ -131,14 +131,11 @@ fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> Exp
                 if let Some(rect) = text_box {
                     include(rect.x, rect.y, rect.width, rect.height);
                 }
-                let boxed = styled_text(annotation, unit, |at, size, color| {
+                rasterize_text(annotation, unit, |at, size, color| {
                     if color[3] > 0 {
                         include(at.0.round(), at.1.round(), f64::from(size.0), f64::from(size.1));
                     }
                 });
-                if let Some(rect) = boxed {
-                    include(rect.x, rect.y, rect.width, rect.height);
-                }
             }
             continue;
         }
@@ -184,7 +181,7 @@ fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> Exp
                     include(x - radius, y - radius, stroke_width, stroke_width);
                 }
             }
-            AnnotationType::Text => rasterize_text(annotation, |at, size, color| {
+            AnnotationType::Text => rasterize_text(annotation, unit, |at, size, color| {
                 if color[3] > 0 {
                     include(
                         at.0.round(),
@@ -535,16 +532,12 @@ fn draw_styled(
 ) {
     let canvas_size = (pixmap.width(), pixmap.height());
     if annotation.annotation_type == AnnotationType::Text {
-        let mut glyphs: Vec<((f64, f64), (u32, u32), [u8; 4])> = Vec::new();
-        styled_text(annotation, unit, |at, size, color| {
-            glyphs.push((at, size, color));
-        });
         for op in styled_text_box_ops(annotation, unit) {
             draw_op(pixmap, &op);
         }
-        for (at, size, color) in glyphs {
+        rasterize_text(annotation, unit, |at, size, color| {
             pixels::blend_rect_premultiplied(pixmap.data_mut(), canvas_size, at, size, color);
-        }
+        });
         return;
     }
     let ops = tools::shape_ops(annotation, unit);
@@ -587,23 +580,15 @@ fn styled_text_box_ops(annotation: &Annotation, unit: f64) -> Vec<tools::Op> {
     else {
         return Vec::new();
     };
-    let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
-    let look = tools::text_look(style, color, annotation.height, unit);
+    let look = tools::annotation_text_look(annotation, color, unit);
     let Some((fill, radius)) = look.boxed else {
         return Vec::new();
     };
-    let measured = if text.is_empty() {
-        0.
-    } else {
-        measure_run(text, look.family, look.bold, annotation.height as f32)
-    };
-    let rect = tools::text_box(
-        annotation.x,
-        annotation.y + annotation.height,
-        measured.max(annotation.height * 0.5),
-        annotation.height,
-        look.box_pad,
-    );
+    let measured = tools::text_lines(text, annotation.height)
+        .filter(|(_, line)| !line.is_empty())
+        .map(|(_, line)| measure_run(line, look.family, look.bold, annotation.height as f32))
+        .fold(0., f64::max);
+    let rect = tools::text_block_box(annotation, measured, look.box_pad);
     let fill = tools::Op::Fill {
         path: tools::rounded_rect_path(rect, radius),
         color: fill,
@@ -613,64 +598,48 @@ fn styled_text_box_ops(annotation: &Annotation, unit: f64) -> Vec<tools::Op> {
     ops
 }
 
-fn styled_text(
+fn rasterize_text(
     annotation: &Annotation,
     unit: f64,
     mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
-) -> Option<Rect> {
-    let text = annotation.text.as_deref().filter(|text| !text.is_empty())?;
-    let color = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)?;
-    let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
-    let look = tools::text_look(style, color, annotation.height, unit);
+) {
+    let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
+        return;
+    };
+    let Some(color) = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)
+    else {
+        return;
+    };
+    let look = tools::annotation_text_look(annotation, color, unit);
     let size = (annotation.height as f32).max(1.);
     let baseline = annotation.y + annotation.height;
-    let boxed = look.boxed.map(|_| {
-        let measured = measure_run(text, look.family, look.bold, size);
-        tools::text_box(
-            annotation.x,
-            baseline,
-            measured.max(annotation.height * 0.5),
-            annotation.height,
-            look.box_pad,
-        )
-    });
+    let mut draw = |dx: f64, dy: f64, color| {
+        for (offset, line) in tools::text_lines(text, annotation.height) {
+            if !line.is_empty() {
+                rasterize_run(
+                    line,
+                    look.family,
+                    look.bold,
+                    size,
+                    (annotation.x + dx, baseline + offset + dy),
+                    color,
+                    &mut pixel,
+                );
+            }
+        }
+    };
     let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
     if shadow && look.boxed.is_none() {
         let offset = tools::shadow_offset(annotation, unit);
         let alpha = 0.22 * annotation.opacity.clamp(0., 1.) as f32;
-        rasterize_run(
-            text,
-            look.family,
-            look.bold,
-            size,
-            (annotation.x + offset * 0.35, baseline + offset),
-            ([0, 0, 0], alpha),
-            &mut pixel,
-        );
+        draw(offset * 0.35, offset, ([0, 0, 0], alpha));
     }
     if let Some((ring, width)) = look.outline {
         for (dx, dy) in tools::outline_offsets(width) {
-            rasterize_run(
-                text,
-                look.family,
-                look.bold,
-                size,
-                (annotation.x + dx, baseline + dy),
-                ring,
-                &mut pixel,
-            );
+            draw(dx, dy, ring);
         }
     }
-    rasterize_run(
-        text,
-        look.family,
-        look.bold,
-        size,
-        (annotation.x, baseline),
-        look.color,
-        &mut pixel,
-    );
-    boxed
+    draw(0., 0., look.color);
 }
 
 fn draw_one(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation) {
@@ -832,7 +801,7 @@ fn draw_one(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation) {
         }
         AnnotationType::Text => {
             let canvas_size = (pixmap.width(), pixmap.height());
-            rasterize_text(annotation, |at, size, color| {
+            rasterize_text(annotation, 1., |at, size, color| {
                 pixels::blend_rect_premultiplied(pixmap.data_mut(), canvas_size, at, size, color);
             });
         }
@@ -847,64 +816,6 @@ fn draw_one(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation) {
 /// database, which is far too slow to redo per export.
 static TEXT_STACK: OnceLock<Mutex<(cosmic_text::FontSystem, cosmic_text::SwashCache)>> =
     OnceLock::new();
-
-/// `<text>` at `font-size = height`, baseline at `y + height`, filled with the
-/// stroke colour -- the same placement the preview's `paint_text` resolves,
-/// down to the Helvetica the renderer maps `sans-serif` to.
-fn rasterize_text(annotation: &Annotation, mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4])) {
-    let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
-        return;
-    };
-    let Some((rgb, alpha)) =
-        annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)
-    else {
-        return;
-    };
-    let font_size = (annotation.height as f32).max(1.);
-    // One line, like the preview: a stray newline becomes a space.
-    let text = text.replace('\n', " ");
-
-    let stack = TEXT_STACK.get_or_init(|| {
-        Mutex::new((
-            cap_rendering::new_font_system(),
-            cosmic_text::SwashCache::new(),
-        ))
-    });
-    let mut guard = match stack.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let (font_system, swash_cache) = &mut *guard;
-
-    let mut buffer =
-        cosmic_text::Buffer::new(font_system, cosmic_text::Metrics::new(font_size, font_size));
-    buffer.set_size(font_system, None, None);
-    let attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name(annotations::TEXT_FONT));
-    #[cfg(not(target_os = "linux"))]
-    buffer.set_text(font_system, &text, &attrs, cosmic_text::Shaping::Advanced);
-    #[cfg(target_os = "linux")]
-    emoji_text::set_text(&mut buffer, font_system, &text, &attrs);
-    buffer.shape_until_scroll(font_system, false);
-
-    // The buffer's own baseline, cancelled out so ours lands exactly at
-    // `y + height`.
-    let line_y = buffer
-        .layout_runs()
-        .next()
-        .map(|run| run.line_y)
-        .unwrap_or(font_size);
-    let origin_x = annotation.x;
-    let origin_y = annotation.y + annotation.height - f64::from(line_y);
-
-    let color = cosmic_text::Color::rgba(rgb[0], rgb[1], rgb[2], (alpha * 255.).round() as u8);
-    buffer.draw(font_system, swash_cache, color, |x, y, w, h, color| {
-        pixel(
-            (origin_x + f64::from(x), origin_y + f64::from(y)),
-            (w, h),
-            [color.r(), color.g(), color.b(), color.a()],
-        );
-    });
-}
 
 fn with_text_stack<R>(
     f: impl FnOnce(&mut cosmic_text::FontSystem, &mut cosmic_text::SwashCache) -> R,
@@ -938,14 +849,9 @@ fn run_buffer(
         attrs = attrs.weight(cosmic_text::Weight::BOLD);
     }
     #[cfg(not(target_os = "linux"))]
-    buffer.set_text(
-        font_system,
-        &text.replace('\n', " "),
-        &attrs,
-        cosmic_text::Shaping::Advanced,
-    );
+    buffer.set_text(font_system, text, &attrs, cosmic_text::Shaping::Advanced);
     #[cfg(target_os = "linux")]
-    emoji_text::set_text(&mut buffer, font_system, &text.replace('\n', " "), &attrs);
+    emoji_text::set_text(&mut buffer, font_system, text, &attrs);
     buffer.shape_until_scroll(font_system, false);
     buffer
 }
@@ -1195,6 +1101,49 @@ mod tests {
     }
 
     #[test]
+    fn legacy_text_keeps_its_regular_face_and_first_baseline() {
+        let mut label = annotation(AnnotationType::Text, 11., 19., 1., 32.);
+        label.text = Some("Cap".into());
+        let mut expected = Vec::new();
+        rasterize_run(
+            "Cap",
+            annotations::TEXT_FONT,
+            false,
+            32.,
+            (11., 51.),
+            annotations::parse_css_rgba(&label.stroke_color, label.opacity).unwrap(),
+            |at, size, color| expected.push((at, size, color)),
+        );
+        let mut actual = Vec::new();
+        rasterize_text(&label, 1., |at, size, color| actual.push((at, size, color)));
+        assert!(!expected.is_empty() && actual == expected);
+    }
+
+    #[test]
+    fn multiline_export_matches_separate_labels_at_the_original_baselines() {
+        for style in [None, Some(cap_project::TextStyle::Outlined)] {
+            let mut label = annotation(AnnotationType::Text, 12., 8., 90., 30.);
+            label.style = style.map(|text_style| cap_project::AnnotationStyle {
+                text_style: Some(text_style),
+                ..Default::default()
+            });
+            label.text = Some("Top\n\nBottom".into());
+            let render = |labels: &[Annotation]| {
+                let mut pixels = vec![0; 256 * 128 * 4];
+                draw_annotations_onto(&mut pixels, 256, 128, labels);
+                pixels
+            };
+            let block = render(std::slice::from_ref(&label));
+            label.text = Some("Top".into());
+            let mut second = label.clone();
+            second.y += 72.;
+            second.text = Some("Bottom".into());
+            assert!(block[80 * 256 * 4..].iter().any(|&c| c != 0));
+            assert!(block == render(&[label, second]));
+        }
+    }
+
+    #[test]
     fn boxed_text_shadows_stay_inside_the_export() {
         let mut text = annotation(AnnotationType::Text, 0., 0., 80., 30.);
         text.text = Some("Hi".into());
@@ -1205,6 +1154,10 @@ mod tests {
         });
         let bounds = export_bounds(&[text.clone()], (100, 50));
         let boxes = tools::ops_bounds(&styled_text_box_ops(&text, 1.)).unwrap();
+        text.text = Some("Hi\n\nI".into());
+        let block = tools::ops_bounds(&styled_text_box_ops(&text, 1.)).unwrap();
+        assert_eq!(block.width, boxes.width);
+        assert!((block.height - boxes.height - 72.).abs() < 1e-6);
         assert!(bounds.min_y <= boxes.y.floor());
         assert!(f64::from(bounds.height) + bounds.min_y >= (boxes.y + boxes.height).ceil());
     }
