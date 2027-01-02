@@ -557,6 +557,107 @@ fn pin_actions_follow_the_editor(cx: &mut gpui::TestAppContext) {
     crate::capture_history::drop_drag_copies(&bundle);
 }
 
+fn decoded(png: &Path, cx: &mut gpui::TestAppContext) -> bool {
+    let source = gpui::Resource::Path(png.into());
+    cx.update(|cx| cx.peek_asset::<gpui::ImgResourceLoader>(&source).is_some())
+}
+
+fn decode(png: &Path, cx: &mut gpui::TestAppContext) {
+    let source = gpui::Resource::Path(png.into());
+    cx.update(|cx| {
+        cx.fetch_asset::<gpui::ImgResourceLoader>(&source);
+    });
+    cx.run_until_parked();
+    assert!(decoded(png, cx));
+}
+
+fn close_pin(pin: WindowHandle<PinView>, cx: &mut gpui::TestAppContext) {
+    pin.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_closed_pin_lets_go_of_its_decoded_image(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("Shot.png");
+    image::RgbaImage::new(8, 8).save(&png).unwrap();
+    let first = test_pin(&png, cx);
+    let second = test_pin(&png, cx);
+    decode(&png, cx);
+
+    close_pin(first, cx);
+    assert!(decoded(&png, cx), "the other pin still shows it");
+    close_pin(second, cx);
+    assert!(!decoded(&png, cx));
+}
+
+#[gpui::test]
+fn a_closed_pin_lets_go_of_the_image_an_edit_replaced(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let original = dir.path().join("original.png");
+    let edited = dir.path().join("edited.png");
+    // The pin's own size at the test window's 2x scale, so the edit keeps
+    // the window as it is.
+    image::RgbaImage::new(640, 360).save(&original).unwrap();
+    image::RgbaImage::new(640, 360).save(&edited).unwrap();
+    let pin = test_pin(&original, cx);
+    decode(&original, cx);
+    pin.update(cx, |pin, window, cx| pin.show_image(edited.clone(), window, cx))
+        .unwrap();
+    decode(&edited, cx);
+    cx.run_until_parked();
+    assert!(decoded(&original, cx), "kept while the pin is open");
+
+    close_pin(pin, cx);
+    assert!(!decoded(&original, cx));
+    assert!(!decoded(&edited, cx));
+}
+
+#[gpui::test]
+fn a_closed_pin_lets_go_of_its_file_while_another_file_of_the_capture_is_pinned(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let original = dir.path().join("original.png");
+    let edited = dir.path().join("edited.png");
+    image::RgbaImage::new(8, 8).save(&original).unwrap();
+    image::RgbaImage::new(8, 8).save(&edited).unwrap();
+    let of_original = test_pin(&original, cx);
+    let of_edit = test_pin(&edited, cx);
+    decode(&original, cx);
+    decode(&edited, cx);
+
+    close_pin(of_original, cx);
+    assert!(!decoded(&original, cx));
+    assert!(decoded(&edited, cx), "the other pin still draws it");
+    close_pin(of_edit, cx);
+    assert!(!decoded(&edited, cx));
+}
+
+#[gpui::test]
+fn a_pin_opened_after_an_edit_leaves_the_replaced_original_free(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let original = dir.path().join("original.png");
+    let edited = dir.path().join("edited.png");
+    image::RgbaImage::new(640, 360).save(&original).unwrap();
+    image::RgbaImage::new(640, 360).save(&edited).unwrap();
+    let first = test_pin(&original, cx);
+    decode(&original, cx);
+    first
+        .update(cx, |pin, window, cx| pin.show_image(edited.clone(), window, cx))
+        .unwrap();
+    decode(&edited, cx);
+    let second = test_pin(&edited, cx);
+
+    close_pin(first, cx);
+    assert!(!decoded(&original, cx));
+    assert!(decoded(&edited, cx), "the second pin still draws it");
+    close_pin(second, cx);
+    assert!(!decoded(&edited, cx));
+}
+
 #[gpui::test]
 fn pin_actions_follow_a_replaced_edit(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
@@ -629,6 +730,18 @@ fn pin_actions_keep_a_standalone_image(cx: &mut gpui::TestAppContext) {
     image::RgbaImage::new(8, 8).save(&png).unwrap();
     let pin = test_pin(&png, cx);
     assert_eq!(pin_files(pin, cx), (Some(png.clone()), Some(png)));
+}
+
+#[test]
+fn a_pinned_bundle_never_shows_an_apple_double_png() {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let bundle = dir.path();
+    std::fs::write(bundle.join("._capture.png"), b"\x00\x05\x16\x07").unwrap();
+    assert_eq!(image_path(bundle), bundle);
+    image::RgbaImage::new(4, 4)
+        .save(bundle.join("capture.png"))
+        .unwrap();
+    assert_eq!(image_path(bundle), bundle.join("capture.png"));
 }
 
 #[test]

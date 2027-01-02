@@ -516,6 +516,7 @@ mod frame {
     pub struct Converted {
         pub buffer: arc::R<cv::PixelBuf>,
         pub dims: (usize, usize),
+        pub source_dims: (usize, usize),
         pub generation: u64,
         pub mirrored: bool,
     }
@@ -532,9 +533,6 @@ mod frame {
     /// row-copy into a `RenderImage` and the sprite-atlas re-upload
     /// (`camera-preview-convert-benchmark`: 196us -> 137us per 720p frame on
     /// the conversion alone, byte-identical output, before atlas savings).
-    /// The same transfer also downscales when a maximum size is given (blur
-    /// caps its input at 720p, [`crate::camera_blur::BLUR_MAX_DIMS`]), so
-    /// the blur path's scaling costs nothing extra.
     ///
     /// Mirroring is a second hardware pass: the conversion lands in a single
     /// scratch buffer and a `VTPixelRotationSession` with
@@ -560,6 +558,7 @@ mod frame {
         next: usize,
         src_dims: (usize, usize),
         dst_dims: (usize, usize),
+        sizing: Sizing,
         mirrored: bool,
         generation: u64,
     }
@@ -593,29 +592,59 @@ mod frame {
             .collect::<Option<Vec<_>>>()
     }
 
-    /// Scale-to-fit inside `max`, aspect preserved, never upscaling.
-    fn fit_within(src: (usize, usize), max: (usize, usize)) -> (usize, usize) {
-        let scale = (max.0 as f64 / src.0.max(1) as f64)
-            .min(max.1 as f64 / src.1.max(1) as f64)
-            .min(1.0);
-        if scale >= 1.0 {
-            return src;
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Sizing {
+        FitWithin((usize, usize)),
+        Native,
+        CenterSquare,
+    }
+
+    impl Sizing {
+        pub fn target_dims(self, src: (usize, usize)) -> (usize, usize) {
+            let max = match self {
+                Self::Native => return src,
+                Self::CenterSquare => {
+                    // Trimming exactly to the square changes chroma at the boundary.
+                    // Leave four pixels per side outside GPUI's visible crop and
+                    // align the origin to the 4:2:0 chroma grid.
+                    let trim = (src.0.abs_diff(src.1) / 2).saturating_sub(4) & !1;
+                    return if src.0 > src.1 {
+                        (src.0 - 2 * trim, src.1)
+                    } else {
+                        (src.0, src.1 - 2 * trim)
+                    };
+                }
+                Self::FitWithin(max) => max,
+            };
+            let scale = (max.0 as f64 / src.0.max(1) as f64)
+                .min(max.1 as f64 / src.1.max(1) as f64)
+                .min(1.0);
+            if scale >= 1.0 {
+                return src;
+            }
+            (
+                ((src.0 as f64 * scale).round() as usize).max(1),
+                ((src.1 as f64 * scale).round() as usize).max(1),
+            )
         }
-        (
-            ((src.0 as f64 * scale).round() as usize).max(1),
-            ((src.1 as f64 * scale).round() as usize).max(1),
-        )
     }
 
     impl FrameConverter {
         fn new(
             src_dims: (usize, usize),
-            dst_dims: (usize, usize),
+            sizing: Sizing,
             mirrored: bool,
             generation: u64,
         ) -> Option<Self> {
             let mut session = vt::PixelTransferSession::new().ok()?;
             session.set_realtime(true).ok()?;
+            let mut dst_dims = sizing.target_dims(src_dims);
+            if sizing == Sizing::CenterSquare
+                && dst_dims != src_dims
+                && session.set_scaling_trim().is_err()
+            {
+                dst_dims = src_dims;
+            }
 
             let flip_session = if mirrored {
                 let flip = FlipSession::new();
@@ -644,36 +673,46 @@ mod frame {
                 next: 0,
                 src_dims,
                 dst_dims,
+                sizing,
                 mirrored,
                 generation,
             })
         }
 
-        /// The frame as a BGRA IOSurface-backed pixel buffer, downscaled to
-        /// fit `max_dims` when given and horizontally flipped when
-        /// `mirrored`. Recreates the rings when the camera's frame size, the
-        /// target size or the mirror toggle changes, or when `force_rebuild`
-        /// asks for a fresh rotation session (keeping the generation count
-        /// rising so no earlier ring can alias a new one).
+        /// The frame as a BGRA IOSurface-backed pixel buffer, cropped or scaled
+        /// according to `sizing` and horizontally flipped when `mirrored`.
+        /// Recreates the rings when the camera's frame size, the target size or
+        /// the mirror toggle changes, or when `force_rebuild` asks for a fresh
+        /// rotation session (keeping the generation count rising so no earlier
+        /// ring can alias a new one).
         pub fn convert(
             this: &mut Option<Self>,
             frame: &cap_recording::NativeCameraFrame,
-            max_dims: Option<(usize, usize)>,
+            mut sizing: Sizing,
             mirrored: bool,
             force_rebuild: bool,
         ) -> Option<Converted> {
             let src = frame.sample_buf.image_buf()?;
             let src_dims = (src.width(), src.height());
-            let dst_dims = max_dims.map_or(src_dims, |max| fit_within(src_dims, max));
+            if sizing == Sizing::CenterSquare {
+                let clean = src.clean_rect();
+                let encoded = src.encoded_size();
+                if clean.size != encoded
+                    || clean.origin != cidre::cg::Point::zero()
+                    || src.display_size() != encoded
+                {
+                    sizing = Sizing::Native;
+                }
+            }
             if force_rebuild
                 || this.as_ref().is_none_or(|converter| {
                     converter.src_dims != src_dims
-                        || converter.dst_dims != dst_dims
+                        || converter.sizing != sizing
                         || converter.mirrored != mirrored
                 })
             {
                 let generation = this.as_ref().map_or(0, |c| c.generation + 1);
-                *this = Self::new(src_dims, dst_dims, mirrored, generation);
+                *this = Self::new(src_dims, sizing, mirrored, generation);
             }
             let converter = this.as_mut()?;
 
@@ -698,6 +737,7 @@ mod frame {
             Some(Converted {
                 buffer: out,
                 dims: converter.dst_dims,
+                source_dims: src_dims,
                 generation: converter.generation,
                 mirrored: converter.flip_session.is_some(),
             })
@@ -1734,8 +1774,23 @@ struct ConvertJob {
 struct ConvertSettings {
     epoch: u64,
     blur_mode: Option<cap_camera_effects::BlurMode>,
+    sizing: frame::Sizing,
     mirrored: bool,
     rebuilds: u64,
+}
+
+#[cfg(target_os = "macos")]
+fn preview_sizing(
+    shape: CameraShape,
+    blur_mode: Option<cap_camera_effects::BlurMode>,
+) -> frame::Sizing {
+    if blur_mode.is_some() {
+        return frame::Sizing::FitWithin(camera_blur::BLUR_MAX_DIMS);
+    }
+    match shape {
+        CameraShape::Full => frame::Sizing::Native,
+        CameraShape::Round | CameraShape::Square => frame::Sizing::CenterSquare,
+    }
 }
 
 /// The `camera-preview-convert` thread. The VideoToolbox transfer (and the
@@ -1762,11 +1817,10 @@ fn run_preview_conversion(
         let settings = job.settings;
         let force_rebuild = rebuilds.is_some_and(|rebuilds| rebuilds != settings.rebuilds);
         rebuilds = Some(settings.rebuilds);
-        let max_dims = settings.blur_mode.map(|_| camera_blur::BLUR_MAX_DIMS);
         let result = frame::FrameConverter::convert(
             &mut converter,
             &job.frame,
-            max_dims,
+            settings.sizing,
             settings.mirrored,
             force_rebuild,
         );
@@ -2314,7 +2368,6 @@ impl CameraWindow {
                 Ok(()) | Err(flume::TrySendError::Full(_)) => {}
                 Err(flume::TrySendError::Disconnected(job)) => {
                     let settings = job.settings;
-                    let max_dims = settings.blur_mode.map(|_| camera_blur::BLUR_MAX_DIMS);
                     let force_rebuild = self
                         .fallback_rebuilds
                         .is_some_and(|rebuilds| rebuilds != settings.rebuilds);
@@ -2322,7 +2375,7 @@ impl CameraWindow {
                     let converted = frame::FrameConverter::convert(
                         &mut self.fallback_converter,
                         &job.frame,
-                        max_dims,
+                        settings.sizing,
                         settings.mirrored,
                         force_rebuild,
                     );
@@ -2398,9 +2451,11 @@ impl CameraWindow {
 
     #[cfg(target_os = "macos")]
     fn convert_settings(&self, epoch: u64) -> ConvertSettings {
+        let blur_mode = self.active_blur_mode();
         ConvertSettings {
             epoch,
-            blur_mode: self.active_blur_mode(),
+            blur_mode,
+            sizing: preview_sizing(self.state.shape, blur_mode),
             mirrored: self.state.mirrored,
             rebuilds: self.convert_rebuilds,
         }
@@ -2429,8 +2484,13 @@ impl CameraWindow {
             self.effect_failures.mirror = self.state.mirrored && !converted.mirrored;
             let first_frame = self.frame_dims.is_none();
             let dims = converted.dims;
-            let dims_changed = self.frame_dims != Some(dims);
-            self.frame_dims = Some(dims);
+            let layout_dims = if blur_mode.is_some() {
+                dims
+            } else {
+                converted.source_dims
+            };
+            let dims_changed = self.frame_dims != Some(layout_dims);
+            self.frame_dims = Some(layout_dims);
 
             let mut paint_raw = blur_mode.is_none();
             if let Some(mode) = blur_mode {
@@ -4275,5 +4335,46 @@ mod retained_preview_tests {
     fn retained_preview_rejects_non_bgra_surfaces() {
         let buffer = CVPixelBuffer::new(kCVPixelFormatType_32ARGB, 32, 16, None).unwrap();
         assert!(snapshot_preview(&buffer).is_none());
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod preview_sizing_tests {
+    use super::{CameraShape, camera_blur, frame::Sizing, preview_sizing};
+
+    #[test]
+    fn square_previews_trim_only_the_hidden_axis_at_native_resolution() {
+        for shape in [CameraShape::Round, CameraShape::Square] {
+            let sizing = preview_sizing(shape, None);
+            assert_eq!(sizing.target_dims((1920, 1080)), (1088, 1080));
+            assert_eq!(sizing.target_dims((3840, 2160)), (2168, 2160));
+            assert_eq!(sizing.target_dims((1080, 1920)), (1080, 1088));
+            assert_eq!(sizing.target_dims((640, 480)), (488, 480));
+            assert_eq!(sizing.target_dims((642, 480)), (490, 480));
+            assert_eq!(sizing.target_dims((480, 480)), (480, 480));
+            assert_eq!(sizing.target_dims((484, 480)), (484, 480));
+        }
+    }
+
+    #[test]
+    fn full_preview_keeps_the_entire_source() {
+        let sizing = preview_sizing(CameraShape::Full, None);
+        for src in [(1920, 1080), (3840, 2160), (1080, 1920), (2560, 1080)] {
+            assert_eq!(sizing.target_dims(src), src);
+        }
+    }
+
+    #[test]
+    fn blur_preserves_fit_within_limit() {
+        for mode in [
+            cap_camera_effects::BlurMode::Light,
+            cap_camera_effects::BlurMode::Heavy,
+            cap_camera_effects::BlurMode::Remove,
+        ] {
+            let sizing = preview_sizing(CameraShape::Round, Some(mode));
+            assert_eq!(sizing, Sizing::FitWithin(camera_blur::BLUR_MAX_DIMS));
+            assert_eq!(sizing.target_dims((1920, 1080)), (1280, 720));
+            assert_eq!(sizing.target_dims((3840, 2160)), (1280, 720));
+        }
     }
 }

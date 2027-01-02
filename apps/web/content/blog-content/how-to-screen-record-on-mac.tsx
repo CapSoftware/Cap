@@ -39,7 +39,7 @@ export const howToScreenRecordOnMacContent = {
 					title: "Or use QuickTime Player",
 					content: `
             <ol>
-              <li>Open QuickTime Player, then choose <strong>File &gt; New Screen Recording</strong> or press <strong>Control-Command-N</strong>. If the Screenshot toolbar opens, use the steps above.</li>
+              <li>Open QuickTime Player, then choose <strong>File > New Screen Recording</strong> or press <strong>Control-Command-N</strong>. If the Screenshot toolbar opens, use the steps above.</li>
               <li>If the Screen Recording window opens instead, click the arrow next to Record to pick a microphone.</li>
               <li>Click Record, then click anywhere to capture the whole screen, or drag out an area and click <strong>Start Recording</strong>.</li>
               <li>Stop from the menu bar or with Command-Control-Esc. QuickTime Player opens the recording straight away.</li>

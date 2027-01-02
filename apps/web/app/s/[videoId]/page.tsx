@@ -36,6 +36,8 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
 import { cache, type JSX } from "react";
+import { preconnect } from "react-dom";
+import ReactMarkdown from "react-markdown";
 import {
 	getDashboardSpacesData,
 	type OrganizationSettings,
@@ -628,7 +630,7 @@ async function AuthorizedContent({
 	// slowest one instead of the sum of all of them.
 	const spacesDataPromise: Promise<Spaces[] | null> =
 		user && user.id === video.owner.id
-			? getDashboardSpacesData(user).catch((error) => {
+			? getDashboardSpacesData(user, video.orgId).catch((error) => {
 					console.error(
 						"Failed to fetch spaces data for sharing dialog:",
 						error,
@@ -1101,6 +1103,15 @@ async function AuthorizedContent({
 		aiGenerationStatus,
 	};
 
+	// Rendered here so viewers do not download a markdown parser to read it.
+	const renderedSummary =
+		initialAiData.summary && !rules.settings.disableSummary
+			? {
+					source: initialAiData.summary,
+					content: <ReactMarkdown>{initialAiData.summary}</ReactMarkdown>,
+				}
+			: null;
+
 	const resolvedCallToAction = ownerIsPro
 		? resolveShareCallToAction({
 				videoSettings: video.videoSettings,
@@ -1122,7 +1133,7 @@ async function AuthorizedContent({
 			isPro: ownerIsPro,
 			image: resolvedImages.owner,
 		},
-		sharedOrganizations: sharedOrganizations,
+		sharedOrganizations: viewerIsOwner ? sharedOrganizations : [],
 		password: null,
 		folderId: user?.id === video.owner.id ? video.folderId : null,
 		orgSettings: withoutWorkspaceCallToAction(video.orgSettings),
@@ -1131,8 +1142,10 @@ async function AuthorizedContent({
 		shareableLinkIconUrl: resolvedImages.shareableLink,
 		settings: rules.settings,
 		hasInheritedPassword: rules.hasInheritedPassword,
-		inheritedPasswordSources: rules.inheritedPasswordSources,
-		inheritedSpaceSettings: rules.inheritedSettings,
+		inheritedPasswordSources: viewerIsOwner
+			? rules.inheritedPasswordSources
+			: [],
+		inheritedSpaceSettings: viewerIsOwner ? rules.inheritedSettings : {},
 		callToAction: resolvedCallToAction?.callToAction ?? null,
 		callToActionSource: viewerIsOwner
 			? (resolvedCallToAction?.source ?? null)
@@ -1164,6 +1177,22 @@ async function AuthorizedContent({
 	// upload/create paths re-check server-side via canUseMediaComments.
 	const canRecordMedia = Boolean(user) && videoWithOrganizationInfo.owner.isPro;
 
+	// Safari gets the film's address only after hydration, so it connects to
+	// Cap's own storage before that.
+	if (
+		!ownerIsOverShareLimit &&
+		!ownerIsOverDurationLimit &&
+		!playbackPending &&
+		!isEditProcessing &&
+		env.CAP_AWS_BUCKET_URL &&
+		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
+		!video.bucket &&
+		!video.storageIntegrationId &&
+		initialPlaybackSourcePromise &&
+		serverPlaybackSource?.defaultStorage !== false
+	)
+		preconnect(env.CAP_AWS_BUCKET_URL, { crossOrigin: "anonymous" });
+
 	// Bottom padding lives in Share (classic view only): the timeline view's
 	// theater strip must end flush with the viewport, and Share is the one that
 	// knows which view is active. Gutters moved into Share too — the comments
@@ -1193,7 +1222,7 @@ async function AuthorizedContent({
 						sharedOrganizations={
 							videoWithOrganizationInfo.sharedOrganizations || []
 						}
-						sharedSpaces={sharedSpaces}
+						sharedSpaces={viewerIsOwner ? sharedSpaces : []}
 						viewerCount={viewerCount}
 						spacesData={spacesData}
 						branding={getSharePageBranding(videoWithOrganizationInfo)}
@@ -1239,6 +1268,7 @@ async function AuthorizedContent({
 				earlySegmentPlayback={earlySegmentPlayback}
 				defaultPlaybackSpeed={defaultPlaybackSpeed}
 				initialAiData={initialAiData}
+				renderedSummary={renderedSummary}
 				aiGenerationAvailable={aiGenerationEnabled && aiProviderAvailable}
 				transcriptionGenerationAvailable={transcriptionGenerationAvailable}
 			/>

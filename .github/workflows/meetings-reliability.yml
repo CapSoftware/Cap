@@ -70,6 +70,7 @@ jobs:
         with:
           target: x86_64-unknown-linux-gnu
           prefix-key: v1-rust-meetings
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/desktop-gpui -> target
 
       - name: Run setup
@@ -86,7 +87,8 @@ jobs:
         run: cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --release --bin cap-gpui
 
       - name: Restore the meeting models
-        uses: actions/cache@v4
+        id: models
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/meeting-models
           key: meeting-models-v1-${{ hashFiles('scripts/ci/meetings/models.sh') }}
@@ -102,6 +104,14 @@ jobs:
             CAP_MEETINGS_MODELS="$RUNNER_TEMP/meeting-models" \
             dbus-run-session -- bash scripts/ci/meetings/linux.sh \
             "$GITHUB_WORKSPACE/apps/desktop-gpui/target/release/cap-gpui" "$RUNNER_TEMP/meetings"
+
+      - name: Save the meeting models
+        if: ${{ github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/meeting-models
+          key: ${{ steps.models.outputs.cache-primary-key }}
 
       - name: Upload the runs
         if: always()
@@ -137,6 +147,7 @@ jobs:
         with:
           target: x86_64-pc-windows-msvc
           prefix-key: v1-rust-meetings
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/desktop-gpui -> target
 
       - name: Run setup
@@ -224,7 +235,8 @@ jobs:
           & "$bin\ffmpeg.exe" -version | Select-Object -First 1
 
       - name: Restore the meeting models
-        uses: actions/cache@v4
+        id: models
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/meeting-models
           key: meeting-models-v1-${{ hashFiles('scripts/ci/meetings/models.sh') }}
@@ -241,6 +253,14 @@ jobs:
           $env:CAP_MEETINGS_MODELS = "$env:RUNNER_TEMP\meeting-models"
           & scripts/ci/meetings/windows.ps1 -Bin $bin -Work "$env:RUNNER_TEMP\meetings"
           exit $LASTEXITCODE
+
+      - name: Save the meeting models
+        if: ${{ github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/meeting-models
+          key: ${{ steps.models.outputs.cache-primary-key }}
 
       - name: Upload the runs
         if: always()

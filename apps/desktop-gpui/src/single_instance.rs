@@ -2529,14 +2529,14 @@ int main(int argc, char **argv) {
         let pid = fixture.incumbent();
         let path = fixture.pidfile();
         std::fs::write(&path, pid.to_string()).unwrap();
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        // Nothing listens on port 1, and unlike a freed port, a parallel
+        // test's server can never be handed it.
         let endpoint = ForwardingEndpoint {
             pid,
-            port: listener.local_addr().unwrap().port(),
+            port: 1,
             secret: 123,
         };
         write_forwarding_endpoint(&path.with_extension("ipc"), endpoint).unwrap();
-        drop(listener);
         let before = identity(&path);
         let ipc_before = identity(&path.with_extension("ipc"));
         let mut activated = None;

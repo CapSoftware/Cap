@@ -188,6 +188,23 @@ fn remembered_microphone(name: &str, microphones: &[MicrophoneOption]) -> Microp
         })
 }
 
+fn should_confirm_microphone(
+    selected: Option<&str>,
+    microphones: &[MicrophoneOption],
+    turned_off: bool,
+) -> bool {
+    match selected {
+        Some(name) => !microphones.iter().any(|device| device.name == name),
+        None => !turned_off,
+    }
+}
+
+pub(crate) fn remember_microphone_off(off: bool) {
+    if !crate::store::set_recording_microphone_off(off) {
+        tracing::warn!("Could not save whether the microphone is off");
+    }
+}
+
 const LINK_START_DEVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1065,13 +1082,36 @@ fn input_refresh_is_current(
     current_generation == generation && current_menu == Some(menu)
 }
 
+/// The target picker takes thumbnail screenshots only while no recording is
+/// starting, running or saving: a picker left open behind a hidden main window
+/// must not capture alongside the recording. Its target list still refreshes.
+fn target_thumbnails_allowed(phase: &Phase) -> bool {
+    *phase == Phase::Idle
+}
+
 fn input_refresh_scan_allowed(current: bool, visible_idle_and_owned: bool) -> Option<bool> {
     current.then_some(visible_idle_and_owned)
 }
 
 #[cfg(test)]
 mod input_refresh_tests {
-    use super::{DeviceMenu, input_refresh_is_current, input_refresh_scan_allowed};
+    use super::{
+        DeviceMenu, Phase, input_refresh_is_current, input_refresh_scan_allowed,
+        target_thumbnails_allowed,
+    };
+
+    #[test]
+    fn target_picker_thumbnails_pause_outside_an_idle_session() {
+        assert!(target_thumbnails_allowed(&Phase::Idle));
+        for phase in [
+            Phase::Starting,
+            Phase::Recording { paused: false },
+            Phase::Recording { paused: true },
+            Phase::Stopping,
+        ] {
+            assert!(!target_thumbnails_allowed(&phase), "{phase:?}");
+        }
+    }
 
     #[test]
     fn hidden_or_busy_picker_pauses_and_resumes_without_a_scan() {
@@ -1624,6 +1664,10 @@ pub struct MainWindow {
     device_formats: Option<Result<Vec<DeviceFormat>, String>>,
     device_format_value: Option<DeviceFormat>,
     device_format_generation: u64,
+    /// Cameras whose formats were asked for in the background. Windows lists
+    /// cameras without opening them, so their formats load when the camera
+    /// menu opens.
+    camera_format_loads: std::collections::HashSet<String>,
     device_format_pending: Option<PendingDeviceFormat>,
     device_format_notice: Option<String>,
     system_audio: bool,
@@ -2061,6 +2105,7 @@ impl MainWindow {
             device_formats: None,
             device_format_value: None,
             device_format_generation: 0,
+            camera_format_loads: Default::default(),
             device_format_pending: None,
             device_format_notice: None,
             system_audio: crate::store::recording_system_audio(),
@@ -2481,6 +2526,14 @@ impl MainWindow {
 
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     this.install_target_lists(list, window, cx);
+                    if !target_thumbnails_allowed(&this.session.read(cx).phase) {
+                        if kind == TargetType::Window
+                            && this.thumbnails.windows_stale(&this.devices.windows)
+                        {
+                            this.thumbnails.forget_window_signature();
+                        }
+                        return;
+                    }
 
                     let stale = match kind {
                         TargetType::Display => {
@@ -2576,6 +2629,9 @@ impl MainWindow {
                             && this.target_prewarm_allowed(window, cx)
                             && snapshot.install(&mut this.devices)
                         {
+                            if menu == DeviceMenu::Camera {
+                                this.load_listed_camera_formats(cx);
+                            }
                             cx.notify();
                         }
                         true
@@ -3246,6 +3302,19 @@ impl MainWindow {
                         .ok()
                         .and_then(|value| value.parse::<u64>().ok())
                         .unwrap_or(1500);
+                    let open_deadline = std::time::Instant::now()
+                        + std::time::Duration::from_millis(wait.max(15_000));
+                    while std::time::Instant::now() < open_deadline {
+                        if cx
+                            .update(|_, cx| app_windows::has_overlay(auto_display(), cx))
+                            .unwrap_or(false)
+                        {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(50))
+                            .await;
+                    }
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(wait))
                         .await;
@@ -3607,13 +3676,11 @@ impl MainWindow {
         permit: RecordingStartPermit,
         cx: &mut Context<Self>,
     ) {
-        let microphone_available = config.microphone.as_ref().is_some_and(|name| {
-            self.devices
-                .microphones
-                .iter()
-                .any(|device| &device.name == name)
-        });
-        if !microphone_available && crate::store::GeneralSettings::load().confirm_without_microphone
+        if should_confirm_microphone(
+            config.microphone.as_deref(),
+            &self.devices.microphones,
+            crate::store::recording_microphone_off(),
+        ) && crate::store::GeneralSettings::load().confirm_without_microphone
         {
             self.microphone_warning = Some(MicrophoneWarning {
                 config,
@@ -3781,6 +3848,9 @@ impl MainWindow {
             self.microphone_warning = Some(warning);
             cx.notify();
             return;
+        }
+        if warning.config.microphone.is_none() {
+            remember_microphone_off(true);
         }
         warning.config.microphone = None;
         warning.config.mic_feed = None;
@@ -4227,6 +4297,7 @@ impl MainWindow {
         ) {
             tracing::warn!("Could not save the selected microphone");
         }
+        remember_microphone_off(microphone.is_none());
         self.apply_microphone_selection(microphone, cx);
     }
 
@@ -6448,6 +6519,7 @@ impl MainWindow {
         let phase = self.session.read(cx).phase;
         let stopping = phase == Phase::Stopping;
         let starting = phase == Phase::Starting;
+        let saving_percent = self.session.read(cx).saving_percent.filter(|_| stopping);
         let countdown = self.session.read(cx).countdown_remaining();
         #[cfg(target_os = "linux")]
         let countdown = countdown.filter(|_| !self.session.read(cx).waiting_for_native_share());
@@ -6546,6 +6618,8 @@ impl MainWindow {
             .child(
                 div()
                     .id("stop-recording")
+                    .relative()
+                    .overflow_hidden()
                     .h(px(44.))
                     .w_full()
                     .flex()
@@ -6566,17 +6640,32 @@ impl MainWindow {
                                 this.session.update(cx, |session, cx| session.stop(cx));
                             }))
                     })
+                    .when_some(saving_percent, |this, percent| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(gpui::relative(f32::from(percent) / 100.))
+                                .rounded_l(px(12.))
+                                .bg(gpui::white().opacity(0.16)),
+                        )
+                    })
                     .child(
                         svg()
                             .path("icons/stop-circle.svg")
                             .size(px(16.))
                             .text_color(gpui::white()),
                     )
-                    .child(match phase {
-                        Phase::Starting if countdown.is_some() => tr::main::recording::cancel(),
-                        Phase::Starting => tr::main::recording::starting(),
-                        Phase::Stopping => tr::main::recording::stopping(),
-                        _ => tr::main::recording::stop(),
+                    .child(match (phase, saving_percent) {
+                        (Phase::Starting, _) if countdown.is_some() => {
+                            tr::main::recording::cancel().to_string()
+                        }
+                        (Phase::Starting, _) => tr::main::recording::starting().to_string(),
+                        (Phase::Stopping, Some(percent)) => tr::main::recording::saving(percent),
+                        (Phase::Stopping, None) => tr::main::recording::stopping().to_string(),
+                        _ => tr::main::recording::stop().to_string(),
                     }),
             )
     }
@@ -6801,6 +6890,9 @@ impl MainWindow {
         }
         if let Panel::Device(menu) = panel {
             self.start_input_poll(menu, window, cx);
+        }
+        if panel == Panel::Device(DeviceMenu::Camera) {
+            self.load_listed_camera_formats(cx);
         }
         if panel == Panel::ModeInfo {
             self.mode_info_opened_at = std::time::Instant::now();
@@ -7740,8 +7832,7 @@ impl MainWindow {
                 crate::platform::alert_dialog(tr::dialog::delete_recording::failed_title(), &error);
                 return;
             }
-            cx.update(|_, cx| cx.defer(app_windows::refresh_library_after_delete))
-                .ok();
+            app_windows::finish_library_recording_delete(cx);
         })
         .detach();
     }
@@ -8147,6 +8238,56 @@ impl MainWindow {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Fills in the formats of listed cameras off the main thread, so each row
+    /// can show what it offers. Discovery on Windows leaves them empty because
+    /// opening an unused camera can block (#5369). The selected camera is left
+    /// alone while its preview may hold the device. A camera that answered, or
+    /// never answers, is not asked again while it stays connected.
+    fn load_listed_camera_formats(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(windows) {
+            return;
+        }
+        let cameras = &self.devices.cameras;
+        // Runs on menu open and on each camera list change while it is open, so
+        // a camera unplugged since its read is asked again when it returns.
+        self.camera_format_loads
+            .retain(|id| cameras.iter().any(|camera| &camera.device_id == id));
+        let selected = self.camera.as_ref().map(|camera| camera.device_id.clone());
+        let pending: Vec<CameraOption> = self
+            .devices
+            .cameras
+            .iter()
+            .filter(|camera| {
+                camera.formats.is_empty()
+                    && selected.as_ref() != Some(&camera.device_id)
+                    && !self.camera_format_loads.contains(&camera.device_id)
+            })
+            .cloned()
+            .collect();
+        for camera in pending {
+            self.camera_format_loads.insert(camera.device_id.clone());
+            cx.spawn(async move |this, cx| {
+                let device_id = camera.device_id.clone();
+                let formats = cx
+                    .background_executor()
+                    .spawn(async move { devices::camera_formats(&device_id) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    let filled = formats
+                        .is_ok_and(|formats| this.devices.update_camera_formats(&camera, formats));
+                    if filled {
+                        cx.notify();
+                    } else {
+                        // Gone or unreadable for now: the next menu open asks again.
+                        this.camera_format_loads.remove(&camera.device_id);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     fn device_format_target_selected(&self, target: &DeviceFormatTarget) -> bool {
@@ -10892,6 +11033,29 @@ mod remembered_device_tests {
             remembered_microphone("Unrequested microphone", &microphones),
             microphones[0]
         );
+    }
+
+    #[test]
+    fn confirms_an_unchosen_or_missing_microphone_but_not_one_turned_off() {
+        let microphones = [MicrophoneOption {
+            name: "Connected microphone".into(),
+            sample_rate: Some(48000),
+            channels: Some(1),
+        }];
+        assert!(should_confirm_microphone(None, &microphones, false));
+        assert!(!should_confirm_microphone(None, &microphones, true));
+        for turned_off in [false, true] {
+            assert!(!should_confirm_microphone(
+                Some("Connected microphone"),
+                &microphones,
+                turned_off
+            ));
+            assert!(should_confirm_microphone(
+                Some("Unplugged microphone"),
+                &microphones,
+                turned_off
+            ));
+        }
     }
 
     #[test]

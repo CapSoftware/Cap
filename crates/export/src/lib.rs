@@ -348,7 +348,7 @@ impl ExporterBuilder {
             project_config,
             project_path: self.project_path,
             streaming_audio,
-            staged_output: streaming_output.map(Arc::new),
+            staged_output: streaming_output,
             audio_cancellation,
             user_cancellation,
             sample_windows: None,
@@ -574,7 +574,7 @@ impl std::ops::Deref for ReservedEncoderPath {
 }
 
 struct PreparedOutput {
-    streaming_output: Option<mp4::TemporaryExportOutput>,
+    streaming_output: Option<Arc<mp4::TemporaryExportOutput>>,
     stream_audio: bool,
     reserved_encoder_path: Option<ReservedEncoderPath>,
 }
@@ -615,21 +615,13 @@ fn prepare_output(
 fn prepare_streaming_output(
     output: &std::path::Path,
     eligible: bool,
-) -> Option<mp4::TemporaryExportOutput> {
+) -> Option<Arc<mp4::TemporaryExportOutput>> {
     if !eligible || output.extension().and_then(|extension| extension.to_str()) != Some("mp4") {
         return None;
     }
-    prepare_new_output(output).ok().flatten()
-}
-
-fn prepare_new_output(
-    output: &std::path::Path,
-) -> Result<Option<mp4::TemporaryExportOutput>, String> {
-    if !matches!(std::fs::symlink_metadata(output), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Ok(None);
-    }
-    mp4::temporary_export_output(output).map(Some)
+    // The audio worker can still fail while validating a trimmed source.
+    // Use the encoder's staging guard so it never writes over the last export.
+    mp4::TemporaryExportOutput::stage(output).ok()
 }
 
 struct ExportAudioCancellation {
@@ -1077,27 +1069,62 @@ mod cancellation_tests {
         let missing_parent = directory.path().join("missing");
         assert!(prepare_streaming_output(&missing_parent.join("export.mp4"), true).is_none());
         assert!(!missing_parent.exists());
-        let existing = directory.path().join("existing.mp4");
-        std::fs::write(&existing, b"existing").unwrap();
-        assert!(prepare_streaming_output(&existing, true).is_none());
-        assert_eq!(std::fs::read(existing).unwrap(), b"existing");
+        let folder = directory.path().join("folder.mp4");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(prepare_streaming_output(&folder, true).is_none());
+    }
+
+    #[test]
+    fn repeat_mp4_exports_stream_without_touching_the_previous_file_until_publish() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("result.mp4");
+        std::fs::write(&output, b"original").unwrap();
+        let prepare = || {
+            let prepared = prepare_output(&output, None, true).unwrap();
+            assert!(prepared.stream_audio);
+            prepared.streaming_output.unwrap()
+        };
+        let staged = prepare();
+        std::fs::write(staged.as_ref(), b"partial").unwrap();
+        let worker = staged.clone();
+        assert!(staged.publish(&output).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"original");
+        assert_eq!(std::fs::read(worker.as_ref()).unwrap(), b"partial");
+        drop(worker);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+
+        let staged = prepare();
+        std::fs::write(staged.as_ref(), b"complete").unwrap();
+        std::fs::write(&output, b"another export").unwrap();
+        assert!(staged.publish(&output).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"another export");
+
+        let staged = prepare();
+        std::fs::write(staged.as_ref(), b"complete").unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"another export");
+        staged.publish(&output).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"complete");
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]
     fn new_gif_destinations_are_staged_beside_the_output() {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("export.gif");
-        let staged = prepare_new_output(&output).unwrap().unwrap();
+        let staged = mp4::TemporaryExportOutput::stage(&output).unwrap();
         let staged_path = staged.to_path_buf();
         assert_eq!(staged_path.parent(), Some(directory.path()));
         assert_eq!(staged_path.extension(), output.extension());
         assert!(!output.exists());
-        staged.persist_noclobber(&output).unwrap();
+        staged.publish(&output).unwrap();
         assert!(output.exists());
         assert!(!staged_path.exists());
 
-        assert!(prepare_new_output(&output).unwrap().is_none());
-        assert!(prepare_new_output(&directory.path().join("missing/export.gif")).is_err());
+        assert!(prepare_streaming_output(&output, true).is_none());
+        assert!(
+            mp4::TemporaryExportOutput::stage(&directory.path().join("missing/export.gif"))
+                .is_err()
+        );
     }
 
     #[test]

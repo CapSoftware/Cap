@@ -533,6 +533,13 @@
 			"when": 1796664402857,
 			"tag": "0075_infra_test_keys",
 			"breakpoints": true
+		},
+		{
+			"idx": 76,
+			"version": "5",
+			"when": 1797516605902,
+			"tag": "0076_mcp_oauth_scope",
+			"breakpoints": true
 		}
 	]
 }

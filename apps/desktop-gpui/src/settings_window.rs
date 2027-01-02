@@ -1009,13 +1009,24 @@ impl SettingsWindow {
         // Open at login can change in System Settings or Task Manager while
         // this window is open.
         cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && crate::login_item::supported() {
+            if !window.is_window_active() {
+                return;
+            }
+            if crate::login_item::supported() {
                 let on = crate::login_item::enabled();
                 if on != this.open_at_login {
                     this.open_at_login = on;
                     cx.notify();
                 }
             }
+            // Other windows write some of these settings too (the editor's
+            // Studio Sound default, the picker's countdown), and a toggle flips
+            // what this window last read. A slider drag that lost the window
+            // never sees its mouse-up and was never saved, so it ends here.
+            this.slider_dragging = false;
+            this.bitrate_slider_dragging = false;
+            this.settings = GeneralSettings::load();
+            cx.notify();
         })
         .detach();
 
@@ -1531,8 +1542,7 @@ impl SettingsWindow {
             }
             tracing::info!(path = %path.display(), "deleted a recording");
 
-            cx.update(|_, cx| cx.defer(crate::app_windows::refresh_library_after_delete))
-                .ok();
+            crate::app_windows::finish_library_recording_delete(cx);
         })
         .detach();
     }
@@ -4766,6 +4776,23 @@ impl SettingsWindow {
                             .into_any_element(),
                         ),
                     ];
+                    #[cfg(target_os = "macos")]
+                    rows.push(self.setting_row(
+                        tr::settings::general::recording::stereo_mic::label(),
+                        Some(tr::settings::general::recording::stereo_mic::description()),
+                        self.toggle(
+                            "stereo-mic",
+                            tr::settings::general::recording::stereo_mic::label(),
+                            settings.stereo_microphone,
+                            cx,
+                            |this, cx| {
+                                this.settings.stereo_microphone = !this.settings.stereo_microphone;
+                                let value = this.settings.stereo_microphone;
+                                this.write_bool(store::STEREO_MICROPHONE_KEY, value, cx);
+                            },
+                        )
+                        .into_any_element(),
+                    ));
                     #[cfg(target_os = "linux")]
                     if let Some(backend) = crate::app_windows::floating::configured() {
                         let enabled = backend.preference() != Some(false);
@@ -6221,6 +6248,8 @@ fn reuse_screenshot_images<T>(
 
 #[cfg(test)]
 mod server_change_tests;
+#[cfg(test)]
+mod reload_tests;
 
 mod capture_section;
 

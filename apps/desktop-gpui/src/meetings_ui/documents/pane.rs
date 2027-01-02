@@ -50,6 +50,8 @@ use crate::meetings::share::ShareOp;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 const SAVE_MAX_WAIT: Duration = Duration::from_secs(3);
+/// Recent "Same person as" summary changes kept for their undo.
+const MERGES_KEPT: usize = 8;
 const TITLE_DEBOUNCE: Duration = Duration::from_millis(600);
 const CONSENT_FOR: Duration = Duration::from_secs(8);
 const SIDEBAR_SPAN: f32 = style::SIDEBAR_WIDTH + 1.;
@@ -309,6 +311,9 @@ pub struct Pane {
     title_landed: u64,
     /// Summary changes that were speaker renames, not the person's edits.
     rename_echo: u32,
+    /// The summary before and after each recent "Same person as" renamed
+    /// someone in it, so that merge's undo puts back only its own change.
+    summary_merges: Vec<(u64, Document, Document)>,
     /// Notes are about to be written for the meeting that just stopped:
     /// the page shows the writing state before the request even starts.
     /// The task clears it if nothing starts.
@@ -678,6 +683,7 @@ impl Pane {
             writing_shown: false,
             title_landed: 0,
             rename_echo: 0,
+            summary_merges: Vec::new(),
             awaiting: None,
             stopped: None,
             generation: None,
@@ -1203,6 +1209,39 @@ impl Pane {
                     .update(cx, |e, cx| e.apply(|ed| ed.rename_token(&token, to), cx));
             }
         }
+    }
+
+    pub(super) fn merge_in_summary(
+        &mut self,
+        merge: u64,
+        from: &str,
+        to: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.enhanced.read(cx).document().clone();
+        self.rename_in_summary(from, to, cx);
+        let after = self.enhanced.read(cx).document().clone();
+        if before != after {
+            self.summary_merges.push((merge, before, after));
+            let excess = self.summary_merges.len().saturating_sub(MERGES_KEPT);
+            self.summary_merges.drain(..excess);
+        }
+    }
+
+    /// A merge was undone: the summary goes back to how it was before that
+    /// merge, unless it changed since, when it is left as it is. Undoing by
+    /// a reverse rename would also rename the speaker's own earlier mentions.
+    pub(super) fn undo_merge_in_summary(&mut self, merge: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.summary_merges.iter().position(|(m, _, _)| *m == merge) else {
+            return;
+        };
+        let (_, before, after) = self.summary_merges.remove(index);
+        if self.streaming || self.is_trashed() || *self.enhanced.read(cx).document() != after {
+            return;
+        }
+        self.rename_echo += 1;
+        self.enhanced
+            .update(cx, |e, cx| e.apply(|ed| ed.restore_blocks(&before), cx));
     }
 
     /// After the last word: read the saved notes and only swap them in if
@@ -2694,8 +2733,17 @@ impl Pane {
                 self.sync_bar(cx);
                 cx.notify();
             }
-            MeetingEvent::SpeakerRenamed { doc_id, from, to } if *doc_id == id => {
-                self.rename_in_summary(from, to, cx);
+            MeetingEvent::SpeakerRenamed {
+                doc_id,
+                from,
+                to,
+                merge,
+            } if *doc_id == id => match merge {
+                Some(merge) => self.merge_in_summary(*merge, from, to, cx),
+                None => self.rename_in_summary(from, to, cx),
+            },
+            MeetingEvent::MergeUndone { doc_id, merge } if *doc_id == id => {
+                self.undo_merge_in_summary(*merge, cx);
             }
             MeetingEvent::RecordingStarted { doc_id } if *doc_id == id => {
                 self.view = View::Mine;

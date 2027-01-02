@@ -153,14 +153,34 @@ fn entry_place() -> Option<(PathBuf, PathBuf, Vec<PathBuf>)> {
     Some((exec, user_dir, dirs))
 }
 
-fn ensure_entry(id: &str, contents: &str, user_dir: &Path, dirs: &[PathBuf]) -> DesktopEntry {
+fn has_desktop_entry(id: &str, dirs: &[PathBuf]) -> bool {
     let file = format!("{id}.desktop");
-    if dirs.iter().any(|dir| dir.join(&file).is_file()) {
+    dirs.iter().any(|dir| dir.join(&file).is_file())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LauncherUnitOutcome {
+    KnownByUnit,
+    EnsurePortalEntryForUnit,
+    RegisterWithPortal,
+}
+
+fn launcher_unit_outcome(unit_id: Option<&str>, dirs: &[PathBuf]) -> LauncherUnitOutcome {
+    match unit_id {
+        Some(PACKAGED_APP_ID) if has_desktop_entry(PACKAGED_APP_ID, dirs) => {
+            LauncherUnitOutcome::KnownByUnit
+        }
+        Some(PORTAL_APP_ID) => LauncherUnitOutcome::EnsurePortalEntryForUnit,
+        _ => LauncherUnitOutcome::RegisterWithPortal,
+    }
+}
+
+fn ensure_entry(id: &str, contents: &str, user_dir: &Path, dirs: &[PathBuf]) -> DesktopEntry {
+    if has_desktop_entry(id, dirs) {
         return DesktopEntry::Found;
     }
-    let path = user_dir.join(&file);
-    let written =
-        std::fs::create_dir_all(user_dir).and_then(|()| std::fs::write(&path, contents));
+    let path = user_dir.join(format!("{id}.desktop"));
+    let written = std::fs::create_dir_all(user_dir).and_then(|()| std::fs::write(&path, contents));
     match written {
         Ok(()) => DesktopEntry::Written,
         Err(error) => {
@@ -193,15 +213,35 @@ pub async fn register() {
         return;
     }
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    if let Some(id) = unit_app_id(&cgroup)
-        && (id == PACKAGED_APP_ID || id == PORTAL_APP_ID)
-    {
-        tracing::info!(%id, "portals know Cap from its launcher's unit");
-        return;
-    }
+    let unit_id = unit_app_id(&cgroup);
     let Some((exec, user_dir, dirs)) = entry_place() else {
+        if let Some(id) = unit_id
+            && (id == PACKAGED_APP_ID || id == PORTAL_APP_ID)
+        {
+            tracing::info!(%id, "portals know Cap from its launcher's unit");
+        }
         return;
     };
+    match launcher_unit_outcome(unit_id.as_deref(), &dirs) {
+        LauncherUnitOutcome::KnownByUnit => {
+            if let Some(id) = unit_id {
+                tracing::info!(%id, "portals know Cap from its launcher's unit");
+            }
+            return;
+        }
+        LauncherUnitOutcome::EnsurePortalEntryForUnit => {
+            // A launcher unit named `app-so.cap.Cap-*.scope` tells xdg-desktop-portal
+            // to validate `so.cap.Cap.desktop`, which the .deb does not ship.
+            let entry = ensure_desktop_entry(&user_dir, &dirs, &exec);
+            tracing::info!(
+                id = PORTAL_APP_ID,
+                ?entry,
+                "portals know Cap from its launcher's unit"
+            );
+            return;
+        }
+        LauncherUnitOutcome::RegisterWithPortal => {}
+    }
     let entry = ensure_desktop_entry(&user_dir, &dirs, &exec);
     if entry == DesktopEntry::Unavailable {
         return;
@@ -365,5 +405,38 @@ mod tests {
         assert!(!app_info_not_found(
             "ZBus Error: org.freedesktop.DBus.Error.UnknownMethod: No such interface"
         ));
+    }
+
+    #[test]
+    fn launcher_unit_ensures_desktop_entry_for_portal_id_and_checks_packaged_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = vec![root.path().to_path_buf()];
+
+        assert_eq!(
+            launcher_unit_outcome(Some(PORTAL_APP_ID), &dirs),
+            LauncherUnitOutcome::EnsurePortalEntryForUnit
+        );
+        assert_eq!(
+            launcher_unit_outcome(Some(PACKAGED_APP_ID), &dirs),
+            LauncherUnitOutcome::RegisterWithPortal
+        );
+        assert_eq!(
+            launcher_unit_outcome(Some("org.gnome.Ptyxis"), &dirs),
+            LauncherUnitOutcome::RegisterWithPortal
+        );
+        assert_eq!(
+            launcher_unit_outcome(None, &dirs),
+            LauncherUnitOutcome::RegisterWithPortal
+        );
+
+        std::fs::write(root.path().join("Cap.desktop"), "[Desktop Entry]\n").unwrap();
+        assert_eq!(
+            launcher_unit_outcome(Some(PACKAGED_APP_ID), &dirs),
+            LauncherUnitOutcome::KnownByUnit
+        );
+        assert_eq!(
+            launcher_unit_outcome(Some(PORTAL_APP_ID), &dirs),
+            LauncherUnitOutcome::EnsurePortalEntryForUnit
+        );
     }
 }

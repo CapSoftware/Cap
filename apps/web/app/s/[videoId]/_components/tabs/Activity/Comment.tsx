@@ -3,7 +3,7 @@ import type { Comment } from "@cap/web-domain";
 import { faReply } from "@fortawesome/free-solid-svg-icons/faReply";
 import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
 import clsx from "clsx";
-import { motion } from "motion/react";
+import * as motion from "motion/react-m";
 import { useSearchParams } from "next/navigation";
 import type React from "react";
 import { memo } from "react";
@@ -145,7 +145,7 @@ const CommentComponent: React.FC<{
 						</p>
 					)}
 					<div className="flex items-center pt-2 mt-2.5 space-x-3 border-t border-gray-3">
-						{user && !isReplying && canReply && (
+						{user && !isReplying && canReply && !comment.sending && (
 							<Tooltip content="Reply">
 								<Button
 									onClick={() => onReply(comment.id)}

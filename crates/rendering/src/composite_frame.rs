@@ -149,6 +149,84 @@ fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCac
 }
 
 #[cfg(test)]
+mod scissor_tests {
+    use super::CompositeVideoFrameUniforms;
+
+    const TARGET: wgpu::Extent3d = wgpu::Extent3d {
+        width: 320,
+        height: 180,
+        depth_or_array_layers: 1,
+    };
+
+    fn card() -> CompositeVideoFrameUniforms {
+        CompositeVideoFrameUniforms {
+            target_bounds: [100.25, 25.75, 180.25, 65.75],
+            target_size: [80.0, 40.0],
+            border_width: 0.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn composite_bounds_include_the_border_and_shadow_and_clip_to_the_attachment() {
+        let mut card = card();
+        assert_eq!(card.scissor(TARGET), Some([98, 22, 86, 46]));
+        card.border_width = 5.0;
+        assert_eq!(card.scissor(TARGET), Some([92, 18, 96, 56]));
+        card.shadow = 50.0;
+        card.shadow_size = 75.0;
+        card.shadow_blur = 25.0;
+        assert_eq!(card.scissor(TARGET), Some([88, 12, 106, 66]));
+        card.target_bounds = [-30.0, 160.0, 50.0, 200.0];
+        assert_eq!(card.scissor(TARGET), Some([0, 148, 62, 32]));
+        card.target_bounds = [400.0, 160.0, 480.0, 200.0];
+        assert_eq!(card.scissor(TARGET), Some([320, 148, 0, 32]));
+    }
+
+    #[test]
+    fn whole_pixel_quads_stop_at_odd_attachment_edges() {
+        let target = wgpu::Extent3d {
+            width: 181,
+            height: 65,
+            ..TARGET
+        };
+        let mut card = card();
+        assert_eq!(card.scissor(target), Some([98, 22, 83, 43]));
+        card.target_bounds = [200.0, 25.75, 280.0, 65.75];
+        assert_eq!(card.scissor(target), Some([181, 22, 0, 43]));
+    }
+
+    #[test]
+    fn an_enabled_shadow_without_a_finite_falloff_keeps_the_full_draw() {
+        let mut card = card();
+        card.shadow = 100.0;
+        card.shadow_opacity = 75.0;
+        assert_eq!(card.scissor(TARGET), None);
+        card.shadow = f32::MAX;
+        card.shadow_size = f32::MAX;
+        assert_eq!(card.scissor(TARGET), None);
+    }
+
+    #[test]
+    fn full_frame_motion_blur_and_invalid_geometry_keep_the_full_draw() {
+        let mut card = card();
+        for mode in [1.0, 2.0] {
+            card.motion_blur_params = [mode, 1.0, 0.08, 0.0];
+            assert_eq!(card.scissor(TARGET), None);
+        }
+        card.motion_blur_params = [0.0; 4];
+        card.shadow_size = f32::NAN;
+        assert_eq!(card.scissor(TARGET), None);
+        card.shadow_size = 0.0;
+        card.target_bounds[2] = f32::INFINITY;
+        assert_eq!(card.scissor(TARGET), None);
+        card.target_bounds = [0.0, 0.0, 320.0, 180.0];
+        card.target_size = [320.0, 180.0];
+        assert_eq!(card.scissor(TARGET), None);
+    }
+}
+
+#[cfg(test)]
 mod plain_pipeline_gate_tests {
     use super::{
         CompositeVideoFrameUniforms, editor_plain_pipeline_enabled, plain_pipeline_enabled,
@@ -820,6 +898,93 @@ impl ColorGradeUniformParams {
 }
 
 impl CompositeVideoFrameUniforms {
+    pub(crate) fn scissor(&self, target: wgpu::Extent3d) -> Option<[u32; 4]> {
+        let [left, top, right, bottom] = self.target_bounds;
+        let [width, height] = self.target_size;
+        if self.motion_blur_params[0] != 0.0
+            || !self.target_bounds.into_iter().all(f32::is_finite)
+            || right <= left
+            || bottom <= top
+            || !self
+                .target_size
+                .into_iter()
+                .all(|v| v.is_finite() && v > 0.0)
+            || ![
+                self.border_width,
+                self.shadow,
+                self.shadow_size,
+                self.shadow_blur,
+                self.shadow_opacity,
+                self.rounding_px,
+            ]
+            .into_iter()
+            .all(|v| v.is_finite() && v >= 0.0)
+        {
+            return None;
+        }
+
+        // In composite-video-frame.wgsl, beyond border_width + 2 only the
+        // shadow can draw. Its falloff ends at shadow_size + shadow_blur,
+        // both percentages of the shorter half-side scaled by shadow strength.
+        // A moving card can trail a shadow beyond that, so keep its full draw.
+        let half_side = (right - left).min(bottom - top) * 0.5;
+        let strength = self.shadow / 100.0;
+        let shadow = strength * (self.shadow_size / 100.0) * half_side
+            + strength * (self.shadow_blur / 100.0) * half_side;
+        // A zero-width falloff divides by zero in the shader's smoothstep.
+        if !shadow.is_finite() || (self.shadow > 0.0 && shadow < f32::MIN_POSITIVE) {
+            return None;
+        }
+        let pad = self.border_width.max(shadow) + 2.0;
+        // WARP on Server 2022 can change pixels just inside an odd scissor edge.
+        // Round out to whole 2x2 pixel quads before clipping to the attachment.
+        let axis = |start: f32, end: f32, limit: u32| {
+            let min = (2.0 * ((start - pad) / 2.0).floor()) as u32;
+            let max = (2.0 * ((end + pad) / 2.0).ceil()) as u32;
+            (min.min(limit), max.min(limit))
+        };
+        let (x, end_x) = axis(left, right.max(left + width), target.width);
+        let (y, end_y) = axis(top, bottom.max(top + height), target.height);
+        (x != 0 || y != 0 || end_x != target.width || end_y != target.height).then_some([
+            x,
+            y,
+            end_x - x,
+            end_y - y,
+        ])
+    }
+
+    pub(crate) fn draw_in_bounds(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        target: wgpu::Extent3d,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) {
+        // Keep rollout limited to the profiled Metal path.
+        if cfg!(target_os = "macos") {
+            self.draw_scissored(pass, target, draw);
+        } else {
+            draw(pass);
+        }
+    }
+
+    pub(crate) fn draw_scissored(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        target: wgpu::Extent3d,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) {
+        let Some([x, y, width, height]) = self.scissor(target) else {
+            draw(pass);
+            return;
+        };
+        if width == 0 || height == 0 {
+            return;
+        }
+        pass.set_scissor_rect(x, y, width, height);
+        draw(pass);
+        pass.set_scissor_rect(0, 0, target.width, target.height);
+    }
+
     pub(crate) fn for_source_frame(mut self, source_size: XY<u32>) -> Self {
         let scale_x = source_size.x as f32 / self.frame_size[0].max(1.0);
         let scale_y = source_size.y as f32 / self.frame_size[1].max(1.0);

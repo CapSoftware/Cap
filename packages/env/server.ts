@@ -41,6 +41,12 @@ function createServerEnv() {
 			// Cap uses Resend for email sending, including sending login code emails
 			RESEND_API_KEY: z.string().optional(),
 			RESEND_FROM_DOMAIN: z.string().optional(),
+			OPENAI_APPS_CHALLENGE: z
+				.string()
+				.optional()
+				.describe(
+					"Domain verification token served at /.well-known/openai-apps-challenge",
+				),
 			CAP_INFRA_BILLING_EMAILS: boolString(false).describe(
 				"Sends the Cap Infra out of credit and failed auto top-up emails when set to 'true'",
 			),
@@ -186,6 +192,10 @@ function createServerEnv() {
 				.describe(
 					"Comma-separated domains or full email addresses refused at sign-in",
 				),
+			CAP_BLOCKED_ACCOUNT_EMAILS: z
+				.string()
+				.optional()
+				.describe("Exact email addresses denied sign-in and account access"),
 			CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA: z
 				.string()
 				.optional()
@@ -375,6 +385,10 @@ function createServerEnv() {
 			CAP_BLOCKED_SIGNUP_DOMAINS: mergeCommaLists(
 				process.env.CAP_BLOCKED_SIGNUP_DOMAINS,
 				process.env.CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA,
+				process.env.CAP_BLOCKED_ACCOUNT_EMAILS?.split(",")
+					.map((entry) => entry.normalize("NFKC").trim())
+					.filter((entry) => entry.includes("@") && !entry.includes(","))
+					.join(","),
 			),
 			NODE_ENV: process.env.NODE_ENV ?? "production",
 			VERCEL_URL_HOST: process.env.VERCEL_URL,

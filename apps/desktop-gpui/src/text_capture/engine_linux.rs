@@ -142,26 +142,8 @@ fn pick_language(chosen: Option<&str>, installed: &[String]) -> String {
         .to_string()
 }
 
-/// Small screen text reads better enlarged: Tesseract's models are trained
-/// on text about 30 px tall. Opaque white goes under any transparency.
 fn prepare(image: &image::RgbaImage) -> Result<(Vec<u8>, f32), String> {
-    let scale = upscale_for(image.width(), image.height());
-    let mut rgb = image::RgbImage::new(image.width(), image.height());
-    for (out, pixel) in rgb.pixels_mut().zip(image.pixels()) {
-        let alpha = u16::from(pixel[3]);
-        let over_white = |value: u8| ((u16::from(value) * alpha + 255 * (255 - alpha)) / 255) as u8;
-        *out = image::Rgb([over_white(pixel[0]), over_white(pixel[1]), over_white(pixel[2])]);
-    }
-    let rgb = if scale != 1. {
-        image::imageops::resize(
-            &rgb,
-            (rgb.width() as f32 * scale).round() as u32,
-            (rgb.height() as f32 * scale).round() as u32,
-            image::imageops::FilterType::CatmullRom,
-        )
-    } else {
-        rgb
-    };
+    let (rgb, scale) = cap_gpui_kernels::text_capture::tesseract_input(image);
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new_with_quality(
         &mut png,
@@ -171,16 +153,6 @@ fn prepare(image: &image::RgbaImage) -> Result<(Vec<u8>, f32), String> {
     .write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
     .map_err(|error| format!("Could not prepare the image: {error}"))?;
     Ok((png, scale))
-}
-
-/// Twice the size for selections small enough that it stays cheap; large
-/// ones are read as they are.
-fn upscale_for(width: u32, height: u32) -> f32 {
-    if u64::from(width) * u64::from(height) <= 1_200_000 {
-        2.
-    } else {
-        1.
-    }
 }
 
 fn run(png: &[u8], language: &str) -> Result<String, String> {
@@ -404,13 +376,6 @@ chi_sim
         assert_eq!(pick_language(Some("jpn"), &installed), "eng");
         assert_eq!(pick_language(None, &installed), "eng");
         assert_eq!(pick_language(None, &["deu".to_string()]), "deu");
-    }
-
-    #[test]
-    fn small_selections_are_read_enlarged() {
-        assert_eq!(upscale_for(400, 300), 2.);
-        assert_eq!(upscale_for(1200, 1000), 2.);
-        assert_eq!(upscale_for(1920, 1080), 1.);
     }
 
     #[test]

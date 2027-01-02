@@ -496,6 +496,72 @@ describe("mobile email sessions", () => {
 		expect(second).toBe(first);
 	});
 
+	it("checks the same network before separate recipients and redacts the keys", async () => {
+		vi.stubEnv("VERCEL", "1");
+		const ip = "192.0.2.3";
+		for (const email of ["first@example.com", "second@example.com"]) {
+			expect((await post("request", { email }, ip)).status).toBe(200);
+		}
+
+		const keys = mocks.isRateLimited.mock.calls.map(
+			([, opts]) => (opts as { key: string }).key,
+		);
+		expect(keys).toHaveLength(4);
+		expect(keys[0]).toMatch(/^email-code-send-network:[0-9a-f]{64}$/);
+		expect(keys[0]).toBe(keys[2]);
+		expect(keys[1]).not.toBe(keys[3]);
+	});
+
+	it("stops at the network limit without sending mail or consuming a valid code", async () => {
+		const email = "person@example.com";
+		const code = await requestCode(email);
+		const token = mocks.tokenRow;
+		mocks.isRateLimited.mockClear().mockResolvedValue(true);
+		vi.stubEnv("VERCEL", "1");
+		const ip = "192.0.2.4";
+		expect((await post("request", { email }, ip)).status).toBe(429);
+		expect((await post("verify", { email, code }, ip)).status).toBe(429);
+		expect(
+			mocks.isRateLimited.mock.calls.map(
+				([, opts]) => (opts as { key: string }).key,
+			),
+		).toEqual([
+			expect.stringMatching(/^email-code-send-network:/),
+			expect.stringMatching(/^email-code-verify-network:/),
+		]);
+		expect(mocks.sendEmail).toHaveBeenCalledTimes(1);
+		expect(mocks.tokenRow).toBe(token);
+		expect(mocks.apiKeys).toEqual([]);
+	});
+
+	it("records new and repeat mobile sign-ins only after success with a stable, private reference", async () => {
+		const log = vi.spyOn(console, "info").mockImplementation(() => {});
+		try {
+			mocks.isCap = "true";
+			const email = "person@example.com";
+			mocks.getUserByEmail.mockResolvedValueOnce(null as never);
+			for (const created of [true, false]) {
+				const code = await requestCode(email);
+				expect((await post("verify", { email, code })).status).toBe(200);
+				expect(log).toHaveBeenLastCalledWith(
+					"[auth] Mobile email sign-in completed",
+					{
+						created,
+						accountRef: expect.stringMatching(/^[0-9a-f]{24}$/),
+					},
+				);
+				expect((await post("verify", { email, code })).status).toBe(403);
+			}
+			const entries = log.mock.calls.filter(
+				([message]) => message === "[auth] Mobile email sign-in completed",
+			);
+			expect(entries).toHaveLength(2);
+			expect(entries[0]?.[1].accountRef).toBe(entries[1]?.[1].accountRef);
+		} finally {
+			log.mockRestore();
+		}
+	});
+
 	it("refuses new accounts on disposable addresses without sending a code", async () => {
 		mocks.disposableSignup.mockImplementation(
 			async (email) => email === "new@throwaway.example",

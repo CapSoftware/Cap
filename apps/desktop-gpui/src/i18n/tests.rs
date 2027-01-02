@@ -240,7 +240,7 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (
             tr::settings::general::recording::confirm_without_mic::description(),
-            "Require confirmation when no microphone is selected or the \
+            "Require confirmation if you haven't made a microphone choice or the \
                              selected microphone is unavailable."
                 .into(),
         ),
@@ -257,6 +257,16 @@ fn english_matches_the_literals_it_replaced() {
         (
             tr::settings::general::recording::studio_sound::label(),
             "Studio Sound on new recordings".into(),
+        ),
+        (
+            tr::settings::general::recording::stereo_mic::description(),
+            "Keep both channels from a stereo source like Loopback or a mixer. \
+                             Leave off for a regular microphone."
+                .into(),
+        ),
+        (
+            tr::settings::general::recording::stereo_mic::label(),
+            "Record microphone in stereo".into(),
         ),
         (
             tr::settings::general::recording::main_window_start::description(),
@@ -1445,4 +1455,17 @@ fn windows_force_ffmpeg_description_drops_the_parenthetical() {
             "{code}: {parenthetical:?}"
         );
     }
+}
+
+#[test]
+fn typed_numbers_take_the_decimal_comma_of_the_language() {
+    for locale in [Locale::Fr, Locale::Es, Locale::De] {
+        assert_eq!(parse_decimal_in(locale, " 5,5 "), Some(5.5));
+        assert_eq!(parse_decimal_in(locale, "5.5"), Some(5.5));
+        assert_eq!(parse_decimal_in(locale, "1.000,5"), None);
+        assert_eq!(parse_decimal_in(locale, "1,000"), Some(1.));
+        assert_eq!(parse_decimal_in(locale, ","), None);
+    }
+    assert_eq!(parse_decimal_in(Locale::En, "5.5"), Some(5.5));
+    assert_eq!(parse_decimal_in(Locale::En, "1,000"), None);
 }

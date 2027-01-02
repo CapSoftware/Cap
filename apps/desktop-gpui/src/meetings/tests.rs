@@ -4602,6 +4602,195 @@ fn a_late_no_mic_refusal_is_told_and_lets_automatic_starts_come_again(
     assert_eq!(failures.borrow().len(), 1);
 }
 
+#[gpui::test]
+fn stopping_during_a_no_mic_wait_settles_session_and_planner_immediately(
+    cx: &mut gpui::TestAppContext,
+) {
+    use cap_meetings::prompt::RecordingState;
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    meetings.update(cx, |m, cx| {
+        let _ = m.session.start(m.now(), None);
+        assert_eq!(m.session.state(), SessionState::Starting);
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        m.starting_doc = Some("waiting-note".into());
+
+        m.stop_recording(StopReason::User, cx);
+
+        assert_eq!(m.session.state(), SessionState::Idle);
+        assert_eq!(*m.planner.recording(), RecordingState::Idle);
+        assert!(m.starting_doc.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_stale_no_mic_wait_does_not_end_a_later_meetings_stopping_session(
+    cx: &mut gpui::TestAppContext,
+) {
+    use cap_meetings::prompt::RecordingState;
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    meetings.update(cx, |m, cx| {
+        let _ = m.session.start(m.now(), None);
+        let _ = m.session.on_capture_started(m.now());
+        m.session_doc = Some("meeting-b".into());
+        let actions = m.planner.set_recording(
+            m.now_pair(),
+            RecordingState::Recording { event_id: None },
+        );
+        m.apply_prompt_actions(actions, cx);
+        let _ = m.session.stop(m.now(), StopReason::User);
+        assert_eq!(m.session.state(), SessionState::Stopping);
+
+        m.refuse_late_start(None, cx);
+
+        assert_eq!(m.session.state(), SessionState::Stopping);
+        assert_eq!(m.session_doc.as_deref(), Some("meeting-b"));
+        assert_eq!(
+            *m.planner.recording(),
+            RecordingState::Recording { event_id: None }
+        );
+    });
+}
+
+#[gpui::test]
+fn stopping_cancels_the_pending_no_mic_wait_task_immediately(cx: &mut gpui::TestAppContext) {
+    use cap_meetings::prompt::RecordingState;
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let (tx, rx) = flume::unbounded();
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let guard = DropFlag(dropped.clone());
+    meetings.update(cx, |m, cx| {
+        let _ = m.session.start(m.now(), None);
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        m.wait_for_first_open(
+            super::NoMicWait {
+                doc_id: "waiting-note".into(),
+                created: false,
+                start_title: String::new(),
+                restore_mic: None,
+                first_open: rx,
+                refused_reason: "No microphone is connected".into(),
+            },
+            move |_, _, _| {
+                drop(guard);
+                panic!("cancelled no-mic start must not run");
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+    meetings.update(cx, |m, cx| {
+        m.stop_recording(StopReason::User, cx);
+        assert_eq!(m.session.state(), SessionState::Idle);
+        assert_eq!(*m.planner.recording(), RecordingState::Idle);
+        assert!(m.starting_doc.is_none());
+        assert!(m.pending_first_open.is_none());
+    });
+    cx.run_until_parked();
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(tx.send(Ok(())).is_err());
+}
+
+#[gpui::test]
+fn a_no_mic_wait_runs_the_start_once_computer_audio_opens(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let (tx, rx) = flume::unbounded();
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let ran_clone = ran.clone();
+    meetings.update(cx, |m, cx| {
+        m.wait_for_first_open(
+            super::NoMicWait {
+                doc_id: "opened-note".into(),
+                created: false,
+                start_title: String::new(),
+                restore_mic: Some((Some("prev".into()), Some("ours".into()))),
+                first_open: rx,
+                refused_reason: "No microphone is connected".into(),
+            },
+            move |_, restore_mic, _| {
+                *ran_clone.borrow_mut() = Some(restore_mic);
+            },
+            cx,
+        );
+    });
+    tx.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        *ran.borrow(),
+        Some(Some((Some("prev".into()), Some("ours".into()))))
+    );
+    meetings.read_with(cx, |m, _| {
+        assert!(m.starting_doc.is_none());
+        assert!(m.pending_first_open.is_none());
+    });
+}
+
+#[gpui::test]
+fn stopping_while_idle_still_cancels_a_stray_pending_no_mic_wait(cx: &mut gpui::TestAppContext) {
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let (tx, rx) = flume::unbounded();
+    meetings.update(cx, |m, cx| {
+        assert_eq!(m.session.state(), SessionState::Idle);
+        m.wait_for_first_open(
+            super::NoMicWait {
+                doc_id: "stray-note".into(),
+                created: false,
+                start_title: String::new(),
+                restore_mic: None,
+                first_open: rx,
+                refused_reason: "No microphone is connected".into(),
+            },
+            |_, _, _| panic!("cancelled stray wait must not run"),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    meetings.update(cx, |m, cx| {
+        m.stop_recording(StopReason::User, cx);
+        assert!(m.starting_doc.is_none());
+        assert!(m.pending_first_open.is_none());
+    });
+    cx.run_until_parked();
+    assert!(tx.send(Ok(())).is_err());
+}
+
 #[test]
 fn a_meeting_link_names_the_call_app_it_opens_in() {
     use cap_calendar::link::Provider;

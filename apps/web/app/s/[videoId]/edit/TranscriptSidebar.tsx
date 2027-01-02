@@ -23,14 +23,15 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { toast } from "sonner";
 import {
 	getEditTranscript,
 	requestEditTranscript,
 } from "@/actions/videos/get-edit-transcript";
+import { toast } from "@/components/lazy-toast";
 import {
 	type EditTranscriptGroup,
 	type EditTranscriptWord,
+	findTranscriptMatches,
 	getDeletedTranscriptWordIds,
 	groupEditTranscriptWords,
 	isFillerWord,
@@ -47,7 +48,7 @@ type TranscriptSidebarProps = {
 	videoId: Video.VideoId;
 	videoRef: RefObject<HTMLVideoElement | null>;
 	keepRanges: VideoEditRange[];
-	onDeleteRanges: (ranges: VideoEditRange[]) => void;
+	onDeleteRanges: (ranges: VideoEditRange[]) => VideoEditRange[];
 };
 
 const SIDEBAR_CLASS_NAME =
@@ -61,13 +62,6 @@ const SKELETON_LINE_WIDTHS = [
 	["w-full", "w-3/4"],
 	["w-10/12", "w-1/2"],
 ];
-
-function isTimeKept(timeMs: number, keepRanges: readonly VideoEditRange[]) {
-	const timeSeconds = timeMs / 1000;
-	return keepRanges.some(
-		(range) => timeSeconds >= range.start && timeSeconds <= range.end,
-	);
-}
 
 function toVideoRanges(
 	ranges: readonly { startMs: number; endMs: number }[],
@@ -311,13 +305,21 @@ export function TranscriptSidebar({
 		[deletedWordIds, transcript],
 	);
 	const searchMatches = useMemo(() => {
-		const query = deferredSearchQuery.trim().toLocaleLowerCase();
-		if (!transcript || !query) return [];
-		return transcript.words.flatMap((word, index) =>
-			word.text.toLocaleLowerCase().includes(query) ? [index] : [],
-		);
+		if (!transcript) return [];
+		return findTranscriptMatches(transcript.words, deferredSearchQuery);
 	}, [deferredSearchQuery, transcript]);
-	const searchMatchSet = useMemo(() => new Set(searchMatches), [searchMatches]);
+	const searchMatchSet = useMemo(
+		() =>
+			new Set(
+				searchMatches.flatMap(({ startIndex, endIndex }) =>
+					Array.from(
+						{ length: endIndex - startIndex + 1 },
+						(_, offset) => startIndex + offset,
+					),
+				),
+			),
+		[searchMatches],
+	);
 	const groupVirtualizer = useVirtualizer({
 		count: groups.length,
 		getScrollElement: () => transcriptScrollRef.current,
@@ -406,37 +408,32 @@ export function TranscriptSidebar({
 
 	const deleteFillers = useCallback(() => {
 		if (!transcript) return;
-		const plan = planFillerCuts(transcript.words, transcript.durationMs);
-		const activeRanges = plan.ranges.filter((range) =>
-			isTimeKept((range.startMs + range.endMs) / 2, keepRanges),
+		const { ranges, fillerCount } = planFillerCuts(
+			transcript.words,
+			transcript.durationMs,
+			deletedWordIds,
 		);
-		if (activeRanges.length === 0) {
+		if (ranges.length === 0) {
 			toast.info("No safe filler words remain.");
 			return;
 		}
 
-		onDeleteRanges(toVideoRanges(activeRanges));
-		let activeRangeIndex = 0;
-		let removedCount = 0;
-		for (const word of transcript.words) {
-			if (!isFillerWord(word.text) || deletedWordIds.has(word.id)) continue;
-			const midpointMs = (word.startMs + word.endMs) / 2;
-			while (
-				activeRangeIndex < activeRanges.length &&
-				(activeRanges[activeRangeIndex]?.endMs ?? 0) < midpointMs
-			) {
-				activeRangeIndex++;
-			}
-			const activeRange = activeRanges[activeRangeIndex];
-			if (
-				activeRange &&
-				midpointMs >= activeRange.startMs &&
-				midpointMs <= activeRange.endMs
-			) {
-				removedCount++;
-			}
+		// A cut can still be dropped where the video is already trimmed.
+		const cutWordIds = getDeletedTranscriptWordIds(
+			transcript.words,
+			onDeleteRanges(toVideoRanges(ranges)),
+		);
+		const removedCount = transcript.words.filter(
+			(word) =>
+				isFillerWord(word.text) &&
+				!deletedWordIds.has(word.id) &&
+				cutWordIds.has(word.id),
+		).length;
+		if (removedCount === 0) {
+			toast.error("No filler words could be removed.");
+			return;
 		}
-		const skippedCount = availableFillerCount - removedCount;
+		const skippedCount = fillerCount - removedCount;
 		clearSelection();
 		if (skippedCount > 0) {
 			toast.info(
@@ -447,14 +444,7 @@ export function TranscriptSidebar({
 				`Removed ${removedCount} filler${removedCount === 1 ? "" : "s"}.`,
 			);
 		}
-	}, [
-		availableFillerCount,
-		clearSelection,
-		deletedWordIds,
-		keepRanges,
-		onDeleteRanges,
-		transcript,
-	]);
+	}, [clearSelection, deletedWordIds, onDeleteRanges, transcript]);
 
 	const moveSearchMatch = useCallback(
 		(direction: -1 | 1) => {
@@ -468,8 +458,9 @@ export function TranscriptSidebar({
 					searchMatches.length;
 			}
 			setSearchMatchIndex(next);
-			const wordIndex = searchMatches[next];
-			if (wordIndex === undefined) return;
+			const match = searchMatches[next];
+			if (!match) return;
+			const wordIndex = match.startIndex;
 			const groupIndex = groups.findIndex(
 				(group) => wordIndex >= group.startIndex && wordIndex <= group.endIndex,
 			);
@@ -484,7 +475,7 @@ export function TranscriptSidebar({
 					.get(wordIndex)
 					?.scrollIntoView({ block: "center", behavior: "smooth" });
 			});
-			updateSelection(wordIndex, wordIndex);
+			updateSelection(wordIndex, match.endIndex);
 			seekToWord(wordIndex);
 		},
 		[
