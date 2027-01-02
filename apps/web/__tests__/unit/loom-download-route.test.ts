@@ -43,10 +43,14 @@ const { GET } = await import("@/app/api/tools/loom-download/route");
 
 const LOOM_ID = "0123456789abcdef0123456789abcdef";
 
-const download = (id: string | null, ip = "203.0.113.1") => {
+const download = (
+	id: string | null,
+	ip = "203.0.113.1",
+	signal?: AbortSignal,
+) => {
 	const url = new URL("https://cap.so/api/tools/loom-download");
 	if (id !== null) url.searchParams.set("id", id);
-	const request = new Request(url, { headers: { "x-real-ip": ip } });
+	const request = new Request(url, { headers: { "x-real-ip": ip }, signal });
 	return GET(
 		Object.assign(request, { nextUrl: url }) as unknown as NextRequest,
 	);
@@ -166,6 +170,118 @@ describe("GET /api/tools/loom-download", () => {
 
 		expect(response.status).toBe(429);
 		expect(fetch).not.toHaveBeenCalled();
+		expect(mocks.fetchConvertedVideoViaMediaServer).not.toHaveBeenCalled();
+		expect(mocks.convertRemoteVideoToMp4Buffer).not.toHaveBeenCalled();
+	});
+
+	it("propagates upstream read errors instead of silently truncating direct downloads", async () => {
+		const cdnUrl = "https://cdn.loom.com/sessions/raw/video?sig=1";
+		let pulls = 0;
+		const upstreamStream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulls += 1;
+				if (pulls === 1) {
+					controller.enqueue(new Uint8Array([1, 2, 3]));
+					return;
+				}
+				controller.error(new Error("upstream reset"));
+			},
+		});
+
+		vi.mocked(fetch).mockImplementation(async (input) => {
+			const url = String(input);
+			if (url.startsWith("https://www.loom.com/api/")) {
+				return new Response(JSON.stringify({ url: cdnUrl }), { status: 200 });
+			}
+			if (url === cdnUrl) {
+				return new Response(upstreamStream, {
+					status: 200,
+					headers: { "Content-Length": "9999" },
+				});
+			}
+			return new Response("", { status: 404 });
+		});
+
+		const response = await download(LOOM_ID);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-length")).toBe("9999");
+
+		const reader = response.body?.getReader();
+		if (!reader) throw new Error("Response body missing");
+		expect((await reader.read()).value).toEqual(new Uint8Array([1, 2, 3]));
+		await expect(reader.read()).rejects.toThrow("upstream reset");
+	});
+
+	it("respects backpressure and cancels the upstream MP4 candidate stream when the client disconnects", async () => {
+		const hlsUrl = "https://cdn.loom.com/sessions/hls/playlist.m3u8?sig=1";
+		const candidateUrl = `https://cdn.loom.com/sessions/${LOOM_ID}.mp4?sig=1`;
+		let pulls = 0;
+		let cancelled = false;
+
+		const upstreamStream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulls += 1;
+				if (pulls <= 10) {
+					controller.enqueue(new Uint8Array([pulls]));
+					return;
+				}
+				controller.close();
+			},
+			cancel() {
+				cancelled = true;
+			},
+		});
+
+		vi.mocked(fetch).mockImplementation(async (input, init) => {
+			const url = String(input);
+			if (url.startsWith("https://www.loom.com/api/")) {
+				return new Response(JSON.stringify({ url: hlsUrl }), { status: 200 });
+			}
+			if (url === candidateUrl && init?.method === "HEAD") {
+				return new Response(null, { status: 200 });
+			}
+			if (url === candidateUrl) {
+				return new Response(upstreamStream, {
+					status: 200,
+					headers: {
+						"Content-Length": "10",
+						"Content-Encoding": "gzip",
+					},
+				});
+			}
+			return new Response("", { status: 404 });
+		});
+
+		const response = await download(LOOM_ID);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-length")).toBeNull();
+
+		const reader = response.body?.getReader();
+		if (!reader) throw new Error("Response body missing");
+		expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+		expect(pulls).toBeLessThan(10);
+
+		await reader.cancel();
+		expect(cancelled).toBe(true);
+	});
+
+	it("stops candidate probing and skips conversion when the client aborts", async () => {
+		const hlsUrl = "https://cdn.loom.com/sessions/hls/playlist.m3u8?sig=1";
+		const controller = new AbortController();
+
+		vi.mocked(fetch).mockImplementation(async (input, init) => {
+			const url = String(input);
+			if (url.startsWith("https://www.loom.com/api/")) {
+				return new Response(JSON.stringify({ url: hlsUrl }), { status: 200 });
+			}
+			controller.abort();
+			expect(init?.signal).toBe(controller.signal);
+			throw new DOMException("Aborted", "AbortError");
+		});
+
+		const response = await download(LOOM_ID, "203.0.113.1", controller.signal);
+
+		expect(response.status).toBe(499);
 		expect(mocks.fetchConvertedVideoViaMediaServer).not.toHaveBeenCalled();
 		expect(mocks.convertRemoteVideoToMp4Buffer).not.toHaveBeenCalled();
 	});

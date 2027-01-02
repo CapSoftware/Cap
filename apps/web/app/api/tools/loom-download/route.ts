@@ -113,11 +113,32 @@ async function tryGetDirectMp4Url(videoId: string): Promise<string | null> {
 	return fallbackStreamingUrl;
 }
 
+function createMp4StreamResponse(
+	response: Response,
+	filename: string,
+): NextResponse {
+	const headers: Record<string, string> = {
+		"Content-Type": "video/mp4",
+		"Content-Disposition": `attachment; filename="${filename}"`,
+		"Cache-Control": "no-store",
+	};
+	const contentLength = response.headers.get("content-length");
+	if (
+		contentLength &&
+		/^\d+$/.test(contentLength) &&
+		!response.headers.get("content-encoding")
+	) {
+		headers["Content-Length"] = contentLength;
+	}
+	return new NextResponse(response.body, { headers });
+}
+
 async function tryMp4CandidateDownload(
 	resourceBaseUrl: string,
 	queryParams: string,
 	videoId: string,
 	filename: string,
+	signal: AbortSignal,
 ): Promise<NextResponse | null> {
 	const mp4Candidates = [
 		`${resourceBaseUrl}${videoId}.mp4${queryParams}`,
@@ -125,39 +146,24 @@ async function tryMp4CandidateDownload(
 	];
 
 	for (const mp4Url of mp4Candidates) {
+		if (signal.aborted) return null;
 		try {
-			const headRes = await fetch(mp4Url, { method: "HEAD" });
-			if (!headRes.ok) continue;
+			const headRes = await fetch(mp4Url, { method: "HEAD", signal });
+			if (!headRes.ok) {
+				await headRes.body?.cancel().catch(() => {});
+				continue;
+			}
 
-			const mp4Response = await fetch(mp4Url);
-			if (!mp4Response.ok || !mp4Response.body) continue;
+			const mp4Response = await fetch(mp4Url, { signal });
+			if (!mp4Response.ok || !mp4Response.body) {
+				await mp4Response.body?.cancel().catch(() => {});
+				continue;
+			}
 
-			const mp4Body = mp4Response.body;
-			const mp4Stream = new ReadableStream<Uint8Array>({
-				async start(controller) {
-					try {
-						const reader = mp4Body.getReader();
-						let done = false;
-						while (!done) {
-							const chunk = await reader.read();
-							done = chunk.done;
-							if (chunk.value) controller.enqueue(chunk.value);
-						}
-						controller.close();
-					} catch {
-						controller.close();
-					}
-				},
-			});
-
-			return new NextResponse(mp4Stream, {
-				headers: {
-					"Content-Type": "video/mp4",
-					"Content-Disposition": `attachment; filename="${filename}"`,
-					"Cache-Control": "no-store",
-				},
-			});
-		} catch {}
+			return createMp4StreamResponse(mp4Response, filename);
+		} catch {
+			if (signal.aborted) return null;
+		}
 	}
 
 	return null;
@@ -206,34 +212,19 @@ export async function GET(request: NextRequest) {
 			return NextResponse.redirect(cdnUrl);
 		}
 
-		const directResponse = await fetch(cdnUrl);
-		if (directResponse.ok && directResponse.body) {
-			const body = directResponse.body;
-			const stream = new ReadableStream<Uint8Array>({
-				async start(controller) {
-					try {
-						const reader = body.getReader();
-						let done = false;
-						while (!done) {
-							const chunk = await reader.read();
-							done = chunk.done;
-							if (chunk.value) controller.enqueue(chunk.value);
-						}
-						controller.close();
-					} catch {
-						controller.close();
-					}
-				},
-			});
-
-			return new NextResponse(stream, {
-				headers: {
-					"Content-Type": "video/mp4",
-					"Content-Disposition": `attachment; filename="${mp4Filename}"`,
-					"Cache-Control": "no-store",
-				},
-			});
+		let directResponse: Response;
+		try {
+			directResponse = await fetch(cdnUrl, { signal: request.signal });
+		} catch (error) {
+			if (request.signal.aborted) {
+				return new NextResponse(null, { status: 499 });
+			}
+			throw error;
 		}
+		if (directResponse.ok && directResponse.body) {
+			return createMp4StreamResponse(directResponse, mp4Filename);
+		}
+		await directResponse.body?.cancel().catch(() => {});
 
 		return NextResponse.redirect(cdnUrl);
 	}
@@ -260,8 +251,12 @@ export async function GET(request: NextRequest) {
 		queryParams,
 		videoId,
 		mp4Filename,
+		request.signal,
 	);
 	if (mp4Result) return mp4Result;
+	if (request.signal.aborted) {
+		return new NextResponse(null, { status: 499 });
+	}
 
 	if (isMediaServerConfigured()) {
 		try {
@@ -271,13 +266,7 @@ export async function GET(request: NextRequest) {
 			);
 
 			if (convertedResponse.ok && convertedResponse.body) {
-				return new NextResponse(convertedResponse.body, {
-					headers: {
-						"Content-Type": "video/mp4",
-						"Content-Disposition": `attachment; filename="${mp4Filename}"`,
-						"Cache-Control": "no-store",
-					},
-				});
+				return createMp4StreamResponse(convertedResponse, mp4Filename);
 			}
 
 			const status = convertedResponse.status === 503 ? 503 : 502;
