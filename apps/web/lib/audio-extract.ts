@@ -84,6 +84,12 @@ export interface AudioExtractionLimits {
 	maxBytes?: number;
 }
 
+// MP3 has no timestamps, so a late start or a gap has to become silence or
+// every word after it is transcribed too early. FFmpeg holds that silence in
+// memory, so the filter adds at most two minutes of it.
+const FILL_MISSING_AUDIO_FILTER =
+	"asetpts='N+clip(PTS*TB*SR-N,0,120*SR)',aresample=async=1:first_pts=0";
+
 export function audioExtractionArgs(
 	videoUrl: string,
 	outputPath: string,
@@ -94,6 +100,8 @@ export function audioExtractionArgs(
 		"-i",
 		videoUrl,
 		"-vn",
+		"-af",
+		FILL_MISSING_AUDIO_FILTER,
 		"-acodec",
 		"libmp3lame",
 		"-b:a",
