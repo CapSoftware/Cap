@@ -379,12 +379,20 @@ fn write_restricted_file(_path: &std::path::Path, _bytes: &[u8]) -> Result<(), S
 }
 
 fn load_agent_access_grants() -> StoredAgentAccessGrants {
+    load_agent_access_grants_with(true)
+}
+
+fn load_agent_access_grants_with(bounded: bool) -> StoredAgentAccessGrants {
     if require_stored_auth().is_err() {
         return StoredAgentAccessGrants::default();
     }
-    let keyring = with_keyring(|| {
-        keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_GRANTS_KEYRING_USER)?.get_password()
-    })
+    let read_keyring =
+        || keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_GRANTS_KEYRING_USER)?.get_password();
+    let keyring = if bounded {
+        with_keyring(read_keyring)
+    } else {
+        with_keyring_unbounded(read_keyring)
+    }
     .ok()
     .and_then(|value| serde_json::from_str(&value).ok());
     if let Some(grants) = keyring {
@@ -421,7 +429,7 @@ pub fn store_agent_access_grant(
     allow_file_fallback: bool,
 ) -> Result<AgentCredentialStorage, String> {
     require_stored_auth()?;
-    let mut grants = load_agent_access_grants();
+    let mut grants = load_agent_access_grants_with(false);
     grants.grants.retain(|_, grant| {
         chrono::DateTime::parse_from_rfc3339(&grant.expires_at)
             .is_ok_and(|expires_at| expires_at > chrono::Utc::now())
@@ -922,7 +930,7 @@ mod tests {
         let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
         let started = std::time::Instant::now();
         let result = with_keyring(move || {
-            let _ = gate_rx.recv();
+            let _ = gate_rx.recv_timeout(std::time::Duration::from_secs(10));
             Ok(42)
         });
         assert_eq!(result, Err("The OS credential store timed out".to_string()));
