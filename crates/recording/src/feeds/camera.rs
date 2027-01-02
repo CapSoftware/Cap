@@ -903,6 +903,14 @@ const PREFERRED_CAMERA_FRAME_RATE: f32 = 29.0;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 const MIN_CAMERA_FRAME_RATE: f32 = 24.0;
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_pixel_format_rank(pixel_format: Option<&str>) -> u8 {
+    match pixel_format {
+        Some("420v") => 0,
+        _ => 1,
+    }
+}
+
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn select_preferred_camera_format(
     formats: &[cap_camera::Format],
@@ -939,10 +947,21 @@ fn select_preferred_camera_format(
         let target_rate = settings.frame_rate.unwrap_or(TARGET_CAMERA_FRAME_RATE);
         let fr_cmp_a = (a.frame_rate() - target_rate).abs();
         let fr_cmp_b = (b.frame_rate() - target_rate).abs();
-        fr_cmp_a
+        let ord = fr_cmp_a
             .partial_cmp(&fr_cmp_b)
             .unwrap_or(Ordering::Equal)
-            .then((b.width() * b.height()).cmp(&(a.width() * a.height())))
+            .then((b.width() * b.height()).cmp(&(a.width() * a.height())));
+        #[cfg(target_os = "macos")]
+        {
+            ord.then_with(|| {
+                macos_pixel_format_rank(a.pixel_format_name().as_deref())
+                    .cmp(&macos_pixel_format_rank(b.pixel_format_name().as_deref()))
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            ord
+        }
     });
 
     matches.into_iter().next()
@@ -1055,10 +1074,21 @@ fn select_camera_format(
         let fr_cmp_b = (b.frame_rate() - TARGET_CAMERA_FRAME_RATE).abs();
         let fr_cmp = fr_cmp_a.partial_cmp(&fr_cmp_b);
 
-        aspect_cmp
+        let ord = aspect_cmp
             .unwrap_or(Ordering::Equal)
             .then(resolution_cmp.reverse())
-            .then(fr_cmp.unwrap_or(Ordering::Equal))
+            .then(fr_cmp.unwrap_or(Ordering::Equal));
+        #[cfg(target_os = "macos")]
+        {
+            ord.then_with(|| {
+                macos_pixel_format_rank(a.pixel_format_name().as_deref())
+                    .cmp(&macos_pixel_format_rank(b.pixel_format_name().as_deref()))
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            ord
+        }
     });
 
     Ok(ideal_formats.swap_remove(0))
@@ -3326,5 +3356,27 @@ mod mjpeg_budget_tests {
         assert!(budget.overlay_target().is_none());
         drop(hold);
         assert!(budget.overlay_target().is_none());
+    }
+}
+
+#[cfg(test)]
+mod macos_pixel_format_tests {
+    #[test]
+    fn macos_pixel_format_rank_prefers_limited_range_nv12() {
+        let nv12 = super::macos_pixel_format_rank(Some("420v"));
+        for other in [Some("2vuy"), Some("yuvs"), Some("BGRA"), Some("420f"), None] {
+            assert!(
+                nv12 < super::macos_pixel_format_rank(other),
+                "expected 420v to rank ahead of {other:?}"
+            );
+        }
+        assert_eq!(
+            super::macos_pixel_format_rank(Some("2vuy")),
+            super::macos_pixel_format_rank(Some("yuvs"))
+        );
+        assert_eq!(
+            super::macos_pixel_format_rank(Some("420f")),
+            super::macos_pixel_format_rank(None)
+        );
     }
 }
