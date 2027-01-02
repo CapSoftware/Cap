@@ -74,16 +74,13 @@ pub(crate) fn normalize(source: &Path) -> Result<RgbImage, String> {
     } else {
         image
     };
-    let rgba = image.into_rgba8();
-    let mut rgb = RgbImage::new(rgba.width(), rgba.height());
-    for (out, pixel) in rgb.pixels_mut().zip(rgba.pixels()) {
-        let alpha = u16::from(pixel[3]);
-        for channel in 0..3 {
-            out[channel] =
-                ((u16::from(pixel[channel]) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
-        }
+    if let DynamicImage::ImageRgb8(rgb) = image {
+        return Ok(rgb);
     }
-    Ok(rgb)
+    let rgba = image.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let rgb = cap_gpui_kernels::codec::flatten_rgba_to_rgb_over_white(rgba.as_raw());
+    RgbImage::from_raw(width, height, rgb).ok_or_else(|| "Failed to flatten image".into())
 }
 
 fn encode(picture: &RgbImage) -> Result<Vec<u8>, String> {
