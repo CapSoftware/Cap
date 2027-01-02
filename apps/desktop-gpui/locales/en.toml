@@ -198,6 +198,12 @@ description_linux = "Open Cap when you log in."
 description_linux_tray = { text = "Start Cap in the background when you log in. Open it from its tray icon.", context = "Linux, when a tray shows Cap's icon: a login launch starts without the main window." }
 label = "Open at login"
 
+[settings.general.app.open_file]
+description = "Choose whether Open File opens an export or shows it in its folder."
+label = "Open File button"
+open = "Open the file"
+show_in_folder = "Show in folder"
+
 [settings.general.recording]
 description = "Behavior while you record and after you stop."
 title = "Recording"

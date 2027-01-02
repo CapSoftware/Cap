@@ -4518,7 +4518,11 @@ impl EditorWindow {
                             })
                             .on_click(move |_, _, cx| {
                                 if let Some(path) = &path {
-                                    library::open_with_system(path, cx);
+                                    if tracks {
+                                        library::open_with_system(path, cx);
+                                    } else {
+                                        library::open_output(path, cx);
+                                    }
                                 }
                             })
                     };

@@ -196,6 +196,12 @@ description_linux = "Cap beim Anmelden öffnen."
 description_linux_tray = "Cap beim Anmelden im Hintergrund starten. Öffnen Sie es über sein Symbol im Infobereich."
 label = "Beim Anmelden öffnen"
 
+[settings.general.app.open_file]
+description = "Legen Sie fest, ob „Datei öffnen“ einen Export öffnet oder im Ordner anzeigt."
+label = "Schaltfläche „Datei öffnen“"
+open = "Datei öffnen"
+show_in_folder = "Im Ordner anzeigen"
+
 [settings.general.recording]
 description = "Verhalten während und nach der Aufnahme."
 title = "Aufnahme"

@@ -196,6 +196,12 @@ description_linux = "Abre Cap al iniciar sesión."
 description_linux_tray = "Inicia Cap en segundo plano al iniciar sesión. Ábrelo desde su icono en la bandeja."
 label = "Abrir al iniciar sesión"
 
+[settings.general.app.open_file]
+description = "Elige si «Abrir archivo» abre una exportación o la muestra en su carpeta."
+label = "Botón «Abrir archivo»"
+open = "Abrir archivo"
+show_in_folder = "Mostrar en la carpeta"
+
 [settings.general.recording]
 description = "Comportamiento durante la grabación y al detenerla."
 title = "Grabación"

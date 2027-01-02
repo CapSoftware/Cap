@@ -196,6 +196,12 @@ description_linux = "Ouvrir Cap à l’ouverture de session."
 description_linux_tray = "Lancer Cap en arrière-plan à l’ouverture de session. Ouvrez-le depuis son icône dans la zone de notification."
 label = "Ouvrir à la connexion"
 
+[settings.general.app.open_file]
+description = "Choisissez si « Ouvrir le fichier » ouvre un export ou l'affiche dans son dossier."
+label = "Bouton « Ouvrir le fichier »"
+open = "Ouvrir le fichier"
+show_in_folder = "Afficher dans le dossier"
+
 [settings.general.recording]
 description = "Comportement pendant l'enregistrement et après l'arrêt."
 title = "Enregistrement"
