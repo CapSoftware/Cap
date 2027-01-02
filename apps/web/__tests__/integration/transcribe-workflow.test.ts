@@ -43,7 +43,10 @@ const videoRow = vi.hoisted(() => ({
 	},
 }));
 
-const state = vi.hoisted(() => ({ editRows: [] as unknown[] }));
+const state = vi.hoisted(() => ({
+	current: undefined as Record<string, unknown> | undefined,
+	editRows: [] as unknown[],
+}));
 
 vi.mock("@cap/env", () => ({
 	serverEnv: () => ({
@@ -56,12 +59,15 @@ vi.mock("@cap/database/schema", () => schemaMocks);
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		transaction<T>(run: (tx: unknown) => Promise<T>) {
+			return run(this);
+		},
 		select: () => {
 			const query = {
 				from: (table: unknown) => {
 					if (table === schemaMocks.videoUploads) {
 						return {
-							where: () => ({ limit: async () => [] }),
+							where: () => ({ limit: async () => [], for: async () => [] }),
 						};
 					}
 					if (table === schemaMocks.videoEdits) {
@@ -71,7 +77,10 @@ vi.mock("@cap/database", () => ({
 						leftJoin: () => ({
 							where: async () => [{ video: videoRow, orgSettings: null }],
 						}),
-						where: async () => [videoRow],
+						where: () =>
+							Object.assign(Promise.resolve([videoRow]), {
+								for: async () => [state.current ?? videoRow],
+							}),
 					};
 				},
 			};
@@ -175,6 +184,8 @@ function pipeValue(value: unknown) {
 
 describe("transcribeVideoWorkflow", () => {
 	beforeEach(() => {
+		state.current = undefined;
+		videoRow.transcriptionStatus = "PROCESSING";
 		mocks.updates.length = 0;
 		state.editRows = [];
 		mocks.transcribe.mockResolvedValue({
@@ -248,6 +259,25 @@ describe("transcribeVideoWorkflow", () => {
 		expect(mocks.updates.at(-1)).toEqual({ transcriptionStatus: "COMPLETE" });
 	});
 
+	it("does not publish over an admin replacement at the same MP4 path", async () => {
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		state.current = {
+			...videoRow,
+			metadata: { adminReplacementId: "replacement" },
+		};
+		const result = await transcribeVideoWorkflow({
+			videoId: videoRow.id,
+			userId: videoRow.ownerId,
+			aiGenerationEnabled: true,
+		});
+		expect(result.message).toBe("Transcription superseded");
+		expect(mocks.updates).toEqual([]);
+		expect(mocks.putObject.mock.calls.map(([key]) => key)).toEqual([
+			expect.stringMatching(/audio-temp-.*[.]mp3$/),
+		]);
+		expect(mocks.startAiGeneration).not.toHaveBeenCalled();
+	});
+
 	it("handles no-speech errors across workflow realms without retrying transcription", async () => {
 		const { FatalError } = await import("workflow");
 		expect(new FatalError("no spoken audio")).not.toBeInstanceOf(Error);
@@ -275,6 +305,34 @@ describe("transcribeVideoWorkflow", () => {
 		expect(mocks.startAiGeneration).not.toHaveBeenCalled();
 		expect(mocks.deleteObject).toHaveBeenCalledTimes(1);
 	});
+
+	it.each(["no spoken audio", "Audio could not be decoded"])(
+		"ignores a stale failure after replacement: %s",
+		async (error) => {
+			const { transcribeVideoWorkflow } = await import(
+				"@/workflows/transcribe"
+			);
+			state.current = {
+				...videoRow,
+				source: { type: "webMP4", outputKey: "new.mp4" },
+			};
+			mocks.transcribe.mockResolvedValueOnce({
+				id: "stale",
+				status: "error",
+				error,
+			});
+			const result = transcribeVideoWorkflow({
+				videoId: videoRow.id,
+				userId: videoRow.ownerId,
+				aiGenerationEnabled: false,
+			});
+			if (error === "no spoken audio")
+				await expect(result).resolves.toMatchObject({ success: true });
+			else await expect(result).rejects.toThrow();
+			expect(mocks.updates).toEqual([]);
+			expect(mocks.deleteObject).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	it("preserves transcription failures unrelated to missing speech", async () => {
 		mocks.transcribe.mockResolvedValueOnce({
@@ -327,7 +385,9 @@ describe("transcribeVideoWorkflow", () => {
 
 describe("backfillEditTranscriptWorkflow", () => {
 	beforeEach(() => {
+		state.current = undefined;
 		state.editRows = [];
+		videoRow.transcriptionStatus = "COMPLETE";
 		videoRow.metadata = {
 			editTranscriptBackfill: {
 				status: "processing",

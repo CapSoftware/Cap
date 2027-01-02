@@ -35,6 +35,7 @@ vi.mock("@/workflows/transcribe", () => ({
 
 let mockQueryResult: unknown[] = [];
 let mockUploadQueryResult: unknown[] = [];
+const mockSet = vi.fn();
 let mockUpdateResult: unknown = [{ affectedRows: 1 }];
 
 vi.mock("@cap/database", () => ({
@@ -59,9 +60,10 @@ vi.mock("@cap/database", () => ({
 			},
 		}),
 		update: () => ({
-			set: () => ({
-				where: vi.fn().mockResolvedValue(mockUpdateResult),
-			}),
+			set: (values: unknown) => {
+				mockSet(values);
+				return { where: vi.fn().mockResolvedValue(mockUpdateResult) };
+			},
 		}),
 	}),
 }));
@@ -76,6 +78,7 @@ vi.mock("@cap/database/schema", () => ({
 vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...conditions) => ({ conditions })),
 	eq: vi.fn((field, value) => ({ field, value })),
+	sql: vi.fn((strings, ...values) => ({ strings, values })),
 	isNull: vi.fn((field) => ({ field, operator: "isNull" })),
 }));
 
@@ -434,6 +437,62 @@ describe("transcribeVideo", () => {
 			expect(result.success).toBe(true);
 			expect(result.message).toContain("in progress");
 			expect(mockStart).not.toHaveBeenCalled();
+		});
+
+		it("binds the queued job to the replacement that it claimed", async () => {
+			mockQueryResult = [
+				{
+					video: {
+						id: "video-123",
+						transcriptionStatus: null,
+						metadata: { adminReplacementId: "new" },
+					},
+				},
+			];
+			await transcribeVideo("video-123" as Video.VideoId, "user-456");
+			expect(mockStart).toHaveBeenCalledWith(transcribeVideoWorkflow, [
+				expect.objectContaining({ adminReplacementId: "new" }),
+			]);
+		});
+
+		it("releases a failed replacement start for immediate retry while preserving recovery", async () => {
+			const metadata = {
+				adminReplacementId: "new",
+				transcribeOnView: true,
+				replacementTranscriptionPending: true,
+			};
+			mockQueryResult = [
+				{ video: { id: "video-123", transcriptionStatus: null, metadata } },
+			];
+			mockStart.mockRejectedValueOnce(new Error("offline"));
+			const result = await transcribeVideo(
+				"video-123" as Video.VideoId,
+				"user-456",
+			);
+			expect(result.success).toBe(false);
+			const released = mockSet.mock.calls[1]?.[0];
+			expect(released.transcriptionStatus).toBeNull();
+			expect(released.metadata.strings.join("?")).toContain(
+				"'$.replacementTranscriptionPending'",
+			);
+			const retryId = released.metadata.values[1];
+			expect(retryId).toEqual(expect.any(String));
+			expect(retryId).not.toBe("new");
+			metadata.adminReplacementId = retryId;
+			await transcribeVideo("video-123" as Video.VideoId, "user-456");
+			expect(mockStart).toHaveBeenCalledTimes(2);
+			expect(
+				mockSet.mock.calls[2]?.[0].metadata.values[0].strings.join("?"),
+			).toContain("JSON_REMOVE(?, '$.replacementTranscriptionPending')");
+			expect(mockStart).toHaveBeenLastCalledWith(transcribeVideoWorkflow, [
+				expect.objectContaining({
+					adminReplacementId: retryId,
+					queuedAt: expect.any(String),
+				}),
+			]);
+			mockUpdateResult = [{ affectedRows: 0 }];
+			await transcribeVideo("video-123" as Video.VideoId, "user-456");
+			expect(mockStart).toHaveBeenCalledTimes(2);
 		});
 
 		it("passes correct payload to workflow", async () => {

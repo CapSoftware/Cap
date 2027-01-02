@@ -4,6 +4,7 @@ import {
 } from "@aws-sdk/client-cloudfront";
 import type { db } from "@cap/database";
 import {
+	videoEdits,
 	videoProcessingJobs,
 	videos,
 	videoUploads,
@@ -72,13 +73,20 @@ export async function prepareDesktopReupload(
 		videoId: video.id,
 		userId: video.ownerId,
 	});
+	await tx.delete(videoEdits).where(eq(videoEdits.videoId, video.id));
 	const metadata = { ...(locked.metadata ?? {}) };
 	delete metadata.desktopRecordingUpload;
+	delete metadata.liveTranscript;
+	delete metadata.transcriptionQueuedAt;
+	delete metadata.replacementTranscriptionPending;
+	metadata.adminReplacementId = crypto.randomUUID();
 	delete metadata.summary;
 	delete metadata.chapters;
 	delete metadata.aiGenerationStatus;
 	Reflect.deleteProperty(metadata, "editProcessing");
 	Reflect.deleteProperty(metadata, "completedVideoEdit");
+	Reflect.deleteProperty(metadata, "editTranscriptBackfill");
+	metadata.editTranscriptInvalidated = true;
 	return {
 		source:
 			locked.source.type === "webMP4"

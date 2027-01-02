@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	db: vi.fn(),
+	queue: vi.fn(),
 	access: vi.fn(),
 	head: vi.fn(),
 	post: vi.fn(),
@@ -13,11 +14,16 @@ const mocks = vi.hoisted(() => ({
 	fetch: vi.fn(),
 	cloudfront: vi.fn(),
 	auth: vi.fn(),
+	storedTranscript: vi.fn(),
+	listObjects: vi.fn(),
+	putObject: vi.fn(),
+	deleteObjects: vi.fn(),
 }));
 vi.mock("@cap/database", () => ({ db: mocks.db }));
 vi.mock("@cap/database/auth/session", () => ({ getCurrentUser: mocks.auth }));
 vi.mock("@cap/database/schema", () => ({
 	videos: { table: "videos", id: "id" },
+	organizations: { table: "organizations", id: "orgId", settings: "settings" },
 	videoUploads: {
 		table: "uploads",
 		videoId: "videoId",
@@ -66,9 +72,12 @@ vi.mock("@/lib/video-storage", () => ({
 	decodeStorageVideo: (video: unknown) => video,
 }));
 vi.mock("@/lib/edit-transcript-storage", () => ({
-	decryptEditTranscriptObject: () => null,
+	decryptEditTranscriptObject: (value: string) => value,
 }));
 vi.mock("@/lib/generate-ai", () => ({ startAiGeneration: vi.fn() }));
+vi.mock("@/lib/queue-video-transcription", () => ({
+	queueVideoTranscription: mocks.queue,
+}));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
 
 import {
@@ -102,7 +111,11 @@ let video: {
 		audioLevelSourceKey?: string;
 	};
 	metadata: Record<string, unknown>;
+	transcriptionStatus?: string | null;
+	orgId?: string;
+	settings?: { disableTranscript: boolean };
 };
+let org: { settings: { disableTranscript: boolean } };
 let events: string[];
 let updates: Record<string, unknown>[];
 let reorderSourceKeys: boolean;
@@ -125,6 +138,7 @@ function createClient() {
 			return {
 				from: (table: { table: string }) => ({
 					where: () => {
+						if (table.table === "organizations") return Promise.resolve([org]);
 						const rows =
 							table.table === "comments"
 								? []
@@ -193,6 +207,7 @@ function createClient() {
 }
 
 beforeEach(() => {
+	org = { settings: { disableTranscript: false } };
 	reorderSourceKeys = false;
 	video = {
 		id: "video",
@@ -219,6 +234,7 @@ beforeEach(() => {
 	events = [];
 	updates = [];
 	mocks.db.mockReturnValue(createClient());
+	mocks.queue.mockResolvedValue({ success: true });
 	mocks.head.mockImplementation(() => {
 		events.push("head-canonical");
 		return Effect.succeed({ ETag: '"new-output"', ContentLength: 1000 });
@@ -239,11 +255,22 @@ beforeEach(() => {
 						Effect.succeed(
 							`https://storage.test/${options?.resolvePublishedOutput === false ? "canonical" : "published"}/${key}`,
 						),
-					getObject: () => Effect.succeed(Option.none()),
-					listObjects: () => Effect.succeed({ Contents: [] }),
+					getObject: () =>
+						Effect.succeed(Option.fromNullable(mocks.storedTranscript())),
+					listObjects: mocks.listObjects,
+					putObject: mocks.putObject,
+					deleteObjects: mocks.deleteObjects,
 				},
 			]),
 	);
+	mocks.listObjects.mockReturnValue(
+		Effect.succeed({
+			Contents: [{ Key: "user/video/transcription.edit.v3.json" }],
+		}),
+	);
+	mocks.storedTranscript.mockReturnValue(null);
+	mocks.putObject.mockReturnValue(Effect.void);
+	mocks.deleteObjects.mockReturnValue(Effect.void);
 	mocks.retire.mockImplementation(async () => {
 		events.push("retire-job");
 	});
@@ -286,6 +313,14 @@ describe("desktop reupload publication", () => {
 	it("replaces processed playback and stale AI while preserving the link's other metadata", async () => {
 		video.source.audioLevelOutputKey =
 			"user/video/.recording/outputs/old-audio.mp4";
+		video.metadata.liveTranscript = {
+			status: "active",
+			session: "old",
+			updatedAt: new Date().toISOString(),
+		};
+		video.metadata.adminReplacementId = "old";
+		video.metadata.transcriptionQueuedAt = "old";
+		video.metadata.replacementTranscriptionPending = true;
 		video.metadata.editProcessing = { token: "old-edit" };
 		video.metadata.completedVideoEdit = { token: "completed-edit" };
 		video.metadata.chapters = [{ title: "old chapter" }];
@@ -297,15 +332,21 @@ describe("desktop reupload publication", () => {
 		const replacement = await prepareDesktopReupload(tx, snapshot, token);
 		expect(replacement).toEqual({
 			source: { type: "desktopMP4", outputKey: token.outputKey },
-			metadata: { customCreatedAt: "2020-01-01T00:00:00Z" },
+			metadata: {
+				customCreatedAt: "2020-01-01T00:00:00Z",
+				adminReplacementId: expect.any(String),
+				editTranscriptInvalidated: true,
+			},
 			transcriptionStatus: null,
 		});
+		expect(replacement?.metadata.adminReplacementId).not.toBe("old");
 		expect(video).toEqual(before);
 		expect(events).toEqual([
 			"lock-job",
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-edits",
 		]);
 		expect(mocks.retire).toHaveBeenCalledWith(tx, {
 			videoId: "video",
@@ -313,6 +354,16 @@ describe("desktop reupload publication", () => {
 		});
 		expect(mocks.head).not.toHaveBeenCalled();
 		expect(mocks.access).not.toHaveBeenCalled();
+	});
+
+	it("forgets web edits made to the replaced recording", async () => {
+		const replacement = await prepareDesktopReupload(
+			transaction(),
+			original(),
+			tokenFor(),
+		);
+		expect(replacement).not.toBeNull();
+		expect(events).toContain("delete-edits");
 	});
 
 	it.each(["desktopSegments", "webMP4"])(
@@ -393,6 +444,7 @@ describe("desktop reupload publication", () => {
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-edits",
 		]);
 	});
 
@@ -491,6 +543,7 @@ describe("desktop reupload publication", () => {
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-edits",
 			"publication-failed",
 			"rollback",
 		]);
@@ -637,6 +690,170 @@ describe("edited recording publication", () => {
 		},
 	);
 
+	it.each(["organization", "video"])(
+		"preserves the words while hidden and honors the next %s setting",
+		async (scope) => {
+			video.orgId = "org";
+			video.transcriptionStatus = "COMPLETE";
+			org.settings.disableTranscript = true;
+			if (scope === "video") video.settings = { disableTranscript: true };
+			const captions = { Key: "user/video/transcription.vtt" };
+			const translated = { Key: "user/video/transcription.fr.vtt" };
+			mocks.listObjects.mockReturnValue(
+				Effect.succeed({
+					Contents: [
+						captions,
+						translated,
+						{ Key: "user/video/transcription.edit.v3.json" },
+					],
+				}),
+			);
+			mocks.storedTranscript.mockReturnValue(
+				JSON.stringify({
+					version: 3,
+					speechModelUsed: "test",
+					durationMs: 10000,
+					languageCode: "en",
+					words: [
+						{
+							id: "one",
+							text: "Original",
+							startMs: 1000,
+							endMs: 2000,
+							confidence: null,
+							channel: null,
+							speaker: null,
+						},
+					],
+				}),
+			);
+			const trim = (token: string) => {
+				const edit = { ...operation, token };
+				video.metadata.editProcessing = {
+					...edit,
+					ownerId: video.ownerId,
+					bucket: video.bucket,
+					storageIntegrationId: video.storageIntegrationId,
+					sourceKey,
+					source: JSON.stringify(video.source),
+					dispatch: "accepted",
+				};
+				return saveEditResultAndComplete(
+					"video",
+					sourceKey,
+					editSpec,
+					editSpec,
+					metadata,
+					edit,
+				);
+			};
+			await expect(trim(operation.token)).resolves.toEqual({
+				transcriptRemapped: false,
+			});
+			expect(video.transcriptionStatus).toBe("SKIPPED");
+			expect(mocks.storedTranscript).not.toHaveBeenCalled();
+			expect(mocks.deleteObjects).toHaveBeenCalledExactlyOnceWith([
+				captions,
+				translated,
+			]);
+			expect(mocks.putObject).not.toHaveBeenCalled();
+			if (scope === "video") video.settings = { disableTranscript: false };
+			else org.settings.disableTranscript = false;
+			await expect(
+				trim("22222222-2222-4222-8222-222222222222"),
+			).resolves.toEqual({ transcriptRemapped: true });
+			expect(video.transcriptionStatus).toBe("COMPLETE");
+			expect(mocks.putObject).toHaveBeenCalledWith(
+				captions.Key,
+				expect.stringContaining("Original"),
+				{ contentType: "text/vtt" },
+			);
+		},
+	);
+
+	describe.each([
+		["COMPLETE", false, true],
+		["SKIPPED", false, true],
+		[null, true, false],
+		["PROCESSING", true, false],
+		["COMPLETE", true, false],
+		[null, false, true],
+		["PROCESSING", false, true],
+	])(
+		"with transcription status %s and invalidation %s",
+		(transcriptionStatus, invalidated, remapped) => {
+			it(`${remapped ? "remaps" : "discards"} the stored words`, async () => {
+				video.transcriptionStatus = transcriptionStatus;
+				if (invalidated) video.metadata.editTranscriptInvalidated = true;
+				mocks.storedTranscript.mockReturnValue(
+					JSON.stringify({
+						version: 3,
+						speechModelUsed: "test",
+						durationMs: 10_000,
+						languageCode: "en",
+						words: [],
+					}),
+				);
+				video.metadata.editProcessing = {
+					...operation,
+					ownerId: video.ownerId,
+					bucket: video.bucket,
+					storageIntegrationId: video.storageIntegrationId,
+					sourceKey,
+					source: JSON.stringify(video.source),
+					dispatch: "accepted",
+				};
+				await expect(
+					saveEditResultAndComplete(
+						"video",
+						sourceKey,
+						editSpec,
+						editSpec,
+						metadata,
+						operation,
+					),
+				).resolves.toEqual({ transcriptRemapped: remapped });
+				expect(video.transcriptionStatus).toBe(remapped ? "COMPLETE" : null);
+				expect(
+					updates.find((update) => update.source)?.transcriptionStatus,
+				).toBeNull();
+				expect(mocks.deleteObjects).toHaveBeenCalledTimes(remapped ? 0 : 1);
+			});
+		},
+	);
+
+	it("finishes publication when the stored transcript cannot be read", async () => {
+		video.transcriptionStatus = "COMPLETE";
+		video.metadata.editProcessing = {
+			...operation,
+			ownerId: video.ownerId,
+			bucket: video.bucket,
+			storageIntegrationId: video.storageIntegrationId,
+			sourceKey,
+			source: JSON.stringify(video.source),
+			dispatch: "accepted",
+		};
+		mocks.storedTranscript.mockImplementationOnce(() => {
+			throw new Error("Storage unavailable");
+		});
+		await expect(
+			saveEditResultAndComplete(
+				"video",
+				sourceKey,
+				editSpec,
+				editSpec,
+				metadata,
+				operation,
+			),
+		).resolves.toEqual({ transcriptRemapped: false });
+		expect(mocks.storedTranscript).toHaveBeenCalled();
+		expect(video.transcriptionStatus).toBeNull();
+		expect(video.metadata.editProcessing).toBeUndefined();
+		expect(video.metadata.completedVideoEdit).toMatchObject({
+			transcriptRemapped: false,
+		});
+	});
+
 	it("checks a reprocessed canonical object before clearing its previous immutable publication", async () => {
 		await saveMetadataAndComplete("video", metadata);
 		expect(mocks.access).toHaveBeenCalledWith(expect.any(Object), {
@@ -663,6 +880,86 @@ describe("edited recording publication", () => {
 });
 
 describe("intentional administrator replacements", () => {
+	it("requeues interrupted transcription once the replacement is published", async () => {
+		video.metadata.transcribeOnView = true;
+		video.metadata.transcriptionQueuedAt = "2026-01-01T00:00:00.000Z";
+		const client = createClient();
+		mocks.db.mockReturnValue({
+			...client,
+			transaction: async (run: Parameters<typeof client.transaction>[0]) => {
+				const result = await client.transaction(run);
+				events.push("committed");
+				return result;
+			},
+		});
+		mocks.queue.mockImplementationOnce(async () => {
+			events.push("queued");
+			return { success: true };
+		});
+		video.source = { type: "desktopSegments" };
+		video.transcriptionStatus = "PROCESSING";
+		await invalidateVideoCache("video");
+		expect(video.transcriptionStatus).toBeNull();
+		expect(video.metadata.replacementTranscriptionPending).toBe(true);
+		expect(events.slice(-2)).toEqual(["committed", "queued"]);
+		expect(mocks.queue).toHaveBeenCalledWith("video");
+		expect(video.metadata.transcribeOnView).toBe(true);
+		expect(video.metadata).not.toHaveProperty("transcriptionQueuedAt");
+		expect(video.metadata.adminReplacementId).toEqual(expect.any(String));
+		expect(video.metadata).not.toHaveProperty("desktopRecordingUpload");
+	});
+	it("retires a live session and starts a full pass even in custom storage", async () => {
+		video.bucket = "custom-bucket";
+		video.source = { type: "desktopSegments" };
+		video.transcriptionStatus = null;
+		video.metadata.liveTranscript = { status: "active", session: "old" };
+		await invalidateVideoCache("video");
+		expect(video.metadata).not.toHaveProperty("liveTranscript");
+		expect(mocks.queue).toHaveBeenCalledExactlyOnceWith("video");
+	});
+
+	it("requeues work that finished on the old recording while waiting for the lock", async () => {
+		video.transcriptionStatus = "PROCESSING";
+		mocks.retire.mockImplementationOnce(async () => {
+			video = { ...video, transcriptionStatus: "COMPLETE" };
+		});
+		await invalidateVideoCache("video");
+		expect(video.transcriptionStatus).toBeNull();
+		expect(video.metadata.replacementTranscriptionPending).toBe(true);
+		expect(mocks.queue).toHaveBeenCalledExactlyOnceWith("video");
+	});
+
+	it("keeps the restart request when an import cannot be queued", async () => {
+		video.transcriptionStatus = "PROCESSING";
+		video.metadata.transcribeOnView = true;
+		mocks.queue.mockResolvedValueOnce({
+			success: false,
+			message: "workflow unavailable",
+		});
+		await invalidateVideoCache("video");
+		expect(video.transcriptionStatus).toBeNull();
+		expect(video.metadata.replacementTranscriptionPending).toBe(true);
+		await invalidateVideoCache("video");
+		expect(mocks.queue).toHaveBeenCalledTimes(2);
+	});
+
+	it("carries an interrupted restart across a second replacement after dispatch failed", async () => {
+		video.transcriptionStatus = null;
+		video.metadata.replacementTranscriptionPending = true;
+		video.metadata.adminReplacementId = "previous";
+		await invalidateVideoCache("video");
+		expect(video.metadata.adminReplacementId).not.toBe("previous");
+		expect(video.metadata.replacementTranscriptionPending).toBe(true);
+		expect(mocks.queue).toHaveBeenCalledExactlyOnceWith("video");
+	});
+
+	it("does not start transcription for an unviewed import", async () => {
+		video.transcriptionStatus = null;
+		video.metadata.transcribeOnView = true;
+		await invalidateVideoCache("video");
+		expect(mocks.queue).not.toHaveBeenCalled();
+	});
+
 	it("publishes the replacement even when CloudFront is not configured", async () => {
 		await invalidateVideoCache("video");
 		expect(video.source).toEqual({ type: "desktopMP4" });

@@ -3,6 +3,7 @@ import { decrypt, encrypt } from "@cap/database/crypto";
 import { nanoId } from "@cap/database/helpers";
 import * as Db from "@cap/database/schema";
 import {
+	DatabaseError,
 	type Organisation,
 	Storage,
 	type User,
@@ -11,7 +12,8 @@ import {
 import * as Dz from "drizzle-orm";
 import { Effect, Option } from "effect";
 
-import { Database } from "../Database.ts";
+import { Database, type DbClient } from "../Database.ts";
+import { DrivePublicationStorage } from "./publication.ts";
 
 export const getObjectKeyHash = (key: string) =>
 	createHash("sha256").update(key).digest("hex");
@@ -85,7 +87,18 @@ const getAffectedRows = (result: unknown) => {
 
 export class StorageRepo extends Effect.Service<StorageRepo>()("StorageRepo", {
 	effect: Effect.gen(function* () {
-		const db = yield* Database;
+		const pool = yield* Database;
+		const db = {
+			use: <T>(query: (client: DbClient) => Promise<T>) =>
+				Effect.flatMap(DrivePublicationStorage, (storage) =>
+					storage
+						? Effect.tryPromise({
+								try: () => query(storage),
+								catch: (cause) => new DatabaseError({ cause }),
+							})
+						: pool.use(query),
+				),
+		};
 
 		const decodeGoogleDriveAccessTokenCache = Effect.fn(
 			"StorageRepo.decodeGoogleDriveAccessTokenCache",

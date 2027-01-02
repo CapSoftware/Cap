@@ -1,3 +1,4 @@
+import { db } from "@cap/database";
 import { Storage } from "@cap/web-domain";
 import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
@@ -10,11 +11,12 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@cap/database", async () => {
 	const { drizzle } = await import("drizzle-orm/mysql-proxy");
 	return {
-		db: () =>
+		db: vi.fn(() =>
 			drizzle(async (sql) => {
 				mocks.queries.push(sql);
-				return { rows: [{ affectedRows: 1 }] };
+				return { rows: sql.startsWith("select") ? [] : [{ affectedRows: 1 }] };
 			}),
+		),
 	};
 });
 vi.mock("@cap/database/crypto", () => ({
@@ -43,4 +45,30 @@ it("keeps updatedAt on Google Drive token cache writes so pickers still prefer t
 		expect(sql).toMatch(/^update `storage_integrations` set /);
 		expect(sql).toContain("`updatedAt` = `storage_integrations`.`updatedAt`");
 	}
+});
+
+it("uses the independent autocommit pool for Drive object and token operations only within the supplied scope", async () => {
+	const { DrivePublicationStorage } = await import(
+		"@cap/web-backend/src/Storage/publication"
+	);
+	const storage = db();
+	vi.mocked(db).mockClear();
+	const integrationId = Storage.StorageIntegrationId.make("integration-2");
+	const initial = mocks.queries.length;
+	await Effect.gen(function* () {
+		const repo = yield* StorageRepo;
+		yield* Effect.gen(function* () {
+			yield* repo.getObjectByKey(integrationId, "video/transcription.vtt");
+			yield* repo.markObjectComplete(
+				integrationId,
+				"video/transcription.vtt",
+				12,
+			);
+			yield* repo.releaseGoogleDriveTokenRefreshLease(integrationId, "lease");
+		}).pipe(Effect.provideService(DrivePublicationStorage, storage));
+		expect(db).not.toHaveBeenCalled();
+		expect(mocks.queries).toHaveLength(initial + 3);
+		yield* repo.getObjectByKey(integrationId, "video/other.vtt");
+	}).pipe(Effect.provide(StorageRepo.Default), Effect.runPromise);
+	expect(db).toHaveBeenCalledTimes(1);
 });

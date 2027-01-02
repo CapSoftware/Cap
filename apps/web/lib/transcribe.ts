@@ -5,6 +5,10 @@ import type { User, Video } from "@cap/web-domain";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
+import {
+	matchesAdminReplacement,
+	releaseTranscriptionClaim,
+} from "@/lib/transcription-claim";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
 
 type TranscribeResult = {
@@ -93,6 +97,11 @@ export async function transcribeVideo(
 		return { success: false, message: "Video information is missing" };
 	}
 
+	const adminReplacementId = video.metadata?.adminReplacementId;
+	const sameRecording = and(
+		eq(videos.id, videoId),
+		matchesAdminReplacement(adminReplacementId),
+	);
 	if (
 		video.settings?.disableTranscript ??
 		result.orgSettings?.disableTranscript
@@ -104,7 +113,7 @@ export async function transcribeVideo(
 			await db()
 				.update(videos)
 				.set({ transcriptionStatus: "SKIPPED" })
-				.where(eq(videos.id, videoId));
+				.where(sameRecording);
 		} catch (err) {
 			console.error(`[transcribeVideo] Failed to mark as skipped:`, err);
 			return {
@@ -175,6 +184,10 @@ export async function transcribeVideo(
 		? new Date().toISOString()
 		: null;
 
+	const metadata = adminReplacementId
+		? sql`JSON_REMOVE(${videos.metadata}, '$.replacementTranscriptionPending')`
+		: sql`COALESCE(${videos.metadata}, JSON_OBJECT())`;
+	let claimed = false;
 	try {
 		const transitionResult = await db()
 			.update(videos)
@@ -182,11 +195,13 @@ export async function transcribeVideo(
 				transcriptionStatus: "PROCESSING",
 				...(queuedAt
 					? {
-							metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.transcriptionQueuedAt', ${queuedAt})`,
+							metadata: sql`JSON_SET(${metadata}, '$.transcriptionQueuedAt', ${queuedAt})`,
 						}
-					: {}),
+					: adminReplacementId
+						? { metadata }
+						: {}),
 			})
-			.where(and(eq(videos.id, videoId), isNull(videos.transcriptionStatus)));
+			.where(and(sameRecording, isNull(videos.transcriptionStatus)));
 
 		if (getAffectedRows(transitionResult) === 0) {
 			return {
@@ -195,6 +210,7 @@ export async function transcribeVideo(
 			};
 		}
 
+		claimed = true;
 		console.log(
 			`[transcribeVideo] Triggering transcription workflow for video ${videoId}`,
 		);
@@ -204,6 +220,7 @@ export async function transcribeVideo(
 				videoId,
 				userId,
 				aiGenerationEnabled,
+				...(adminReplacementId ? { adminReplacementId } : {}),
 				...(options.earlyFromSegments ? { earlyFromSegments: true } : {}),
 				...(queuedAt ? { queuedAt } : {}),
 			},
@@ -216,10 +233,13 @@ export async function transcribeVideo(
 	} catch (error) {
 		console.error("[transcribeVideo] Failed to trigger workflow:", error);
 
-		await db()
-			.update(videos)
-			.set({ transcriptionStatus: null })
-			.where(eq(videos.id, videoId));
+		if (claimed)
+			await db()
+				.update(videos)
+				.set(releaseTranscriptionClaim(adminReplacementId))
+				.where(
+					and(sameRecording, eq(videos.transcriptionStatus, "PROCESSING")),
+				);
 
 		return {
 			success: false,

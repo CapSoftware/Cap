@@ -57,7 +57,7 @@ vi.mock("drizzle-orm", () => ({
 	eq: vi.fn((left: unknown, right: unknown) => ({ left, right })),
 	gte: vi.fn((left: unknown, right: unknown) => ({ left, right })),
 	inArray: vi.fn((left: unknown, right: unknown) => ({ left, right })),
-	isNotNull: vi.fn((value: unknown) => value),
+	isNotNull: vi.fn((value: unknown) => ({ isNotNull: value })),
 	isNull: vi.fn((value: unknown) => ({ isNull: value })),
 	lte: vi.fn((left: unknown, right: unknown) => ({ left, right })),
 	or: vi.fn((...conditions: unknown[]) => ({ or: conditions })),
@@ -417,6 +417,75 @@ describe("recoverStalledVideoPipeline", () => {
 		expect(result.ai.statuses).toEqual({ started: 1 });
 	});
 
+	it("hands pending replacements directly to the atomic claim, even for old imports", async () => {
+		const chains = [
+			makeSelectChain([]),
+			makeSelectChain([
+				{
+					videoId: "replacement",
+					userId: "owner",
+					transcriptionStatus: null,
+					adminReplacementId: "replacement",
+					updatedAt: staleAt,
+				},
+			]),
+			makeSelectChain([]),
+		];
+		let dbCall = 0;
+		mockDb.mockImplementation(() => chains[dbCall++]);
+		const { recoverStalledVideoPipeline } = await import(
+			"@/lib/video-pipeline-recovery"
+		);
+		const result = await recoverStalledVideoPipeline({ now, concurrency: 1 });
+		expect(result.transcription.statuses).toEqual({ started: 1 });
+		expect(mockTranscribeVideo).toHaveBeenCalledWith(
+			"replacement",
+			"owner",
+			expect.any(Boolean),
+		);
+		expect(dbCall).toBe(3);
+	});
+
+	it.each([0, 1])(
+		"guards recovery of a replacement interrupted after claiming (%i affected rows)",
+		async (affected) => {
+			const claim = makeUpdateChain(affected);
+			mockDb
+				.mockReturnValueOnce(makeSelectChain([]))
+				.mockReturnValueOnce(
+					makeSelectChain([
+						{
+							videoId: "old-video",
+							userId: "owner",
+							adminReplacementId: "replacement",
+							transcriptionStatus: "PROCESSING",
+							updatedAt: staleAt,
+						},
+					]),
+				)
+				.mockReturnValueOnce(makeSelectChain([]))
+				.mockReturnValueOnce(claim);
+			const { recoverStalledVideoPipeline } = await import(
+				"@/lib/video-pipeline-recovery"
+			);
+			await recoverStalledVideoPipeline({ now, concurrency: 1 });
+			expect(claim.set).toHaveBeenCalledWith({
+				transcriptionStatus: null,
+				metadata: expect.objectContaining({
+					strings: expect.arrayContaining([
+						expect.stringContaining("replacementTranscriptionPending"),
+						expect.stringContaining("$.adminReplacementId"),
+					]),
+					values: ["videos.metadata", expect.stringMatching(/^[a-f0-9-]{36}$/)],
+				}),
+			});
+			expect(claim.where.mock.calls[0]?.[0].and).toContainEqual(
+				expect.objectContaining({ values: ["videos.metadata", "replacement"] }),
+			);
+			expect(mockTranscribeVideo).toHaveBeenCalledTimes(affected);
+		},
+	);
+
 	it("leaves an import alone while it can still be waiting its turn", async () => {
 		const chains = [
 			makeSelectChain([]),
@@ -436,6 +505,27 @@ describe("recoverStalledVideoPipeline", () => {
 			or: [
 				{
 					and: [
+						"sql:JSON_EXTRACT(?, '$.replacementTranscriptionPending') = true",
+						{ isNull: "videos.transcriptionStatus" },
+					],
+				},
+				{
+					and: [
+						{
+							isNotNull:
+								"sql:JSON_UNQUOTE(JSON_EXTRACT(?, '$.adminReplacementId'))",
+						},
+						{ left: "videos.transcriptionStatus", right: "PROCESSING" },
+						{
+							or: [
+								"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NULL",
+								{ left: "videos.updatedAt", right: {} },
+							],
+						},
+					],
+				},
+				{
+					and: [
 						{ left: "videos.createdAt", right: {} },
 						"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NULL",
 						{
@@ -448,6 +538,7 @@ describe("recoverStalledVideoPipeline", () => {
 				},
 				{
 					and: [
+						{ left: "videos.createdAt", right: {} },
 						"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NOT NULL",
 						{ left: "videos.transcriptionStatus", right: "PROCESSING" },
 						{ left: "videos.updatedAt", right: {} },

@@ -34,6 +34,11 @@ import {
 	startLoomImportWorkflow,
 } from "@/lib/loom-import-start";
 import { transcribeVideo } from "@/lib/transcribe";
+import {
+	matchesAdminReplacement,
+	pendingReplacementTranscription,
+	releaseTranscriptionClaim,
+} from "@/lib/transcription-claim";
 import { processVideoWorkflow } from "@/workflows/process-video";
 
 export const STALLED_PIPELINE_MIN_AGE_MS = 60 * 60 * 1000;
@@ -247,6 +252,7 @@ async function recoverMediaCandidate(
 }
 
 type TranscriptionCandidate = {
+	adminReplacementId: string | null;
 	videoId: Video.VideoId;
 	userId: string;
 	transcriptionStatus: "PROCESSING" | null;
@@ -261,10 +267,11 @@ async function recoverTranscriptionCandidate(
 	if (candidate.transcriptionStatus === "PROCESSING") {
 		const claimResult = await db()
 			.update(videos)
-			.set({ transcriptionStatus: null })
+			.set(releaseTranscriptionClaim(candidate.adminReplacementId))
 			.where(
 				and(
 					eq(videos.id, candidate.videoId),
+					matchesAdminReplacement(candidate.adminReplacementId ?? undefined),
 					eq(videos.transcriptionStatus, "PROCESSING"),
 					eq(videos.updatedAt, candidate.updatedAt),
 				),
@@ -386,11 +393,16 @@ export async function recoverStalledVideoPipeline({
 		.orderBy(asc(videoUploads.updatedAt))
 		.limit(mediaLimit);
 
+	const replacementPending = pendingReplacementTranscription();
+	const adminReplacementId = sql<
+		string | null
+	>`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.adminReplacementId'))`;
 	const transcriptionCandidates = await db()
 		.select({
 			videoId: videos.id,
 			userId: videos.ownerId,
 			transcriptionStatus: videos.transcriptionStatus,
+			adminReplacementId,
 			updatedAt: videos.updatedAt,
 			stripeSubscriptionStatus: users.stripeSubscriptionStatus,
 			thirdPartyStripeSubscriptionId: users.thirdPartyStripeSubscriptionId,
@@ -402,9 +414,19 @@ export async function recoverStalledVideoPipeline({
 			and(
 				isNull(videoUploads.videoId),
 				eq(videos.isScreenshot, false),
-				gte(videos.createdAt, importRecentBefore),
 				lte(videos.updatedAt, staleBefore),
 				or(
+					and(replacementPending, isNull(videos.transcriptionStatus)),
+					// A replacement can be years newer than its video. A process can
+					// exit after the claim commits but before dispatching the workflow.
+					and(
+						isNotNull(adminReplacementId),
+						eq(videos.transcriptionStatus, "PROCESSING"),
+						or(
+							sql`JSON_EXTRACT(${videos.metadata}, '$.transcribeOnView') IS NULL`,
+							lte(videos.updatedAt, importWaitedBefore),
+						),
+					),
 					and(
 						gte(videos.createdAt, recentBefore),
 						sql`JSON_EXTRACT(${videos.metadata}, '$.transcribeOnView') IS NULL`,
@@ -415,6 +437,7 @@ export async function recoverStalledVideoPipeline({
 					),
 					// An import can wait its turn in PROCESSING before it stalls.
 					and(
+						gte(videos.createdAt, importRecentBefore),
 						sql`JSON_EXTRACT(${videos.metadata}, '$.transcribeOnView') IS NOT NULL`,
 						eq(videos.transcriptionStatus, "PROCESSING"),
 						lte(videos.updatedAt, importWaitedBefore),
