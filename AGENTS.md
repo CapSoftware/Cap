@@ -99,6 +99,7 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
 
 ## Agent‑Specific Practices
 - Do not start extra servers; use `bun run dev:web` or `bun run dev:desktop` as needed.
+- Building Rust in a new worktree: run `node scripts/seed-rust-target.mjs <built checkout>` first. It copies that checkout's compiled dependencies with copy-on-write clones. Do not point worktrees at one shared `CARGO_TARGET_DIR`: Cargo can treat another worktree's crate as fresh and run its code.
 - Prefer existing scripts and Turbo filters over ad‑hoc commands; clear `.turbo` only when necessary.
 - Database flow: always `db:generate` → `db:push` before relying on new schema.
 - Keep secrets out of VCS; configure via `.env` from `bun run env-setup`.

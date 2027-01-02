@@ -289,7 +289,7 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test native dependency setup
-        run: node --test scripts/setup.test.mjs
+        run: node --test scripts/setup.test.mjs scripts/seed-rust-target.test.mjs
 
       - name: Run setup
         run: node scripts/setup.js
