@@ -281,12 +281,11 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 							.where(Dz.eq(Db.users.id, currentUser.id)),
 					);
 
-					const shouldUsePlaceholder = !user.onboardingSteps?.welcome;
-					// The dashboard requires a name, so only fill one in when none is stored.
-					const userName = user.name?.trim() ? user.name : "Your name";
-					const orgName = shouldUsePlaceholder
-						? "Your Organization"
-						: `${user.name}'s organization`;
+					const storedName = user.name?.trim() ? user.name : undefined;
+					const userName = storedName ?? "Your name";
+					const orgName = storedName
+						? `${storedName}'s organization`
+						: "Your Organization";
 
 					yield* db.use((db) =>
 						db.transaction(async (tx) => {
