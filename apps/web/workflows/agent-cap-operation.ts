@@ -15,7 +15,7 @@ import {
 	User,
 	Video,
 } from "@cap/web-domain";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { FatalError } from "workflow";
 import {
@@ -89,9 +89,29 @@ const storageVideo = (snapshot: CapSnapshot) =>
 		updatedAt: new Date(0),
 	});
 
-async function claimOperation(operationId: string) {
+function isClaimDeadlock(error: unknown): boolean {
+	while (error instanceof Error) {
+		if ("code" in error && error.code === "ER_LOCK_DEADLOCK") return true;
+		error = error.cause;
+	}
+	return false;
+}
+
+export async function claimOperation(operationId: string) {
 	"use step";
 
+	// Concurrent FOR UPDATE scans can gap-lock the same empty running range.
+	// Retry only the rolled-back claim so the loser checks the winner's domain.
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await claimOperationOnce(operationId);
+		} catch (error) {
+			if (attempt >= 3 || !isClaimDeadlock(error)) throw error;
+		}
+	}
+}
+
+async function claimOperationOnce(operationId: string) {
 	return db().transaction(async (tx) => {
 		const [operation] = await tx
 			.select()
@@ -101,6 +121,26 @@ async function claimOperation(operationId: string) {
 			.for("update");
 		if (!operation) throw new FatalError("Agent operation not found");
 		if (operation.state !== "queued") return null;
+		if (operation.kind === "set_organization_domain") {
+			const { domain } = operation.payload as OrganizationOperationPayload;
+			if (!domain) throw new FatalError("Organization domain is missing");
+			const [other] = await tx
+				.select({ id: Db.agentApiOperations.id })
+				.from(Db.agentApiOperations)
+				.where(
+					and(
+						ne(Db.agentApiOperations.id, operationId),
+						eq(Db.agentApiOperations.kind, "set_organization_domain"),
+						eq(Db.agentApiOperations.state, "running"),
+						sql`${Db.agentApiOperations.updatedAt} > date_sub(now(), interval 30 minute)`,
+						sql`lower(json_unquote(json_extract(${Db.agentApiOperations.payload}, '$.domain'))) = lower(${domain})`,
+					),
+				)
+				.limit(1)
+				.for("update");
+			if (other)
+				throw new FatalError("Another operation is setting this domain");
+		}
 		await tx
 			.update(Db.agentApiOperations)
 			.set({ state: "running", updatedAt: new Date() })
@@ -425,11 +465,22 @@ async function addOrganizationDomain(domain: string) {
 			throw new FatalError(response.error.message ?? "Could not add domain");
 		}
 	}
-	return checkDomainStatus(domain);
+	return !response.error;
 }
 
-async function removeOrganizationDomainFromVercel(domain: string) {
+async function removeOrganizationDomainFromVercel(
+	domain: string,
+	onlyIfUnused = false,
+) {
 	"use step";
+	if (onlyIfUnused) {
+		const [owner] = await db()
+			.select({ id: Db.organizations.id })
+			.from(Db.organizations)
+			.where(eq(Db.organizations.customDomain, domain))
+			.limit(1);
+		if (owner) return;
+	}
 
 	const response = await fetch(
 		`https://api.vercel.com/v9/projects/${process.env.VERCEL_PROJECT_ID}/domains/${domain.toLowerCase()}?teamId=${process.env.VERCEL_TEAM_ID}`,
@@ -448,7 +499,9 @@ async function removeOrganizationDomainFromVercel(domain: string) {
 async function verifyOrganizationDomainStatus(domain: string) {
 	"use step";
 
-	return checkDomainStatus(domain);
+	const status = await checkDomainStatus(domain);
+	if (status.error) throw new Error(status.error);
+	return status;
 }
 
 async function finishOrganizationDomain(
@@ -523,11 +576,23 @@ async function updateOrganizationDomain(
 		if (!isAiGenerationEnabledForUser(context)) {
 			throw new FatalError("Cap Pro is required for custom domains");
 		}
-		const status = await addOrganizationDomain(payload.domain);
-		await finishOrganizationDomain(operationId, payload, {
-			domain: payload.domain,
-			verified: status.verified,
-		});
+		const created = await addOrganizationDomain(payload.domain);
+		try {
+			const status = await verifyOrganizationDomainStatus(payload.domain);
+			await finishOrganizationDomain(operationId, payload, {
+				domain: payload.domain,
+				verified: status.verified,
+			});
+		} catch (error) {
+			if (created && context.customDomain !== payload.domain) {
+				try {
+					await removeOrganizationDomainFromVercel(payload.domain, true);
+				} catch (cleanupError) {
+					console.error("Failed to roll back domain attachment", cleanupError);
+				}
+			}
+			throw error;
+		}
 		return;
 	}
 	const domain = context.customDomain;
