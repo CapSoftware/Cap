@@ -93,8 +93,29 @@ impl SpeechResampler {
         self.pending.extend_from_slice(input);
 
         let taps = 2 * self.half;
+        if self.pending.len() < taps {
+            return;
+        }
         let step = u64::from(self.input_rate);
         let unit = u64::from(SPEECH_RATE);
+        if self.input_rate == 3 * SPEECH_RATE {
+            // Every window starts on phase zero. Accumulate across outputs so
+            // each one still adds its taps in the scalar order.
+            debug_assert_eq!(self.position, 0);
+            const BATCH: usize = 8;
+            const SPAN: usize = 3 * (BATCH - 1) + 1;
+            let row = &self.table[..taps];
+            for block in self.pending.windows(taps + SPAN - 1).step_by(3 * BATCH) {
+                let mut sums = [-0.0; BATCH];
+                for (&weight, column) in row.iter().zip(block.windows(SPAN)) {
+                    for (i, sum) in sums.iter_mut().enumerate() {
+                        *sum += weight * column[3 * i];
+                    }
+                }
+                output.extend_from_slice(&sums);
+                self.position += step * BATCH as u64;
+            }
+        }
         loop {
             let index = (self.position / unit) as usize;
             if index + taps > self.pending.len() {
@@ -237,6 +258,76 @@ mod tests {
             output.clear();
             resampler.process(&block, &mut output);
             assert!(resampler.pending.len() < 4 * block.len());
+        }
+    }
+
+    #[test]
+    fn batched_48khz_matches_scalar_convolution() {
+        let mut input = tone(48_000, 700.0, 0.2);
+        input[..128].fill(0.0);
+        input[128] = 1.0;
+        input.truncate(input.len() - 1);
+        let filter = SpeechResampler::new(48_000);
+        let row = &filter.table[..2 * filter.half];
+        let mut padded = filter.pending;
+        padded.extend_from_slice(&input);
+        padded.extend(std::iter::repeat_n(0.0, filter.half));
+        let expected: Vec<f32> = padded
+            .windows(row.len())
+            .step_by(3)
+            .map(|window| row.iter().zip(window).map(|(a, b)| a * b).sum())
+            .collect();
+        for chunk in [1, 23, 24, 25, 128, 256, 480, 960, input.len()] {
+            let actual = convert(48_000, &input, chunk);
+            assert_eq!(actual.len(), expected.len(), "chunk {chunk}");
+            for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "chunk {chunk}, sample {i}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing of one minute of meeting audio, requires ffmpeg"]
+    fn time_speech_resampling() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let decoded = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-i",
+                "../tests/fixtures/meetings/others.opus",
+            ])
+            .args(["-t", "60", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            decoded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&decoded.stderr)
+        );
+        let input: Vec<_> = decoded
+            .stdout
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect();
+        assert_eq!(input.len(), 60 * 48_000);
+        for chunk in [128, 256, 480, 960] {
+            let mut resampler = SpeechResampler::new(48_000);
+            let mut out = Vec::with_capacity(chunk);
+            let start = Instant::now();
+            for piece in input.chunks(chunk) {
+                out.clear();
+                resampler.process(black_box(piece), &mut out);
+                black_box(&out);
+            }
+            resampler.flush(&mut out);
+            black_box(&out);
+            eprintln!("{chunk} samples per callback: {:?}", start.elapsed());
         }
     }
 
