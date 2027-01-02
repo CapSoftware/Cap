@@ -129,6 +129,20 @@ export const SECOND = 1000;
 export const MINUTE = 60 * SECOND;
 export const HOUR = 60 * 60 * SECOND;
 export const DAY = 24 * HOUR;
+// Failed uploads still poll because a source-blocked desktop recording reports
+// "error" until the server retries it and it flips back to "processing".
+export function getUploadProgressRefetchInterval(
+	progress: { phase: string; updatedAt: Date },
+	now: number,
+): number {
+	if (progress.phase === "error") return MINUTE;
+	const timeSinceUpdate = now - progress.updatedAt.getTime();
+	if (timeSinceUpdate > DAY) return 30 * SECOND;
+	if (timeSinceUpdate > HOUR) return 15 * SECOND;
+	if (timeSinceUpdate > 5 * MINUTE) return 5 * SECOND;
+	return SECOND;
+}
+
 const STALE_PROCESSING_START_MS = 90 * SECOND;
 const STALE_PROCESSING_PROGRESS_MS = 10 * MINUTE;
 const STALE_THUMBNAIL_MS = 5 * MINUTE;
