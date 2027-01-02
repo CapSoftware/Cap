@@ -76,13 +76,18 @@ pub fn next_word(text: &str, offset: usize) -> usize {
 
 pub fn prev_word(text: &str, offset: usize) -> usize {
     let offset = clamp_to_grapheme(text, offset);
-    let mut result = 0;
-    for (start, segment) in text.split_word_bound_indices() {
-        if start >= offset {
+    // Reverse Unicode segmentation can disagree at joiners and repeatedly recount flag runs.
+    let anchor = text.as_bytes()[..offset]
+        .windows(2)
+        .rposition(|pair| pair[0].is_ascii_whitespace() && pair[1].is_ascii_alphanumeric())
+        .map_or(0, |space| space + 1);
+    let mut result = anchor;
+    for (start, segment) in text[anchor..].split_word_bound_indices() {
+        if anchor + start >= offset {
             break;
         }
         if is_wordlike(segment) {
-            result = start;
+            result = anchor + start;
         }
     }
     result

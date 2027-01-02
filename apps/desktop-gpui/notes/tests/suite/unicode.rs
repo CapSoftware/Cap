@@ -118,3 +118,47 @@ fn rtl_and_cjk_round_trip_through_markdown_and_edits() {
     editor.move_word_left(true);
     check(&editor).unwrap();
 }
+
+#[test]
+fn moving_left_matches_forward_word_boundaries_across_the_block() {
+    use unicode_segmentation::UnicodeSegmentation;
+    for text in [
+        "I can't wait... 3.14 🍰",
+        "שָׁלוֹם עולם שלום",
+        "🇧🇷 𐐀 a\u{301}b 中文测试",
+        "one\ntwo\tthree",
+        "a:b word_2 \r\n last",
+        "x a\u{200d}ℹb",
+        "prefix   \u{200d}ℹb 🇯🇵🇧🇷🇦",
+        "a b _more can't 3.14",
+        "x   \u{345} 中文",
+    ] {
+        for offset in 0..=text.len() {
+            let at = clamp_to_grapheme(text, offset);
+            let expected = text
+                .split_word_bound_indices()
+                .take_while(|(start, _)| *start < at)
+                .filter(|(_, s)| s.chars().any(char::is_alphanumeric))
+                .last()
+                .map_or(0, |(start, _)| start);
+            assert_eq!(prev_word(text, offset), expected, "{text:?} at {offset}");
+        }
+    }
+}
+
+#[test]
+fn deleting_back_a_word_preserves_the_joined_symbol() {
+    let mut editor = Editor::default();
+    type_text(&mut editor, "x a\u{200d}ℹb");
+    editor.move_word_left(true);
+    assert_eq!(editor.selected_plain_text(), "b");
+    editor.delete_selection();
+    assert_eq!(texts(&editor), vec!["x a\u{200d}ℹ"]);
+    check(&editor).unwrap();
+}
+
+#[test]
+fn moving_left_skips_a_long_run_of_flags() {
+    let text = format!("first word {}", FLAG.repeat(2048));
+    assert_eq!(prev_word(&text, text.len()), "first ".len());
+}
