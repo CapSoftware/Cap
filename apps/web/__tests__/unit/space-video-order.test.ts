@@ -3,6 +3,7 @@ import {
 	nextInOrder,
 	positionChanges,
 	reorderIds,
+	rollbackReorder,
 	spaceVideoOrderFromSettings,
 } from "@/lib/space-video-order";
 
@@ -124,5 +125,19 @@ describe("space order helpers", () => {
 		expect(nextInOrder(ids, "b")).toBe("c");
 		expect(nextInOrder(ids, "e")).toBeNull();
 		expect(nextInOrder(ids, "zz")).toBeNull();
+	});
+});
+
+describe("rollbackReorder", () => {
+	const previous = ["a", "b", "c"];
+	const optimistic = ["b", "a", "c"];
+
+	it("restores the order the failed reorder replaced", () => {
+		expect(rollbackReorder(optimistic, previous)(optimistic)).toBe(previous);
+	});
+
+	it("keeps a page loaded after the reorder started", () => {
+		const nextPage = ["d", "e", "f"];
+		expect(rollbackReorder(optimistic, previous)(nextPage)).toBe(nextPage);
 	});
 });
