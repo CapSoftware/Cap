@@ -71,6 +71,15 @@ fn recording_type(meta: &RecordingMeta) -> &'static str {
     }
 }
 
+/// When the project directory was made, falling back to when it was last
+/// written on filesystems that do not record a creation time (many Linux
+/// mounts). Without the fallback every project reads as the Unix epoch and
+/// the list comes out in readdir order.
+fn recording_timestamp(path: &Path) -> std::io::Result<SystemTime> {
+    let metadata = path.metadata()?;
+    metadata.created().or_else(|_| metadata.modified())
+}
+
 fn collect_rows(
     dirs: &[PathBuf],
     fail_on_unreadable: bool,
@@ -102,7 +111,7 @@ fn collect_rows(
         }));
     }
 
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    entries.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
 
     Ok(entries
         .into_iter()
@@ -132,7 +141,7 @@ pub fn list(dir: Option<PathBuf>, format: OutputFormat) -> Result<(), String> {
         library_dirs(&app_data)
     };
 
-    let rows = collect_rows(&dirs, dir.is_some(), |path| path.metadata()?.created())?;
+    let rows = collect_rows(&dirs, dir.is_some(), recording_timestamp)?;
 
     match format {
         OutputFormat::Json => write_json(&rows),
@@ -286,5 +295,25 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "Available");
         assert!(collect_rows(&[unavailable], true, |path| path.metadata()?.created()).is_err());
+    }
+
+    #[test]
+    fn equal_timestamps_fall_back_to_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let mut libraries = Vec::new();
+        for (directory, first, second) in [("c", "C1", "C2"), ("b", "B1", "B2"), ("a", "A1", "A2")]
+        {
+            let library = root.path().join(directory);
+            std::fs::create_dir_all(&library).unwrap();
+            write_recording(&library.join("one.cap"), first);
+            write_recording(&library.join("two.cap"), second);
+            libraries.push(library);
+        }
+
+        let rows = collect_rows(&libraries, false, |_| Ok(SystemTime::UNIX_EPOCH)).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            ["A1", "A2", "B1", "B2", "C1", "C2"]
+        );
     }
 }
