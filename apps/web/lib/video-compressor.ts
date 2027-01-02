@@ -1,3 +1,5 @@
+import type { Conversion, InputTrack } from "mediabunny";
+
 export type CompressionPresetId = "smaller" | "balanced" | "quality";
 
 export type ResolutionLimitId = "original" | "1080" | "720" | "480";
@@ -131,6 +133,22 @@ export function getTargetBitrates({
 	);
 
 	return { video, audio: Math.round(audio) };
+}
+
+// iPhones can save the same sound as AAC and as spatial "apac", which browsers can't read. Either can be
+// the default track, so mediabunny's `tracks: "primary"` could keep the wrong one.
+export async function getLostTracks({
+	utilizedTracks,
+	discardedTracks,
+}: Pick<Conversion, "utilizedTracks" | "discardedTracks">) {
+	const lostTracks: InputTrack[] = [];
+	for (const { track } of discardedTracks) {
+		const isSpatialCopy =
+			(await track.getInternalCodecId()) === "apac" &&
+			utilizedTracks.some(({ type }) => type === "audio");
+		if (!isSpatialCopy) lostTracks.push(track);
+	}
+	return lostTracks;
 }
 
 export function formatFileSize(bytes: number) {

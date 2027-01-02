@@ -15,6 +15,7 @@ import {
 	formatFileSize,
 	getCompressedFileName,
 	getCompressionPreset,
+	getLostTracks,
 	getOutputDimensions,
 	getSizeReduction,
 	getTargetBitrates,
@@ -248,10 +249,9 @@ export const VideoCompressor = () => {
 				},
 			});
 
-			if (!conversion.isValid || conversion.discardedTracks.length > 0) {
-				const lostAudio = conversion.discardedTracks.some(
-					({ track }) => track.type === "audio",
-				);
+			const lostTracks = await getLostTracks(conversion);
+			if (!conversion.isValid || lostTracks.length > 0) {
+				const lostAudio = lostTracks.some((track) => track.type === "audio");
 				throw new Error(
 					lostAudio
 						? "Your browser can't encode this video's audio as MP4. Try the latest Chrome or Edge."
