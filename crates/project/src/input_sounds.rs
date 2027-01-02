@@ -3,8 +3,9 @@ use crate::{
     keyboard::{ClipWindow, clip_windows, held_output_time, is_modifier_key},
 };
 
-/// One recording clip's input, in its own time base: cursor clicks are in
-/// segment time, key presses are offset from it by `keyboard_offset_secs`.
+/// One recording clip's input, in its recording-epoch time base: both key
+/// presses and cursor clicks are offset from segment time by
+/// `keyboard_offset_secs`.
 #[derive(Clone, Copy)]
 pub struct InputSoundTake<'a> {
     pub keyboard: &'a KeyboardEvents,
@@ -388,8 +389,7 @@ impl<'a> ShownShortcuts<'a> {
                 held_output_time(
                     holds,
                     window.edited_start
-                        + (press.time_ms / 1000.0 - take.keyboard_offset_secs - clip.start)
-                            / clip.timescale,
+                        + (press.time_ms / 1000.0 - source_start).max(0.0) / clip.timescale,
                     false,
                 )
             };
@@ -530,7 +530,7 @@ pub fn input_sound_events(
         let to_output = |source_secs: f64| {
             held_output_time(
                 &holds,
-                window.edited_start + (source_secs - clip.start) / clip.timescale,
+                window.edited_start + (source_secs - clip.start).max(0.0) / clip.timescale,
                 false,
             )
         };
@@ -591,7 +591,7 @@ pub fn input_sound_events(
             }
         }
 
-        if clicks {
+        if clicks && take.keyboard_offset_secs.is_finite() {
             let presses = ordered_clicks[clip.recording_clip as usize].get_or_insert_with(|| {
                 let mut presses = take
                     .clicks
@@ -601,12 +601,14 @@ pub fn input_sound_events(
                 presses.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
                 presses
             });
-            let first = presses.partition_point(|click| click.time_ms / 1000.0 < clip.start);
-            let last = presses.partition_point(|click| click.time_ms / 1000.0 < clip.end);
+            let source_start = clip.start + take.keyboard_offset_secs;
+            let source_end = clip.end + take.keyboard_offset_secs;
+            let first = presses.partition_point(|click| click.time_ms / 1000.0 < source_start);
+            let last = presses.partition_point(|click| click.time_ms / 1000.0 < source_end);
             for &click in &presses[first..last.max(first)] {
                 // A clip that hides the cursor hides its clicks too, fading
                 // with the cursor at the ends of the hidden run.
-                let time = to_output(click.time_ms / 1000.0);
+                let time = to_output(click.time_ms / 1000.0 - take.keyboard_offset_secs);
                 // So does a style segment that hides it, and one that shows
                 // it over a hidden global cursor brings them back.
                 let visible = visibility

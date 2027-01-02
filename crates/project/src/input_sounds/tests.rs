@@ -147,9 +147,9 @@ fn presses_follow_cuts_speed_and_clip_order() {
         presses: vec![press("b", 1_500.0, true), press("b", 1_540.0, false)],
     };
     let first_clicks = [
-        click(1_000.0, true),
-        click(3_000.0, true),
-        click(5_000.0, true),
+        click((1.0 + offset) * 1000.0, true),
+        click((3.0 + offset) * 1000.0, true),
+        click((5.0 + offset) * 1000.0, true),
     ];
     let takes = [
         InputSoundTake {
@@ -185,9 +185,10 @@ fn presses_follow_cuts_speed_and_clip_order() {
 
     for event in &events {
         let (source, segment) = project.get_segment_time(event.time).unwrap();
-        let recorded = match (event.kind, segment.recording_clip) {
-            (InputSoundKind::Key { .. }, 0) => source + offset,
-            _ => source,
+        let recorded = if segment.recording_clip == 0 {
+            source + offset
+        } else {
+            source
         };
         let matches_input = takes[segment.recording_clip as usize]
             .keyboard
@@ -1187,4 +1188,75 @@ fn a_shift_shortcut_added_by_hand_sounds_once_per_key() {
         );
         assert_eq!(key_times(&events, false).len(), 2, "{typed}");
     }
+}
+
+#[test]
+fn click_sounds_apply_segment_offset_like_recorded_keys() {
+    let offset = 1.5;
+    let mut project = project(
+        serde_json::json!({
+            "segments": [
+                { "start": 0.0, "end": 4.0, "timescale": 1.0, "recordingSegment": 0 }
+            ],
+            "zoomSegments": []
+        }),
+        true,
+        true,
+    );
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 4.0)];
+    let keyboard = KeyboardEvents {
+        presses: vec![
+            press("a", (1.0 + offset) * 1000.0, true),
+            press("a", (1.04 + offset) * 1000.0, false),
+        ],
+    };
+    let clicks = [
+        click(500.0, true),
+        click((1.0 + offset) * 1000.0, true),
+        click((3.5 + offset) * 1000.0, true),
+    ];
+    let takes = [InputSoundTake {
+        keyboard: &keyboard,
+        keyboard_offset_secs: offset,
+        clicks: &clicks,
+    }];
+    let events = input_sound_events(&project, &takes);
+    let click_times: Vec<f64> = events
+        .iter()
+        .filter(|event| matches!(event.kind, InputSoundKind::Click { down: true }))
+        .map(|event| event.time)
+        .collect();
+    assert_eq!(click_times, vec![1.0, 3.5]);
+    assert_eq!(key_times(&events, true), vec![1.0]);
+}
+
+#[test]
+fn click_at_trimmed_clip_start_waits_for_opening_fullscreen_title() {
+    let project = project(
+        serde_json::json!({
+            "segments": [
+                { "start": 0.1, "end": 2.0, "timescale": 1.0, "recordingSegment": 0 }
+            ],
+            "zoomSegments": [],
+            "textSegments": [
+                { "start": 0.0, "end": 1.0, "layout": "fullscreen" }
+            ]
+        }),
+        false,
+        true,
+    );
+    let keyboard = KeyboardEvents::default();
+    let clicks = [click(600.0, true)];
+    let takes = [InputSoundTake {
+        keyboard: &keyboard,
+        keyboard_offset_secs: 0.5,
+        clicks: &clicks,
+    }];
+    let events = input_sound_events(&project, &takes);
+    assert_eq!(events.len(), 1);
+    assert!(
+        (events[0].time - 1.0).abs() < 1e-9,
+        "got {}",
+        events[0].time
+    );
 }
