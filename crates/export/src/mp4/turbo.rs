@@ -845,7 +845,12 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     }
 
     let output_path = base.output_path.clone();
-    let input_sounds = InputSounds::for_segments(&base.project_config, &base.segments);
+    let sampled = base.sample_timing.is_some();
+    let input_sounds = if sampled {
+        None
+    } else {
+        InputSounds::for_segments(&base.project_config, &base.segments)
+    };
     let mut streaming_audio = base
         .streaming_audio
         .take()
@@ -881,14 +886,20 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         })
     });
 
-    let audio_segments = get_audio_segments(&base.segments).await;
-    let music = load_music_tracks_uncached(&base.project_config, &base.project_path);
+    let (audio_segments, music) = if sampled {
+        (Vec::new(), cap_editor::MusicTracks::new())
+    } else {
+        (
+            get_audio_segments(&base.segments).await,
+            load_music_tracks_uncached(&base.project_config, &base.project_path),
+        )
+    };
     let has_recording_audio = audio_segments
         .first()
         .filter(|_| !base.project_config.audio.mute)
         .is_some();
     let audio = encode_audio_for_export(
-        base.sample_timing.is_some(),
+        sampled,
         has_recording_audio,
         !music.is_empty(),
         input_sounds.is_some(),
