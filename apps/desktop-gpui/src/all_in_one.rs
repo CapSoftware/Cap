@@ -859,13 +859,15 @@ pub fn text_hook(cx: &App) -> Option<TextHook> {
 /// a picker that never opened cannot turn a later Screenshot Area into one.
 const OPENING_GRACE: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
+    #[default]
     Closed,
     Opening(Instant),
     Open,
 }
 
+#[derive(Default)]
 struct Session {
     phase: Phase,
     /// A window picker waiting out its pause after the Window button.
@@ -885,6 +887,23 @@ struct Session {
 }
 
 impl Global for Session {}
+
+impl Session {
+    fn picker_changed(&mut self, area: bool, now: Instant) -> Option<u64> {
+        let previous = self.phase;
+        self.phase = next_phase(previous, area, now);
+        if matches!((previous, self.phase), (Phase::Opening(_), Phase::Open)) {
+            self.watch += 1;
+            Some(self.watch)
+        } else {
+            None
+        }
+    }
+
+    fn watching(&self, watch: u64) -> bool {
+        self.phase == Phase::Open && self.watch == watch
+    }
+}
 
 fn next_phase(phase: Phase, area: bool, now: Instant) -> Phase {
     match phase {
@@ -1067,12 +1086,11 @@ const DISPLAY_WATCH: Duration = Duration::from_millis(500);
 
 /// While the bar is up, a display plugged in or out (or moved, or rescaled)
 /// reopens it on the new layout, with the selection it had.
-fn watch_displays(cx: &mut App) {
-    let session = cx.global_mut::<Session>();
-    session.watch += 1;
-    let watch = session.watch;
-    let current =
-        move |cx: &App| active(cx) && cx.try_global::<Session>().is_some_and(|s| s.watch == watch);
+fn watch_displays(watch: u64, cx: &mut App) {
+    let current = move |cx: &App| {
+        cx.try_global::<Session>()
+            .is_some_and(|s| s.watching(watch))
+    };
     cx.spawn(async move |cx| {
         let layout =
             |cx: &gpui::AsyncApp| cx.background_executor().spawn(async { display_layout() });
@@ -1118,6 +1136,7 @@ pub fn overlay_on(
 }
 
 fn reopen(cx: &mut App) {
+    let mode = TargetSelect::global(cx).read(cx).recording_mode;
     let owner = selection_display(cx);
     let carried = owner.and_then(|owner| {
         overlay_on(&owner, cx)?
@@ -1129,7 +1148,7 @@ fn reopen(cx: &mut App) {
     crate::app_windows::close_target_overlays(cx);
     crate::capture_overlay::settle_next_freeze(cx);
     cx.global_mut::<Session>().carried = Some(carried);
-    start(false, cx);
+    start(Some(mode), cx);
 }
 
 /// The picker's global Escape reaches the HUD first: it closes an open device
@@ -1235,17 +1254,13 @@ pub fn open(cx: &mut App) {
         let observer = cx.observe(&select, |_, cx| {
             let area = picker_shows_area(cx);
             let session = cx.global_mut::<Session>();
-            session.phase = next_phase(session.phase, area, Instant::now());
+            if let Some(watch) = session.picker_changed(area, Instant::now()) {
+                watch_displays(watch, cx);
+            }
         });
         cx.set_global(Session {
-            phase: Phase::Closed,
-            window_pending: None,
-            window_reveal_at: None,
-            help: false,
-            owner: None,
-            carried: None,
-            watch: 0,
             _observer: Some(observer),
+            ..Session::default()
         });
     }
     // Timing harness: the glass backdrop's capture leaves the overlay out of
@@ -1256,12 +1271,11 @@ pub fn open(cx: &mut App) {
         crate::overlay_backdrop::set_disabled(true);
     }
     cx.global_mut::<Session>().carried = None;
-    start(true, cx);
+    start(None, cx);
 }
 
-/// `fresh` is a new open, which counts towards the help line's first opens;
-/// a reopen after a display change keeps the line as it was.
-fn start(fresh: bool, cx: &mut App) {
+fn start(resume_mode: Option<Mode>, cx: &mut App) {
+    let fresh = resume_mode.is_none();
     let session = cx.global_mut::<Session>();
     session.window_pending = None;
     session.window_reveal_at = None;
@@ -1275,15 +1289,17 @@ fn start(fresh: bool, cx: &mut App) {
         cx.global_mut::<Session>().help = help;
     }
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
-    let mode = saved_mode(cx);
+    let mode = opening_mode(resume_mode, cx);
     tracing::info!(fresh, mode = mode.panel_title(), "All-In-One opened");
     crate::app_windows::arm_picker(TargetType::Area, mode, cx);
     #[cfg(target_os = "macos")]
     take_keyboard(cx);
-    watch_displays(cx);
 }
 
-fn saved_mode(cx: &App) -> Mode {
+fn opening_mode(resume_mode: Option<Mode>, cx: &App) -> Mode {
+    if let Some(mode) = resume_mode {
+        return mode;
+    }
     cx.try_global::<crate::app_windows::AppWindows>()
         .and_then(|windows| windows.main.read(cx).ok())
         .map_or_else(Mode::from_store, |main| main.mode())
@@ -1294,7 +1310,9 @@ pub fn switch_mode(mode: Mode, cx: &mut App) {
     if before == mode || !active(cx) {
         return;
     }
-    crate::app_windows::set_recording_mode(mode, cx);
+    if !crate::app_windows::try_set_recording_mode(mode, cx) {
+        return;
+    }
     if mode == Mode::Screenshot && crate::capture_overlay::needs_screenshot_reopen(cx) {
         reopen(cx);
         return;
@@ -1987,6 +2005,63 @@ mod tests {
         assert_eq!(ratio_in(&section), None);
         section.insert(RATIO_KEY.into(), serde_json::json!([7, 3]));
         assert_eq!(ratio_in(&section), None);
+    }
+
+    #[gpui::test]
+    fn a_display_change_keeps_the_picker_mode_until_a_fresh_open(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        cx.update(|cx| {
+            for preferred in CAPTURE_MODES {
+                assert!(preferred.save_for_onboarding());
+                for active in CAPTURE_MODES {
+                    assert_eq!(opening_mode(Some(active), cx), active);
+                }
+                assert_eq!(opening_mode(None, cx), preferred);
+            }
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn cancelling_permission_does_not_adopt_the_next_area_picker(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let start = Instant::now();
+            cx.set_global(Session {
+                phase: Phase::Opening(start),
+                ..Session::default()
+            });
+            end(cx);
+            let session = cx.global_mut::<Session>();
+            assert_eq!(session.picker_changed(false, start), None);
+            assert_eq!(
+                session.picker_changed(true, start + OPENING_GRACE * 2),
+                None
+            );
+            assert_eq!(session.phase, Phase::Closed);
+        });
+    }
+
+    #[test]
+    fn display_watching_waits_for_the_picker_even_after_a_slow_permission_prompt() {
+        let start = Instant::now();
+        let mut session = Session {
+            phase: Phase::Opening(start),
+            ..Session::default()
+        };
+        assert_eq!(session.picker_changed(false, start), None);
+        assert!(!session.watching(session.watch));
+
+        let ready = start + OPENING_GRACE * 2;
+        let watch = session.picker_changed(true, ready).unwrap();
+        assert!(session.watching(watch));
+        assert_eq!(session.picker_changed(true, ready), None);
+
+        session.phase = Phase::Opening(ready);
+        assert!(!session.watching(watch));
+        let next = session.picker_changed(true, ready).unwrap();
+        assert!(!session.watching(watch));
+        assert!(session.watching(next));
     }
 
     #[test]

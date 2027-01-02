@@ -33,11 +33,19 @@ pub const ONBOARDING_HEADER_HEIGHT: f32 = 36.;
 
 const TOGGLE_HORIZONTAL_PADDING: f32 = 48.;
 const TOGGLE_CIRCLE_SIZE: f32 = 80.;
-const TOGGLE_CIRCLE_GAP: f32 = 112.;
 const TOGGLE_PILL_PADDING: f32 = 16.;
 const TOGGLE_LABEL_WIDTH: f32 = 184.;
 const TOGGLE_LABEL_GAP: f32 = 8.;
 const TOGGLE_LABEL_FONT_SIZE: f32 = 13.;
+const TOGGLE_NOTE_FONT_SIZE: f32 = 12.;
+const TOGGLE_NOTE_LINE_HEIGHT: f32 = 16.;
+
+fn toggle_dimensions(width: f32) -> (f32, f32, f32) {
+    let column = ((width - 2. * TOGGLE_HORIZONTAL_PADDING - 2. * TOGGLE_LABEL_GAP) / 3.)
+        .clamp(1., TOGGLE_LABEL_WIDTH);
+    let circle = TOGGLE_CIRCLE_SIZE.min(column);
+    (column, circle, column + TOGGLE_LABEL_GAP - circle)
+}
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const REQUEST_GRACE: Duration = Duration::from_secs(2);
@@ -195,7 +203,6 @@ impl Step {
                 12250,
             )),
             Self::Screenshot => Some((&[200, 700, 1400, 2600, 3400, 3900, 4900, 5900, 6700], 8000)),
-            Self::Toggle => Some((&[2500, 5000], 7500)),
             _ => None,
         }
     }
@@ -206,6 +213,7 @@ pub(crate) struct ModeDetail {
     pub(crate) title: fn() -> &'static str,
     pub(crate) tagline: fn() -> &'static str,
     description: fn() -> &'static str,
+    choice: fn() -> &'static str,
     icon: &'static str,
     pub(crate) features: [fn() -> &'static str; 4],
 }
@@ -224,6 +232,7 @@ static MODES: [ModeDetail; 3] = [
         title: tr::onboarding::modes::instant::title,
         tagline: tr::onboarding::modes::instant::tagline,
         description: tr::onboarding::modes::instant::description,
+        choice: tr::onboarding::toggle::instant,
         icon: "icons/instant.svg",
         features: [
             tr::onboarding::modes::instant::feature_1,
@@ -237,6 +246,7 @@ static MODES: [ModeDetail; 3] = [
         title: tr::onboarding::modes::studio::title,
         tagline: tr::onboarding::modes::studio::tagline,
         description: tr::onboarding::modes::studio::description,
+        choice: tr::onboarding::toggle::studio,
         icon: "icons/film-cut.svg",
         features: [
             tr::onboarding::modes::studio::feature_1,
@@ -250,6 +260,7 @@ static MODES: [ModeDetail; 3] = [
         title: tr::onboarding::modes::screenshot::title,
         tagline: tr::onboarding::modes::screenshot::tagline,
         description: tr::onboarding::modes::screenshot::description,
+        choice: tr::onboarding::toggle::screenshot,
         icon: "icons/screenshot.svg",
         features: [
             tr::onboarding::modes::screenshot::feature_1,
@@ -311,12 +322,13 @@ pub struct OnboardingWindow {
     demo_task: Option<gpui::Task<()>>,
     demo_phase: usize,
     demo_cycle: usize,
-    chosen_mode: Option<usize>,
+    mode_choice: ModeChoice,
+    mode_save_failed: bool,
     step_revision: usize,
     transition_direction: f32,
     faq_open: [bool; FAQ.len()],
     error: Option<String>,
-    focus: FocusHandle,
+    focus: OnboardingFocus,
     stage: stage::StageState,
     step_at: std::time::Instant,
     open_at_login: bool,
@@ -369,12 +381,15 @@ impl OnboardingWindow {
             demo_task: None,
             demo_phase: 0,
             demo_cycle: 0,
-            chosen_mode: None,
+            mode_save_failed: false,
+            mode_choice: ModeChoice {
+                selected: ModeChoice::saved(cx),
+            },
             step_revision: 0,
             transition_direction: 1.,
             faq_open: [false; FAQ.len()],
             error: None,
-            focus: cx.focus_handle(),
+            focus: OnboardingFocus::new(cx),
             stage: stage::StageState::new(granted),
             step_at: std::time::Instant::now(),
             open_at_login: false,
@@ -383,7 +398,10 @@ impl OnboardingWindow {
         };
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             this.animated = window.is_window_active();
-            this.screenshot_tool_status.on_window_activation(this.animated);
+            this.screenshot_tool_status
+                .on_window_activation(this.animated);
+            this.mode_choice
+                .on_window_activation(this.animated, this.step, || ModeChoice::saved(cx));
             if this.animated {
                 if this.permissions_visible() {
                     this.refresh_permissions(window, cx);
@@ -419,7 +437,7 @@ impl OnboardingWindow {
     }
 
     pub fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        window.focus(&self.focus.root, cx);
     }
 
     fn permissions_visible(&self) -> bool {
@@ -523,7 +541,7 @@ impl OnboardingWindow {
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
-        if !self.state.necessary_granted() {
+        if !self.state.necessary_granted() || !self.accept_starting_mode(cx) {
             return;
         }
         if !store::set_has_completed_onboarding(true) || !store::set_has_completed_startup(true) {
@@ -602,7 +620,9 @@ impl OnboardingWindow {
         self.demo_task = None;
         self.demo_phase = 0;
         self.demo_cycle = 0;
-        self.chosen_mode = None;
+        self.mode_choice
+            .on_step_entered(step, || ModeChoice::saved(cx));
+        self.mode_save_failed = false;
         self.screenshot_tool_status.on_step_entered(step);
         self.focus_root(window, cx);
         if self.permissions_visible() {
@@ -629,6 +649,7 @@ impl OnboardingWindow {
         } else if let Some(next) = self
             .step
             .next(self.permissions_only, self.state.necessary_granted())
+            && self.accept_starting_mode(cx)
         {
             self.go_to(next, window, cx);
         }
@@ -652,10 +673,23 @@ impl OnboardingWindow {
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
         }
+        if ignore_held_key(event, window, cx) {
+            return;
+        }
         if self.welcome {
             if key.key == "enter" {
                 cx.stop_propagation();
                 self.continue_from_welcome(window, cx);
+            }
+            return;
+        }
+        if self.step == Step::Toggle && matches!(key.key.as_str(), "tab" | "enter" | "space") {
+            match self.focus.mode_key(key, window, cx) {
+                Some(ModeAction::Choose(mode)) => {
+                    self.choose_mode(mode, cx);
+                }
+                Some(ModeAction::Continue) => self.next(window, cx),
+                None => {}
             }
             return;
         }
@@ -669,11 +703,7 @@ impl OnboardingWindow {
     }
 
     fn arm_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.welcome
-            || !window.is_window_active()
-            || self.demo_task.is_some()
-            || self.chosen_mode.is_some()
-        {
+        if self.welcome || !window.is_window_active() || self.demo_task.is_some() {
             return;
         }
         let Some((timings, cycle)) = self.step.demo_timing() else {
@@ -952,6 +982,119 @@ impl ScreenshotToolCache {
 
     fn cached(&self) -> Option<ScreenshotToolStatus> {
         self.status
+    }
+}
+
+fn ignore_held_key(event: &KeyDownEvent, window: &mut Window, cx: &mut gpui::App) -> bool {
+    if event.is_held
+        && matches!(
+            event.keystroke.key.as_str(),
+            "enter" | "space" | "left" | "right"
+        )
+    {
+        window.prevent_default();
+        cx.stop_propagation();
+        return true;
+    }
+    false
+}
+
+struct OnboardingFocus {
+    root: FocusHandle,
+    modes: [FocusHandle; 3],
+    next: FocusHandle,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ModeAction {
+    Choose(Mode),
+    Continue,
+}
+
+impl OnboardingFocus {
+    fn new(cx: &gpui::App) -> Self {
+        Self {
+            root: cx.focus_handle(),
+            modes: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            next: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    fn step_ring(&self, window: &Window) -> Option<Div> {
+        (self.root.is_focused(window) && window.last_input_was_keyboard()).then(|| {
+            div()
+                .debug_selector(|| "onboarding-step-ring".into())
+                .absolute()
+                .inset_0()
+                .rounded(px(16.))
+                .border_2()
+                .border_color(rgb(Theme::SETTINGS_ACCENT))
+        })
+    }
+
+    fn mode_key(
+        &self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Option<ModeAction> {
+        let action = if key.key == "tab" {
+            if key.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            None
+        } else if let Some(index) = self.modes.iter().position(|mode| mode.is_focused(window)) {
+            Some(ModeAction::Choose(MODES[index].mode))
+        } else if key.key == "enter"
+            && (self.root.is_focused(window) || self.next.is_focused(window))
+        {
+            Some(ModeAction::Continue)
+        } else {
+            return None;
+        };
+        window.prevent_default();
+        cx.stop_propagation();
+        action
+    }
+}
+
+struct ModeChoice {
+    selected: Mode,
+}
+
+impl ModeChoice {
+    fn saved(cx: &gpui::App) -> Mode {
+        if let Some(mode) = Mode::saved() {
+            return mode;
+        }
+        cx.try_global::<crate::app_windows::AppWindows>()
+            .and_then(|windows| windows.main.read(cx).ok())
+            .map(|main| main.mode())
+            .unwrap_or(Mode::Instant)
+    }
+
+    fn on_step_entered(&mut self, step: Step, saved: impl FnOnce() -> Mode) {
+        if step == Step::Toggle {
+            self.selected = saved();
+        }
+    }
+
+    fn on_window_activation(&mut self, active: bool, step: Step, saved: impl FnOnce() -> Mode) {
+        if active {
+            self.on_step_entered(step, saved);
+        }
+    }
+
+    fn pending_mode(&self, preferred: Mode) -> Option<Mode> {
+        (preferred != self.selected).then_some(self.selected)
+    }
+
+    fn sync(&mut self, requested: Mode, applied: bool) {
+        if applied {
+            self.selected = requested;
+        }
     }
 }
 
@@ -1712,20 +1855,42 @@ impl OnboardingWindow {
         }
     }
 
-    fn choose_mode(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(mode) = MODES.get(index) else {
-            return;
+    fn accept_starting_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.step != Step::Toggle {
+            return true;
+        }
+        let main = cx.global::<crate::app_windows::AppWindows>().main;
+        let pending = match main.read(cx) {
+            Ok(view) => self.mode_choice.pending_mode(view.mode()),
+            Err(_) => Some(self.mode_choice.selected),
         };
-        self.chosen_mode = Some(index);
-        self.demo_task = None;
-        let mode = mode.mode;
-        cx.defer(move |cx| crate::app_windows::set_recording_mode(mode, cx));
-        cx.notify();
+        let Some(mode) = pending else {
+            return true;
+        };
+        self.choose_mode(mode, cx)
     }
 
-    fn render_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
+        let main = cx.global::<crate::app_windows::AppWindows>().main;
+        let applied = main
+            .update(cx, |view, _, cx| view.try_set_starting_mode(mode, cx))
+            .unwrap_or(false);
+        self.mode_changed(mode, applied, cx);
+        applied
+    }
+
+    pub(crate) fn mode_changed(&mut self, requested: Mode, applied: bool, cx: &mut Context<Self>) {
+        if self.step == Step::Toggle {
+            self.mode_choice.sync(requested, applied);
+            self.mode_save_failed = !applied;
+            cx.notify();
+        }
+    }
+
+    fn render_toggle(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (column, circle, circle_gap) = toggle_dimensions(width);
         let theme = self.theme;
-        let active = self.chosen_mode.unwrap_or(self.demo_phase % MODES.len());
+        let selected = self.mode_choice.selected;
         div()
             .flex()
             .flex_col()
@@ -1748,21 +1913,23 @@ impl OnboardingWindow {
                         self.paper_card()
                             .rounded_full()
                             .flex()
-                            .gap(px(TOGGLE_CIRCLE_GAP))
+                            .gap(px(circle_gap))
                             .p(px(TOGGLE_PILL_PADDING))
                             .children(MODES.iter().enumerate().map(|(index, mode)| {
+                                let active = mode.mode == selected;
                                 div()
                                     .id(("onboarding-mode", index))
-                                    .tab_index(0)
-                                    .size(px(TOGGLE_CIRCLE_SIZE))
+                                    .track_focus(&self.focus.modes[index])
+                                    .map(crate::ui::keyboard_nav::ring)
+                                    .role(gpui::Role::Button)
+                                    .aria_label((mode.title)())
+                                    .aria_description((mode.choice)())
+                                    .aria_selected(active)
+                                    .size(px(circle))
                                     .rounded_full()
                                     .border_2()
-                                    .border_color(if active == index {
-                                        theme.blue_9
-                                    } else {
-                                        theme.gray_5
-                                    })
-                                    .bg(if active == index {
+                                    .border_color(if active { theme.blue_9 } else { theme.gray_5 })
+                                    .bg(if active {
                                         theme.body_fill(7)
                                     } else if theme.is_dark() {
                                         theme.body_fill(3)
@@ -1775,42 +1942,63 @@ impl OnboardingWindow {
                                     .items_center()
                                     .justify_center()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.choose_mode(index, cx)
+                                        this.choose_mode(mode.mode, cx);
                                     }))
                                     .child(
                                         glyph(
                                             mode.icon,
-                                            if active == index { 35. } else { 32. },
+                                            if active { 35. } else { 32. },
                                             theme.gray_12,
                                         )
-                                        .opacity(if active == index { 1. } else { 0.5 }),
+                                        .opacity(if active { 1. } else { 0.5 }),
                                     )
                             })),
                     )
                     .child(div().flex().gap(px(TOGGLE_LABEL_GAP)).children(
                         MODES.iter().enumerate().map(|(index, mode)| {
-                            copy(
-                                (mode.title)(),
-                                TOGGLE_LABEL_FONT_SIZE,
-                                if active == index {
-                                    theme.gray_12
-                                } else {
-                                    theme.gray_9
-                                },
-                            )
-                            .w(px(TOGGLE_LABEL_WIDTH))
-                            .flex_shrink_0()
-                            .text_center()
-                            .whitespace_nowrap()
-                            .font_weight(FontWeight::MEDIUM)
-                            .id(("onboarding-mode-label", index))
-                            .cursor_pointer()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.choose_mode(index, cx)),
-                            )
+                            div()
+                                .id(("onboarding-mode-label", index))
+                                .w(px(column))
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(4.))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_mode(mode.mode, cx);
+                                }))
+                                .child(
+                                    copy(
+                                        (mode.title)(),
+                                        TOGGLE_LABEL_FONT_SIZE,
+                                        if mode.mode == selected {
+                                            theme.gray_12
+                                        } else {
+                                            theme.gray_9
+                                        },
+                                    )
+                                    .w_full()
+                                    .text_center()
+                                    .font_weight(FontWeight::MEDIUM),
+                                )
+                                .child(
+                                    copy((mode.choice)(), TOGGLE_NOTE_FONT_SIZE, theme.gray_10)
+                                        .w_full()
+                                        .text_center()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .line_height(px(TOGGLE_NOTE_LINE_HEIGHT)),
+                                )
                         }),
                     )),
             )
+            .when(self.mode_save_failed, |step| {
+                step.child(copy(
+                    tr::onboarding::error::save_progress(),
+                    12.,
+                    stage::Paper::new(&theme).red,
+                ))
+            })
             .into_any_element()
     }
 
@@ -2136,7 +2324,8 @@ impl OnboardingWindow {
                             div().flex().flex_col().items_end().gap(px(8.)).child(
                                 div()
                                     .id("onboarding-continue")
-                                    .tab_index(0)
+                                    .track_focus(&self.focus.next)
+                                    .map(crate::ui::keyboard_nav::ring)
                                     .h(px(46.))
                                     .px(px(26.))
                                     .rounded_full()
@@ -3163,7 +3352,7 @@ impl Render for OnboardingWindow {
             Step::Instant => self.render_detail(0, cx),
             Step::Studio => self.render_detail(1, cx),
             Step::Screenshot => self.render_detail(2, cx),
-            Step::Toggle => self.render_toggle(cx),
+            Step::Toggle => self.render_toggle(width, cx),
             Step::Shortcuts => self.render_shortcuts(),
             Step::Faq => self.render_faq(cx),
         };
@@ -3212,7 +3401,7 @@ impl Render for OnboardingWindow {
                 div()
                     .id("onboarding-close")
                     .group("onboarding-close")
-                    .tab_index(0)
+                    .map(crate::ui::keyboard_nav::stop)
                     .size(px(14.))
                     .ml(px(12.))
                     .rounded_full()
@@ -3258,9 +3447,11 @@ impl Render for OnboardingWindow {
                         .child(self.render_navigation(cx)),
                 )
             });
+        let choosing_mode = !self.welcome && self.step == Step::Toggle;
+        let header = header.when(choosing_mode, |header| header.tab_group());
         let root = div()
             .id("onboarding")
-            .track_focus(&self.focus)
+            .track_focus(&self.focus.root.clone().tab_stop(choosing_mode))
             .key_context("OnboardingWindow")
             .capture_key_down(cx.listener(Self::on_key))
             .relative()
@@ -3286,7 +3477,13 @@ impl Render for OnboardingWindow {
             .child(self.render_welcome(width, full_height, cx))
             .child(header.absolute().top_0().left_0().right_0())
         } else {
-            root.flex().flex_col().child(header).child(body)
+            root.flex()
+                .flex_col()
+                .child(header)
+                .child(body)
+                .when(choosing_mode, |root| {
+                    root.children(self.focus.step_ring(window))
+                })
         }
     }
 }
@@ -3523,40 +3720,23 @@ mod tests {
         assert!(!instant_no_draw.contains(&("icons/flag.svg", 20.)));
     }
 
-    #[test]
-    fn toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line() {
-        let circle_pitch = TOGGLE_CIRCLE_SIZE + TOGGLE_CIRCLE_GAP;
-        let label_pitch = TOGGLE_LABEL_WIDTH + TOGGLE_LABEL_GAP;
-        assert_eq!(circle_pitch, label_pitch);
-
-        let content_width = ONBOARDING_WIDTH - 2. * TOGGLE_HORIZONTAL_PADDING;
-        let count = MODES.len() as f32;
-        let pill_width = count * TOGGLE_CIRCLE_SIZE
-            + (count - 1.) * TOGGLE_CIRCLE_GAP
-            + 2. * TOGGLE_PILL_PADDING;
-        let label_row_width = count * TOGGLE_LABEL_WIDTH + (count - 1.) * TOGGLE_LABEL_GAP;
-        assert!(pill_width <= content_width);
-        assert!(label_row_width <= content_width);
-
+    fn geist_medium_width() -> impl FnMut(&str, f32) -> f32 {
         use cosmic_text::{
             Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, fontdb::Database,
         };
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
         let mut database = Database::new();
         for name in ["Geist.ttf", "Geist-Medium.ttf"] {
-            database.load_font_data(std::fs::read(root.join("assets/fonts").join(name)).unwrap());
+            database.load_font_data(std::fs::read(fonts.join(name)).unwrap());
         }
         let mut system = FontSystem::new_with_locale_and_db("en-US".into(), database);
-        let attrs = Attrs::new()
-            .family(Family::Name("Geist"))
-            .weight(Weight::MEDIUM);
 
-        let mut measure = |text: &str| -> f32 {
-            let mut buffer = Buffer::new(
-                &mut system,
-                Metrics::new(TOGGLE_LABEL_FONT_SIZE, TOGGLE_LABEL_FONT_SIZE * 1.25),
-            );
+        move |text, size| {
+            let attrs = Attrs::new()
+                .family(Family::Name("Geist"))
+                .weight(Weight::MEDIUM);
+            let mut buffer = Buffer::new(&mut system, Metrics::new(size, size * 1.25));
             buffer.set_size(&mut system, None, None);
             buffer.set_text(&mut system, text, &attrs, Shaping::Advanced);
             buffer.shape_until_scroll(&mut system, false);
@@ -3589,13 +3769,31 @@ mod tests {
                                     _ => 1.,
                                 })
                                 .sum::<f32>()
-                                * TOGGLE_LABEL_FONT_SIZE;
+                                * size;
                         }
                     }
                     width
                 })
                 .fold(0., f32::max)
-        };
+        }
+    }
+
+    #[test]
+    fn toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line() {
+        let (_, circle, gap) = toggle_dimensions(ONBOARDING_WIDTH);
+        let circle_pitch = circle + gap;
+        let label_pitch = TOGGLE_LABEL_WIDTH + TOGGLE_LABEL_GAP;
+        assert_eq!(circle_pitch, label_pitch);
+
+        let content_width = ONBOARDING_WIDTH - 2. * TOGGLE_HORIZONTAL_PADDING;
+        let count = MODES.len() as f32;
+        let pill_width = count * TOGGLE_CIRCLE_SIZE + (count - 1.) * gap + 2. * TOGGLE_PILL_PADDING;
+        let label_row_width = count * TOGGLE_LABEL_WIDTH + (count - 1.) * TOGGLE_LABEL_GAP;
+        assert!(pill_width <= content_width);
+        assert!(label_row_width <= content_width);
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut measure = geist_medium_width();
 
         let sections = [
             "[onboarding.modes.instant]",
@@ -3620,7 +3818,7 @@ mod tests {
                     && let Some(raw) = trimmed.strip_prefix("title = ")
                 {
                     let title: String = serde_json::from_str(raw).unwrap();
-                    let width = measure(&title);
+                    let width = measure(&title, TOGGLE_LABEL_FONT_SIZE);
                     assert!(
                         width < TOGGLE_LABEL_WIDTH,
                         "{} {section} {title:?} measured {width:.1}px >= {TOGGLE_LABEL_WIDTH}px",
@@ -3629,7 +3827,328 @@ mod tests {
                     checked += 1;
                 }
             }
-            assert_eq!(checked, sections.len(), "missing mode titles in {}", locale.code());
+            assert_eq!(
+                checked,
+                sections.len(),
+                "missing mode titles in {}",
+                locale.code()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn mode_step_keyboard_navigation_includes_the_window_buttons(cx: &mut gpui::TestAppContext) {
+        struct ModeStep {
+            focus: OnboardingFocus,
+            actions: Vec<ModeAction>,
+        }
+
+        impl Render for ModeStep {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .relative()
+                    .size_full()
+                    .track_focus(&self.focus.root.clone().tab_stop(true))
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if !ignore_held_key(event, window, cx)
+                            && let Some(action) = this.focus.mode_key(&event.keystroke, window, cx)
+                        {
+                            this.actions.push(action);
+                        }
+                    }))
+                    .child(div().tab_group().child(crate::ui::windows_caption_controls(
+                        Theme::light(),
+                        true,
+                        false,
+                        true,
+                        false,
+                    )))
+                    .children(self.focus.modes.iter().map(|mode| div().track_focus(mode)))
+                    .child(div().id("continue").track_focus(&self.focus.next).on_click(
+                        cx.listener(|this, _, _, _| this.actions.push(ModeAction::Continue)),
+                    ))
+                    .children(self.focus.step_ring(window))
+            }
+        }
+
+        let (step, visual) = cx.add_window_view(|window, cx| {
+            let focus = OnboardingFocus::new(cx);
+            window.focus(&focus.root, cx);
+            ModeStep {
+                focus,
+                actions: Vec::new(),
+            }
+        });
+        let draw = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        };
+        draw(visual);
+        let mut press = |key: &str| {
+            visual.simulate_keystrokes(key);
+            if matches!(key, "enter" | "space") {
+                visual.simulate_event(KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                });
+            }
+            visual.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            draw(visual);
+            let ring = visual.debug_bounds("onboarding-step-ring");
+            visual.update(|window, cx| {
+                let root = &step.read(cx).focus.root;
+                assert_eq!(ring.is_some(), root.is_focused(window));
+                window.focused(cx).unwrap()
+            })
+        };
+        let instant = press("tab");
+        let root = press("shift-tab");
+        press("enter");
+        assert_eq!(press("tab"), instant);
+        press("enter");
+        let studio = press("tab");
+        press("space");
+        let screenshot = press("tab");
+        let next = press("tab");
+        press("enter");
+        let minimize = press("tab");
+        let close = press("tab");
+        assert_ne!(minimize, close);
+        assert_eq!(press("tab"), root);
+        for expected in [close, minimize, next, screenshot, studio, instant, root] {
+            assert_eq!(press("shift-tab"), expected);
+        }
+        visual.update(|_, cx| {
+            assert_eq!(
+                step.read(cx).actions,
+                [
+                    ModeAction::Continue,
+                    ModeAction::Choose(Mode::Instant),
+                    ModeAction::Choose(Mode::Studio),
+                    ModeAction::Continue,
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn mode_choice_columns_fit_a_scaled_display() {
+        for width in [328., 508., 540., ONBOARDING_WIDTH] {
+            let (column, circle, gap) = toggle_dimensions(width);
+            assert_eq!(circle + gap, column + TOGGLE_LABEL_GAP);
+            assert!(3. * column + 2. * TOGGLE_LABEL_GAP <= width - 2. * TOGGLE_HORIZONTAL_PADDING);
+        }
+        assert_eq!(toggle_dimensions(ONBOARDING_WIDTH).0, TOGGLE_LABEL_WIDTH);
+    }
+
+    #[test]
+    fn failed_or_blocked_mode_changes_keep_the_saved_choice_and_can_retry() {
+        let mut choice = ModeChoice {
+            selected: Mode::Instant,
+        };
+        choice.sync(Mode::Studio, false);
+        assert_eq!(choice.selected, Mode::Instant);
+        choice.sync(Mode::Studio, true);
+        assert_eq!(choice.selected, Mode::Studio);
+        choice.sync(Mode::Screenshot, false);
+        assert_eq!(choice.selected, Mode::Studio);
+    }
+
+    #[gpui::test]
+    fn mode_choice_shows_the_saved_mode_on_entry_and_after_back_and_forward(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        store::set_test_tauri_store_path(Some(dir.path().join("store")));
+
+        let saved = || cx.update(|cx| ModeChoice::saved(cx));
+        assert_eq!(Mode::saved(), Some(Mode::Instant));
+        assert!(Mode::Instant.save_for_onboarding());
+        assert!(!dir.path().join("store").exists());
+        let mut choice = ModeChoice { selected: saved() };
+        assert_eq!(choice.selected, Mode::Instant);
+        assert_eq!(choice.pending_mode(Mode::Studio), Some(Mode::Instant));
+        assert_eq!(choice.pending_mode(Mode::Instant), None);
+
+        let no_mode = br#"{ "recording_settings": { "microphoneOff": true } }"#;
+        std::fs::write(dir.path().join("store"), no_mode).unwrap();
+        assert_eq!(Mode::saved(), Some(Mode::Instant));
+        choice.selected = Mode::Studio;
+        choice.on_step_entered(Step::Toggle, saved);
+        assert_eq!(choice.pending_mode(Mode::Studio), Some(Mode::Instant));
+        assert_eq!(std::fs::read(dir.path().join("store")).unwrap(), no_mode);
+
+        let original = br#"{ "recording_settings": { "mode": "studio" } }"#;
+        std::fs::write(dir.path().join("store"), original).unwrap();
+        assert!(Mode::Studio.save_for_onboarding());
+        assert_eq!(std::fs::read(dir.path().join("store")).unwrap(), original);
+        choice.on_step_entered(Step::Toggle, saved);
+        assert_eq!(choice.selected, Mode::Studio);
+
+        store::set_test_tauri_store_path(Some(dir.path().to_path_buf()));
+        assert_eq!(Mode::saved(), None);
+        assert!(!Mode::Instant.save_for_onboarding());
+        choice.sync(Mode::Screenshot, Mode::Screenshot.save_for_onboarding());
+        assert_eq!(choice.selected, Mode::Studio);
+        store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        choice.sync(Mode::Screenshot, Mode::Screenshot.save_for_onboarding());
+        assert_eq!(choice.selected, Mode::Screenshot);
+        assert_eq!(choice.pending_mode(Mode::Screenshot), None);
+        assert_eq!(choice.pending_mode(Mode::Studio), Some(Mode::Screenshot));
+        for step in [
+            Step::Screenshot,
+            Step::Toggle,
+            Step::Shortcuts,
+            Step::Toggle,
+        ] {
+            choice.on_step_entered(step, saved);
+            assert_eq!(choice.selected, Mode::Screenshot);
+        }
+
+        assert!(store::set_recording_mode_slug("unknown"));
+        choice.on_step_entered(Step::Toggle, saved);
+        assert_eq!(choice.selected, Mode::Instant);
+
+        store::set_test_tauri_store_path(None);
+    }
+
+    #[test]
+    fn mode_choice_drops_an_unsaved_pick_and_reads_the_saved_mode_only_on_its_step() {
+        let mut reads = 0usize;
+        let mut choice = ModeChoice {
+            selected: Mode::Instant,
+        };
+
+        choice.sync(Mode::Screenshot, true);
+        for step in Step::ALL {
+            if step == Step::Toggle {
+                continue;
+            }
+            choice.on_step_entered(step, || {
+                reads += 1;
+                Mode::Studio
+            });
+            choice.on_window_activation(true, step, || {
+                reads += 1;
+                Mode::Studio
+            });
+        }
+        choice.on_window_activation(false, Step::Toggle, || {
+            reads += 1;
+            Mode::Studio
+        });
+        assert_eq!((choice.selected, reads), (Mode::Screenshot, 0));
+
+        choice.on_step_entered(Step::Toggle, || {
+            reads += 1;
+            Mode::Studio
+        });
+        assert_eq!((choice.selected, reads), (Mode::Studio, 1));
+
+        choice.sync(Mode::Screenshot, true);
+        choice.on_window_activation(true, Step::Toggle, || {
+            reads += 1;
+            Mode::Instant
+        });
+        assert_eq!((choice.selected, reads), (Mode::Instant, 2));
+    }
+
+    #[test]
+    fn mode_choice_step_runs_no_demo_and_each_mode_keeps_its_own_demo_and_note() {
+        assert_eq!(Step::Toggle.demo_timing(), None);
+        for step in [Step::Instant, Step::Studio, Step::Screenshot] {
+            assert!(step.demo_timing().is_some());
+        }
+
+        for (mode, note) in [
+            (Mode::Instant, tr::onboarding::toggle::instant()),
+            (Mode::Studio, tr::onboarding::toggle::studio()),
+            (Mode::Screenshot, tr::onboarding::toggle::screenshot()),
+        ] {
+            assert_eq!((mode_detail(mode).choice)(), note);
+        }
+    }
+
+    #[test]
+    fn mode_choice_notes_wrap_within_three_lines_of_their_column_in_all_locales() {
+        const LINES: usize = 3;
+        let limit = TOGGLE_LABEL_WIDTH * 0.95;
+        let mut measure = geist_medium_width();
+        let mut lines_of = |text: &str| -> usize {
+            let mut pieces: Vec<String> = Vec::new();
+            for word in text.split(' ') {
+                let mut current = String::new();
+                for ch in word.chars() {
+                    if matches!(ch, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}') {
+                        if !current.is_empty() {
+                            pieces.push(std::mem::take(&mut current));
+                        }
+                        pieces.push(ch.to_string());
+                    } else {
+                        current.push(ch);
+                    }
+                }
+                if !current.is_empty() {
+                    pieces.push(current);
+                }
+                pieces.push(" ".into());
+            }
+            let (mut lines, mut line) = (1, String::new());
+            for piece in pieces {
+                let candidate = format!("{line}{piece}");
+                if measure(candidate.trim_end(), TOGGLE_NOTE_FONT_SIZE) > limit
+                    && !line.trim().is_empty()
+                {
+                    lines += 1;
+                    line = piece.trim_start().to_string();
+                } else {
+                    line = candidate;
+                }
+            }
+            lines
+        };
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let notes = ["instant", "screenshot", "studio"];
+        for locale in crate::i18n::Locale::ALL {
+            let path = root.join(format!("locales/{}.toml", locale.code()));
+            if !path.exists() {
+                continue;
+            }
+            let catalog = std::fs::read_to_string(&path).unwrap();
+            let mut inside = false;
+            let mut checked = 0usize;
+            for line in catalog.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    inside = trimmed == "[onboarding.toggle]";
+                    continue;
+                }
+                if inside
+                    && let Some((key, raw)) = trimmed.split_once(" = ")
+                    && notes.contains(&key)
+                {
+                    let note: String = serde_json::from_str(raw).unwrap();
+                    let lines = lines_of(&note);
+                    assert!(
+                        lines <= LINES,
+                        "{} onboarding.toggle.{key} {note:?} wraps to {lines} lines",
+                        locale.code()
+                    );
+                    checked += 1;
+                }
+            }
+            assert_eq!(
+                checked,
+                notes.len(),
+                "missing mode notes in {}",
+                locale.code()
+            );
         }
     }
 }

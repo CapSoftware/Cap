@@ -2437,11 +2437,19 @@ pub fn choose_mode_in_mode_select(mode: Mode, cx: &mut App) {
 /// mode affordance -- the main window's pill, its info panel, and the mode
 /// select window -- lands here.
 pub fn set_recording_mode(mode: Mode, cx: &mut App) {
+    try_set_recording_mode(mode, cx);
+}
+
+pub(crate) fn try_set_recording_mode(mode: Mode, cx: &mut App) -> bool {
     let main = cx.global::<AppWindows>().main;
-    main.update(cx, |view, _window, cx| view.set_mode(mode, cx))
-        .ok();
-    // Open overlays label their start button with the mode.
+    let applied = main
+        .update(cx, |view, _, cx| view.try_set_mode(mode, cx))
+        .unwrap_or(false);
     refresh_target_overlays(cx);
+    if let Some(onboarding) = cx.global::<AppWindows>().onboarding {
+        let _ = onboarding.update(cx, |view, _, cx| view.mode_changed(mode, applied, cx));
+    }
+    applied
 }
 
 /// Quick Capture switched its area picker from `before` in place: the
@@ -3458,6 +3466,7 @@ pub fn dismiss_target_overlays(cx: &mut App) {
 /// [`dismiss_target_overlays`]; `restore_captures` puts back the cards, the
 /// Studio stack and the history band the picker cleared.
 fn dismiss_overlays(restore_captures: bool, cx: &mut App) {
+    crate::all_in_one::end(cx);
     crate::scrolling_capture::disarm_picker();
     crate::screenshot_canvas::combine::cancel_pending_capture(cx);
     crate::screenshot_output::release_shutter();

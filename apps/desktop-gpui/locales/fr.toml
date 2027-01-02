@@ -1659,8 +1659,11 @@ subtitle = "Que vous ayez besoin de rapidité, de qualité studio ou d'une captu
 title = "Une app, tous les usages"
 
 [onboarding.toggle]
-subtitle = "Passez d'un mode à l'autre en un clic depuis la fenêtre principale de Cap."
-title = "Changez de mode à tout moment"
+instant = "Obtenez un lien de partage dès l'arrêt. Connexion requise."
+screenshot = "Prenez une capture d'écran, puis annotez-la."
+studio = "Enregistrez localement, puis montez dans l'éditeur intégré."
+subtitle = "Cap s'ouvre dans le mode choisi. Changez-en à tout moment en un clic depuis la fenêtre principale de Cap."
+title = "Choisissez votre mode de départ"
 
 [onboarding.welcome]
 click_or_press = "Cliquez ici ou appuyez sur"

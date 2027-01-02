@@ -256,10 +256,14 @@ fn effective_recording_mode(
     capture: Option<Mode>,
     editor_recording: bool,
 ) -> Mode {
+    temporary_recording_mode(capture, editor_recording).unwrap_or(preferred)
+}
+
+fn temporary_recording_mode(capture: Option<Mode>, editor_recording: bool) -> Option<Mode> {
     if editor_recording {
-        Mode::Studio
+        Some(Mode::Studio)
     } else {
-        capture.unwrap_or(preferred)
+        capture
     }
 }
 
@@ -286,10 +290,16 @@ impl Mode {
     /// `get_current_mode` (`src-tauri/src/tray.rs:355-361`): the stored mode,
     /// falling back to `RecordingMode::default()`, which is Instant.
     pub fn from_store() -> Self {
+        Self::saved().unwrap_or(Self::Instant)
+    }
+
+    pub(crate) fn saved() -> Option<Self> {
         crate::store::recording_mode_slug()
-            .as_deref()
-            .and_then(Self::from_slug)
-            .unwrap_or(Self::Instant)
+            .map(|slug| Self::from_slug(&slug).unwrap_or(Self::Instant))
+    }
+
+    pub(crate) fn save_for_onboarding(self) -> bool {
+        Self::saved() == Some(self) || crate::store::set_recording_mode_slug(self.slug())
     }
 
     /// The mode a "Record …" shortcut or tray item records in: this one, or
@@ -2971,13 +2981,44 @@ impl MainWindow {
     /// select window all land here, so there is one place a mode change
     /// happens.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.try_set_mode(mode, cx);
+    }
+
+    pub(crate) fn try_set_starting_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
+        let editor = self.session.read(cx).editor_recording_target().is_some();
+        if temporary_recording_mode(self.capture_mode, editor).is_none() {
+            return self.try_set_mode(mode, cx);
+        }
+        if !mode.save_for_onboarding() {
+            return false;
+        }
+        self.update_preferred_mode(mode, cx);
+        true
+    }
+
+    fn update_preferred_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.mode = mode;
+            cx.defer(move |cx| crate::tray::mode_changed(mode, cx));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn try_set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
         self.recording_options = None;
         self.clear_mode_hover();
         cx.notify();
         if self.is_preparing_recording()
             || self.session.read(cx).editor_recording_target().is_some()
         {
-            return;
+            return false;
+        }
+        if crate::app_windows::onboarding_is_open(cx) {
+            if !mode.save_for_onboarding() {
+                return false;
+            }
+        } else if self.mode != mode {
+            crate::store::set_recording_mode_slug(mode.slug());
         }
         // A pick ends the capture command's mode, so a picker it opened
         // follows the pick even when that is already the saved mode.
@@ -2990,9 +3031,9 @@ impl MainWindow {
             select.update(cx, |select, cx| select.set_recording_mode(mode, cx));
         }
         if self.mode == mode {
-            return;
+            return true;
         }
-        self.mode = mode;
+        self.update_preferred_mode(mode, cx);
         self.fit_target_to_mode(cx);
         // Open overlays label their start button with the mode.
         select.update(cx, |select, cx| select.set_recording_mode(mode, cx));
@@ -3001,19 +3042,7 @@ impl MainWindow {
             target_select = select.read(cx).recording_mode.panel_title(),
             "recording mode changed"
         );
-        // `commands.setRecordingMode(mode)`, which is
-        // `RecordingSettingsStore::set_mode` plus the two tray refreshes it
-        // triggers (`handle_mode_selection`). Every mode affordance -- the
-        // pill, the info panel, the mode select window and the tray's own
-        // mode picker -- reaches this method, so this is the one place
-        // the setting is written.
-        // Written inline, like every other store write in this app (and like
-        // `RecordingSettingsStore::set_mode` itself): a background write would
-        // land *after* the tray re-read the setting, and the tick would stay on
-        // the old mode.
-        crate::store::set_recording_mode_slug(mode.slug());
-        cx.defer(move |cx: &mut gpui::App| crate::tray::mode_changed(mode, cx));
-        cx.notify();
+        true
     }
 
     /// The concrete capture target the current UI state describes, or `None`
@@ -11496,6 +11525,25 @@ mod recording_start_permit_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn starting_mode_changes_leave_record_new_and_record_area_in_studio() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        for (capture, editor) in [(None, true), (Some(Mode::Studio), false)] {
+            for mode in [Mode::Instant, Mode::Screenshot] {
+                assert!(mode.save_for_onboarding());
+                let preferred = Mode::from_store();
+                assert_eq!(preferred, mode);
+                assert_eq!(
+                    effective_recording_mode(preferred, capture, editor),
+                    Mode::Studio
+                );
+                assert_eq!(effective_recording_mode(preferred, None, false), mode);
+            }
+        }
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[test]

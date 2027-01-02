@@ -797,10 +797,22 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::onboarding::customize::subtitle(),
             "Customize everything from keyboard shortcuts to storage. Cap adapts to your workflow.",
         ),
-        (tr::onboarding::toggle::title(), "Switch modes anytime"),
+        (tr::onboarding::toggle::title(), "Choose your starting mode"),
         (
             tr::onboarding::toggle::subtitle(),
-            "Toggle between modes with a single click from the main Cap window.",
+            "Cap opens in the mode you pick. Switch anytime with a single click from the main Cap window.",
+        ),
+        (
+            tr::onboarding::toggle::instant(),
+            "Get a shareable link the moment you stop. Requires sign-in.",
+        ),
+        (
+            tr::onboarding::toggle::studio(),
+            "Record locally, then edit in the built-in editor.",
+        ),
+        (
+            tr::onboarding::toggle::screenshot(),
+            "Take a screenshot, then annotate it.",
         ),
         (tr::onboarding::faq::title(), "Frequently asked questions"),
         (

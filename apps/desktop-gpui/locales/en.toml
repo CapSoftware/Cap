@@ -1661,8 +1661,11 @@ subtitle = "Whether you need speed, studio quality, or a quick screenshot, Cap h
 title = "One app, every workflow"
 
 [onboarding.toggle]
-subtitle = "Toggle between modes with a single click from the main Cap window."
-title = "Switch modes anytime"
+instant = "Get a shareable link the moment you stop. Requires sign-in."
+screenshot = "Take a screenshot, then annotate it."
+studio = "Record locally, then edit in the built-in editor."
+subtitle = "Cap opens in the mode you pick. Switch anytime with a single click from the main Cap window."
+title = "Choose your starting mode"
 
 [onboarding.welcome]
 click_or_press = "Click here, or press"

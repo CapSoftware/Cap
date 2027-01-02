@@ -1659,8 +1659,11 @@ subtitle = "无论你需要速度、专业画质，还是快速截图，Cap 都�
 title = "一个应用，满足所有工作流"
 
 [onboarding.toggle]
-subtitle = "在 Cap 主窗口中单击即可切换模式。"
-title = "随时切换模式"
+instant = "停止录制即可获得分享链接。需要登录。"
+screenshot = "截图，然后添加标注。"
+studio = "本地录制，用内置编辑器编辑。"
+subtitle = "Cap 会以你选择的模式打开。在 Cap 主窗口中单击即可随时切换。"
+title = "选择你的起始模式"
 
 [onboarding.welcome]
 click_or_press = "点击此处，或按下"
