@@ -1129,6 +1129,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "unicode-segmentation",
  "url",
  "uuid",
  "windows 0.60.0",

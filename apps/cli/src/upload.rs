@@ -6,17 +6,20 @@ use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     OutputFormat, caps::AgentClient, credentials, export, instant_integrity, resolve_format,
     write_json,
 };
 
+const MAX_TITLE_LENGTH: usize = 255;
+
 #[derive(Args)]
 pub struct UploadArgs {
     /// Path to a video file (.mp4) or a '.cap' project directory to upload
     file: PathBuf,
-    /// Title for the uploaded video
+    /// Title for the uploaded video; a '.cap' project uses its own title by default
     #[arg(long)]
     name: Option<String>,
     /// Reuse an existing video id instead of creating a new one
@@ -107,7 +110,8 @@ impl UploadArgs {
     }
 
     async fn run_inner(self, format: OutputFormat) -> Result<(), String> {
-        let file_path = self.resolve_upload_file().await?;
+        let (file_path, project_name) = self.resolve_upload_file().await?;
+        let name = self.name.or(project_name);
         let meta = probe_video_meta(&file_path)?;
         let use_agent = prefer_agent_upload()?;
         // The agent upload API always creates a new Cap, so honoring --video-id there would
@@ -120,7 +124,7 @@ impl UploadArgs {
             );
         }
         let (video_id, link) = if use_agent {
-            upload_file_with_agent(&file_path, self.name.as_deref(), &meta, None)
+            upload_file_with_agent(&file_path, name.as_deref(), &meta, None)
                 .await
                 .map_err(|error| {
                     format!(
@@ -134,16 +138,9 @@ impl UploadArgs {
                     let http = Client::new();
                     let auth = format!("Bearer {}", creds.api_key);
                     instant_integrity::require_uploadable_file(&file_path)?;
-                    let video_id = create_video(
-                        &http,
-                        &server,
-                        &auth,
-                        &self.name,
-                        self.video_id,
-                        &meta,
-                        None,
-                    )
-                    .await?;
+                    let video_id =
+                        create_video(&http, &server, &auth, &name, self.video_id, &meta, None)
+                            .await?;
                     let put_url = presign_put(&http, &server, &auth, &video_id, &meta).await?;
                     upload_file(&http, &put_url, &file_path).await?;
                     let link = format!("{server}/s/{video_id}");
@@ -155,7 +152,7 @@ impl UploadArgs {
                             "{legacy_error} --video-id currently requires Cap Desktop login or a legacy desktop CAP_API_KEY"
                         ));
                     }
-                    upload_file_with_agent(&file_path, self.name.as_deref(), &meta, None)
+                    upload_file_with_agent(&file_path, name.as_deref(), &meta, None)
                         .await
                         .map_err(|error| {
                             format!(
@@ -188,7 +185,7 @@ impl UploadArgs {
         Ok(())
     }
 
-    async fn resolve_upload_file(&self) -> Result<PathBuf, String> {
+    async fn resolve_upload_file(&self) -> Result<(PathBuf, Option<String>), String> {
         let input = &self.file;
         let is_project = input.is_dir()
             || input
@@ -204,12 +201,12 @@ impl UploadArgs {
             let output = meta.output_path();
             if output.exists() {
                 instant_integrity::require_uploadable_file(&output)?;
-                return Ok(output);
+                return Ok((output, default_title(&meta.pretty_name)));
             }
             if self.export {
                 let exported = export::export_project_default(input.clone()).await?;
                 instant_integrity::require_uploadable_file(&exported)?;
-                return Ok(exported);
+                return Ok((exported, default_title(&meta.pretty_name)));
             }
             Err(format!(
                 "Project has no exported video at {}; run `cap export {}` first, or pass --export to export it automatically",
@@ -229,7 +226,7 @@ impl UploadArgs {
                 ));
             }
             instant_integrity::require_uploadable_file(input)?;
-            Ok(input.clone())
+            Ok((input.clone(), None))
         } else {
             Err(format!("File not found: {}", input.display()))
         }
@@ -436,6 +433,19 @@ pub(crate) fn probe_video_meta(path: &Path) -> Result<VideoMeta, String> {
     })
 }
 
+fn default_title(project_name: &str) -> Option<String> {
+    let mut length = 0;
+    let title: String = project_name
+        .trim()
+        .graphemes(true)
+        .take_while(|grapheme| {
+            length += grapheme.encode_utf16().count();
+            length <= MAX_TITLE_LENGTH
+        })
+        .collect();
+    (!title.is_empty()).then_some(title)
+}
+
 async fn create_video(
     http: &Client,
     server: &str,
@@ -572,7 +582,7 @@ async fn upload_file(http: &Client, put_url: &str, path: &Path) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
-    use super::{VideoMeta, agent_upload_payload, create_video, uses_agent_upload};
+    use super::{VideoMeta, agent_upload_payload, create_video, default_title, uses_agent_upload};
     use crate::credentials::AgentCredentialSource;
 
     #[tokio::test]
@@ -609,7 +619,14 @@ mod tests {
                 .resolve_upload_file()
                 .await
                 .unwrap(),
-            output
+            (output.clone(), Some("Test".to_string()))
+        );
+        assert_eq!(
+            args(output.clone(), false)
+                .resolve_upload_file()
+                .await
+                .unwrap(),
+            (output.clone(), None)
         );
         assert!(crate::project::validate_project(&project).is_ok());
         fs::write(content.join(".instant-video-incomplete"), []).unwrap();
@@ -640,6 +657,22 @@ mod tests {
             assert!(error.contains("incomplete video"), "{error}");
             assert!(!output.exists());
         }
+    }
+
+    #[test]
+    fn project_titles_always_fit_what_the_server_accepts() {
+        assert_eq!(default_title(" Demo "), Some("Demo".to_string()));
+        assert_eq!(default_title("  "), None);
+        assert_eq!(default_title(&"a".repeat(300)), Some("a".repeat(255)));
+        let prefix = "a".repeat(253);
+        assert_eq!(
+            default_title(&format!("{prefix}\u{1F1E8}\u{1F1E6}")),
+            Some(prefix)
+        );
+        assert_eq!(
+            default_title(&"\u{1D11E}".repeat(200)),
+            Some("\u{1D11E}".repeat(127))
+        );
     }
 
     #[test]

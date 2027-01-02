@@ -25,6 +25,7 @@ serde_json = "1.0.133"
 serde_ignored = "0.1"
 serde_path_to_error = "0.1"
 tempfile = "3"
+unicode-segmentation = "1"
 tokio = { workspace = true, features = ["io-util", "net", "signal"] }
 tokio-util = { version = "0.7", features = ["io"] }
 uuid = { version = "1.11.1", features = ["v4"] }
