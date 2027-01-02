@@ -244,4 +244,61 @@ describe("transcript selection keyboard shortcuts", () => {
 		});
 		expect(mocks.onDeleteRanges).not.toHaveBeenCalled();
 	});
+
+	it("clears the selection when clearSelectionKey increments and ignores shortcuts while disabled", async () => {
+		const video = document.createElement("video");
+		const videoRef: RefObject<HTMLVideoElement | null> = { current: video };
+
+		await selectMiddleWord();
+		await act(async () => {
+			root.render(
+				createElement(TranscriptSidebar, {
+					videoId,
+					videoRef,
+					keepRanges: [{ start: 0, end: 6 }],
+					onDeleteRanges: mocks.onDeleteRanges,
+					clearSelectionKey: 1,
+				}),
+			);
+		});
+		expect(container.textContent).not.toContain("Delete 1 word");
+
+		await act(async () => {
+			document.body.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					bubbles: true,
+					cancelable: true,
+					key: "Backspace",
+				}),
+			);
+		});
+		expect(mocks.onDeleteRanges).not.toHaveBeenCalled();
+		expect(editorKeydown).toHaveBeenCalledTimes(1);
+
+		await selectMiddleWord();
+		await act(async () => {
+			root.render(
+				createElement(TranscriptSidebar, {
+					videoId,
+					videoRef,
+					keepRanges: [{ start: 0, end: 6 }],
+					onDeleteRanges: mocks.onDeleteRanges,
+					clearSelectionKey: 1,
+					disabled: true,
+				}),
+			);
+		});
+
+		await act(async () => {
+			document.body.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					bubbles: true,
+					cancelable: true,
+					key: "Backspace",
+				}),
+			);
+		});
+		expect(mocks.onDeleteRanges).not.toHaveBeenCalled();
+		expect(container.textContent).toContain("Delete 1 word");
+	});
 });

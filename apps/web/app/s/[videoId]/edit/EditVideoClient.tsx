@@ -654,6 +654,8 @@ export function EditVideoClient({
 	const [isSaving, setIsSaving] = useState(false);
 	const [isRestoring, setIsRestoring] = useState(false);
 	const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
+	const [transcriptSelectionResetKey, setTranscriptSelectionResetKey] =
+		useState(0);
 	const committedState = history.entries[history.index] ?? initialState;
 	const state = draftState ?? committedState;
 	const editSpec = useMemo(() => getTimelineEditSpec(state), [state]);
@@ -1211,6 +1213,7 @@ export function EditVideoClient({
 	const handleTimelinePointerDown = useCallback(
 		(event: React.PointerEvent<HTMLDivElement>) => {
 			if (event.button !== 0) return;
+			setTranscriptSelectionResetKey((key) => key + 1);
 			const target = event.target as HTMLElement;
 			if (target.closest("[data-trim-handle]")) return;
 
@@ -1474,7 +1477,7 @@ export function EditVideoClient({
 
 			if (event.key === "Backspace" || event.key === "Delete") {
 				event.preventDefault();
-				handleBackspace();
+				if (!event.repeat && !isSaving && !isRestoring) handleBackspace();
 				return;
 			}
 
@@ -1536,6 +1539,8 @@ export function EditVideoClient({
 		handleRedo,
 		handleSplit,
 		handleUndo,
+		isRestoring,
+		isSaving,
 		playhead,
 		seekTo,
 		togglePlayPause,
@@ -1981,6 +1986,8 @@ export function EditVideoClient({
 					videoRef={videoRef}
 					keepRanges={keepRanges}
 					onDeleteRanges={handleTranscriptDelete}
+					disabled={isSaving || isRestoring}
+					clearSelectionKey={transcriptSelectionResetKey}
 				/>
 			)}
 
