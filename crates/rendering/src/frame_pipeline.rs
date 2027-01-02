@@ -414,7 +414,6 @@ unsafe impl Send for Nv12SurfaceRing {}
 
 #[cfg(target_os = "macos")]
 impl Nv12SurfaceRing {
-    const SLOTS: usize = 8;
     const MAX_BUFFERS: usize = 32;
 
     fn new(plane_writes: bool) -> Result<Self, RenderingError> {
@@ -555,13 +554,13 @@ impl Nv12SurfaceRing {
                 uv_texture,
                 plane_bind_groups: Vec::new(),
             };
-            if self.slots.len() < Self::SLOTS {
+            if self.slots.len() < Self::MAX_BUFFERS {
                 self.slots.push(slot);
                 self.slots.len() - 1
             } else {
                 let index = self.next;
                 self.slots[index] = slot;
-                self.next = (index + 1) % Self::SLOTS;
+                self.next = (index + 1) % Self::MAX_BUFFERS;
                 index
             }
         };
@@ -3756,7 +3755,7 @@ mod surface_output_tests {
         }
         assert_eq!(
             converter.surface_ring.as_ref().unwrap().slots.len(),
-            Nv12SurfaceRing::SLOTS
+            Nv12SurfaceRing::MAX_BUFFERS
         );
         let mut encoder = device.create_command_encoder(&Default::default());
         assert!(
@@ -3777,6 +3776,43 @@ mod surface_output_tests {
         let resized = convert(&device, &queue, &mut converter, &resized_source, 128, 64).await;
         assert_eq!((resized.width, resized.height), (128, 64));
         assert_eq!(nv12_first_y(&held[0]), old);
+    }
+
+    #[tokio::test]
+    async fn nv12_import_cache_evicts_once_every_pooled_surface_has_a_slot() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let source = gradient_texture(&device, &queue, 64, 32);
+        let mut converter = RgbaToNv12Converter::new(&device);
+        converter.enable_surface_output();
+        let mut held = Vec::new();
+        for index in 0..Nv12SurfaceRing::MAX_BUFFERS {
+            fill_gray(&queue, &source, 64, 32, index as u8 * 7);
+            held.push(convert(&device, &queue, &mut converter, &source, 64, 32).await);
+        }
+        drop(held);
+        let ring = converter.surface_ring.as_ref().unwrap();
+        assert_eq!(ring.slots.len(), Nv12SurfaceRing::MAX_BUFFERS);
+        assert_eq!(ring.next, 0);
+        ring.pool
+            .as_ref()
+            .unwrap()
+            .flush(cv::pixel_buffer_pool::FlushFlags::EXCESS_BUFFERS);
+        let mut held = Vec::new();
+        let mut expected = Vec::new();
+        for index in 0..8u8 {
+            fill_gray(&queue, &source, 64, 32, 40 + index * 9);
+            let frame = convert(&device, &queue, &mut converter, &source, 64, 32).await;
+            expected.push(nv12_first_y(&frame));
+            held.push(frame);
+        }
+        let ring = converter.surface_ring.as_ref().unwrap();
+        assert_eq!(ring.slots.len(), Nv12SurfaceRing::MAX_BUFFERS);
+        assert!(ring.next > 0, "no slot was evicted after the pool flush");
+        let actual: Vec<_> = held.iter().map(nv12_first_y).collect();
+        assert_eq!(actual, expected);
     }
 
     #[tokio::test]
