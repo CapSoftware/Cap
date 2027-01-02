@@ -77,3 +77,16 @@ describe("page selection", () => {
 		expect(deselectPage(["a", "b"], ["x", "a", "b"])).toEqual(["x"]);
 	});
 });
+
+it("keeps off-page selections in their original order when selecting a range", () => {
+	const selected = ["external-b", "a", "external-a"];
+	const result = toggleSelection({
+		selected,
+		orderedIds: ["a", "b", "c"],
+		anchorId: "a",
+		targetId: "c",
+		shiftKey: true,
+	});
+	expect(result.selected).toEqual(["external-b", "external-a", "a", "b", "c"]);
+	expect(selected).toEqual(["external-b", "a", "external-a"]);
+});

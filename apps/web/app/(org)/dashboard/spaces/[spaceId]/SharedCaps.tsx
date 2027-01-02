@@ -224,9 +224,7 @@ export const SharedCaps = ({
 	});
 	const selectedCaps = selection.selected;
 	const setSelectedCaps = selection.setSelected;
-	useCapsMoved((ids) =>
-		setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
-	);
+	useCapsMoved(selection.removeSelected);
 
 	const canReorder =
 		Boolean(spaceData) && canManageCurrentSpace && videoOrder === "custom";
@@ -635,7 +633,7 @@ export const SharedCaps = ({
 										moveRootLabel={moveRootLabel}
 										isSelected={
 											canManageCurrentSharedCollection &&
-											selectedCaps.includes(cap.id)
+											selection.selectedIds.has(cap.id)
 										}
 										anyCapSelected={
 											canManageCurrentSharedCollection &&
