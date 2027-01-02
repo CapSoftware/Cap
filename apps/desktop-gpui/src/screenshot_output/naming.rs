@@ -150,6 +150,10 @@ fn is_illegal(c: char) -> bool {
 }
 
 fn is_never_allowed(c: char) -> bool {
+    if cfg!(windows) {
+        // Windows saves `Cap 10:30.png` as an empty `Cap 10`.
+        return is_illegal(c);
+    }
     c == '/' || c == '\\' || c == '\0' || c.is_control()
 }
 
@@ -321,9 +325,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn without_removal_only_separators_and_controls_change() {
         assert_eq!(file_stem("Inbox: Mail/Work", false), "Inbox: Mail-Work");
         assert_eq!(file_stem("a\\b?", false), "a-b?");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn without_removal_characters_windows_cannot_save_change() {
+        assert_eq!(file_stem("Inbox: Mail/Work", false), "Inbox- Mail-Work");
+        assert_eq!(file_stem("Cap 10:30", false), "Cap 10-30");
+        assert_eq!(file_stem("a*b?c\"d<e>f|g", false), "a-b-c-d-e-f-g");
     }
 
     #[test]
