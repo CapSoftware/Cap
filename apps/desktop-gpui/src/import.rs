@@ -1504,7 +1504,9 @@ impl SoundStart {
     /// edit list.
     const EARLY: f64 = 0.1;
     /// The longest distance believed in a file that does not say its length.
-    const LONGEST: f64 = 60.;
+    const LONGEST_UNKNOWN: f64 = 60.;
+    /// The longest distance believed at all.
+    const LONGEST: f64 = 3600.;
 
     fn find(
         input: &avformat::context::Input,
@@ -1524,9 +1526,9 @@ impl SoundStart {
             video_time_base,
             audio_time_base: f64::from(audio.time_base()),
             longest: if input.duration() > 0 {
-                input.duration() as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE)
+                (input.duration() as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE)).min(Self::LONGEST)
             } else {
-                Self::LONGEST
+                Self::LONGEST_UNKNOWN
             },
         })
     }
@@ -1656,7 +1658,9 @@ impl ImportAudio {
             if let Some(start) = self.start.take()
                 && let Some(distance) = start.distance(&self.frame)
             {
-                opus.start_at(distance, audio_output)?;
+                opus.start_at(distance, audio_output, || {
+                    check_editor_import_cancelled(project_path, cancelled)
+                })?;
             }
             opus.queue_frame(&self.frame, audio_output)?;
         }
@@ -1688,7 +1692,9 @@ impl ImportAudio {
                 if let Some(start) = self.start.take()
                     && let Some(distance) = start.distance(&self.frame)
                 {
-                    opus.start_at(distance, audio_output)?;
+                    opus.start_at(distance, audio_output, || {
+                        check_editor_import_cancelled(project_path, cancelled)
+                    })?;
                 }
                 opus.queue_frame(&self.frame, audio_output)?;
             }
@@ -3423,6 +3429,7 @@ impl OpusOutput {
         &mut self,
         seconds: f64,
         output: &mut avformat::context::Output,
+        check_cancelled: impl Fn() -> Result<(), String>,
     ) -> Result<(), String> {
         let samples = (seconds.abs() * f64::from(self.sample_rate)).round() as usize;
         if seconds < 0. {
@@ -3431,6 +3438,7 @@ impl OpusOutput {
         }
         let silence = vec![0; self.frame_size * self.bytes_per_sample];
         for _ in 0..samples / self.frame_size {
+            check_cancelled()?;
             self.encode_chunk(&silence, output)?;
         }
         self.pending
