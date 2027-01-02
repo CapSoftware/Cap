@@ -33,6 +33,8 @@ enum CapsCommands {
     Import(ImportArgs),
     Transcript(TranscriptArgs),
     TranscriptReplace(TranscriptReplaceArgs),
+    /// Add the first transcript of a Cap from a JSON file with cues
+    TranscriptImport(TranscriptImportArgs),
     Download(DownloadArgs),
     Duplicate(CapOperationArgs),
     Delete(CapOperationArgs),
@@ -214,6 +216,18 @@ struct TranscriptReplaceArgs {
     input: PathBuf,
     #[arg(long)]
     expected_revision: Option<String>,
+    #[arg(long)]
+    yes: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+}
+
+#[derive(Args)]
+struct TranscriptImportArgs {
+    cap: String,
+    /// JSON file: {"cues": [{"startMs": 0, "endMs": 1500, "text": "Hello"}]}
+    #[arg(long)]
+    input: PathBuf,
     #[arg(long)]
     yes: bool,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -932,6 +946,29 @@ impl AgentClient {
     }
 }
 
+async fn read_transcript_document(path: &Path) -> Result<Value, AgentApiError> {
+    let invalid = |message: String| AgentApiError::local("INVALID_REQUEST", message);
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .map_err(|error| invalid(error.to_string()))?;
+    if metadata.len() > 12 * 1024 * 1024 {
+        return Err(invalid(
+            "Transcript JSON must not exceed 12 MiB".to_string(),
+        ));
+    }
+    let input = tokio::fs::read(path)
+        .await
+        .map_err(|error| invalid(error.to_string()))?;
+    serde_json::from_slice(&input).map_err(|error| invalid(error.to_string()))
+}
+
+fn transcript_cues(document: &Value) -> Result<Value, AgentApiError> {
+    document
+        .get("cues")
+        .cloned()
+        .ok_or_else(|| AgentApiError::local("INVALID_REQUEST", "Transcript JSON must contain cues"))
+}
+
 pub fn cap_id(value: &str) -> Result<String, AgentApiError> {
     let id = if value.starts_with("http://") || value.starts_with("https://") {
         let url = Url::parse(value)
@@ -1169,6 +1206,7 @@ impl CapsArgs {
             },
             CapsCommands::Transcript(_) | CapsCommands::Download(_) => OutputFormat::Text,
             CapsCommands::TranscriptReplace(args) => args.format,
+            CapsCommands::TranscriptImport(args) => args.format,
             CapsCommands::Duplicate(args) | CapsCommands::Delete(args) => args.format,
             CapsCommands::Password(args) => match &args.command {
                 PasswordCommands::Set(args) => args.format,
@@ -1403,20 +1441,7 @@ impl CapsArgs {
             }
             CapsCommands::TranscriptReplace(args) => {
                 let id = cap_id(&args.cap)?;
-                let metadata = tokio::fs::metadata(&args.input)
-                    .await
-                    .map_err(|error| AgentApiError::local("INVALID_REQUEST", error.to_string()))?;
-                if metadata.len() > 12 * 1024 * 1024 {
-                    return Err(AgentApiError::local(
-                        "INVALID_REQUEST",
-                        "Transcript JSON must not exceed 12 MiB",
-                    ));
-                }
-                let input = tokio::fs::read(&args.input)
-                    .await
-                    .map_err(|error| AgentApiError::local("INVALID_REQUEST", error.to_string()))?;
-                let document: Value = serde_json::from_slice(&input)
-                    .map_err(|error| AgentApiError::local("INVALID_REQUEST", error.to_string()))?;
+                let document = read_transcript_document(&args.input).await?;
                 let expected_revision = args
                     .expected_revision
                     .or_else(|| {
@@ -1431,9 +1456,7 @@ impl CapsArgs {
                             "Provide --expected-revision or a transcript JSON revision",
                         )
                     })?;
-                let cues = document.get("cues").cloned().ok_or_else(|| {
-                    AgentApiError::local("INVALID_REQUEST", "Transcript JSON must contain cues")
-                })?;
+                let cues = transcript_cues(&document)?;
                 confirmation::require(args.yes, "Replace the Cap transcript")
                     .map_err(|message| AgentApiError::local("INVALID_REQUEST", message))?;
                 let value = client
@@ -1444,6 +1467,22 @@ impl CapsArgs {
                             "expectedRevision": expected_revision,
                             "cues": cues,
                         }),
+                    )
+                    .await?;
+                print_value(&value, resolve_format(global_json, args.format))
+                    .map_err(|message| AgentApiError::local("TEMPORARY_UNAVAILABLE", message))
+            }
+            CapsCommands::TranscriptImport(args) => {
+                let id = cap_id(&args.cap)?;
+                let document = read_transcript_document(&args.input).await?;
+                let cues = transcript_cues(&document)?;
+                confirmation::require(args.yes, "Import the Cap transcript")
+                    .map_err(|message| AgentApiError::local("INVALID_REQUEST", message))?;
+                let value = client
+                    .mutate_json_confirmed(
+                        Method::PUT,
+                        &format!("/caps/{id}/transcript"),
+                        &json!({ "expectedRevision": null, "cues": cues }),
                     )
                     .await?;
                 print_value(&value, resolve_format(global_json, args.format))

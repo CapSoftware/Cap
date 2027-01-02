@@ -273,8 +273,8 @@ fn build() -> Guide {
                 &[],
             ),
             cmd(
-                "caps process|transcript-replace",
-                "Explicitly start owner-authorized processing or replace a transcript with optimistic revision checking.",
+                "caps process|transcript-replace|transcript-import",
+                "Explicitly start owner-authorized processing, replace a transcript with optimistic revision checking, or import the first transcript of a Cap from cues you already have.",
                 OutputMode::SingleJson,
                 &[],
             ),

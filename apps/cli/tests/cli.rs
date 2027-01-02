@@ -1347,6 +1347,7 @@ fn caps_help_lists_the_agent_interface() {
         "download",
         "process",
         "transcript-replace",
+        "transcript-import",
         "duplicate",
         "delete",
         "password",
@@ -1419,6 +1420,77 @@ fn sharing_requires_one_visibility_flag() {
         "--private",
     ]);
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn transcript_import_sends_cues_without_a_revision() {
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("cues.json");
+    std::fs::write(
+        &input,
+        r#"{"cues":[{"startMs":0,"endMs":1500,"text":"Hello"}]}"#,
+    )
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let server_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let response = r#"{"id":"cap_synthetic","cueCount":1}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+            response.len(),
+        )
+        .unwrap();
+        (
+            request_line,
+            serde_json::from_slice::<Value>(&body).unwrap(),
+        )
+    });
+    let import = |confirmed: bool| {
+        let mut command = cap();
+        command
+            .args(["--json", "caps", "transcript-import", "cap_synthetic"])
+            .arg("--input")
+            .arg(&input)
+            .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
+            .env("CAP_SERVER_URL", &server_url)
+            .stdin(Stdio::null());
+        if confirmed {
+            command.arg("--yes");
+        }
+        command.output().unwrap()
+    };
+
+    assert!(!import(false).status.success());
+    let output = import(true);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(parse_json(&output)["cueCount"], 1);
+    let (request_line, body) = server.join().unwrap();
+    assert!(request_line.starts_with("PUT /api/v1/caps/cap_synthetic/transcript "));
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "expectedRevision": null,
+            "cues": [{ "startMs": 0, "endMs": 1500, "text": "Hello" }],
+        })
+    );
 }
 
 #[test]

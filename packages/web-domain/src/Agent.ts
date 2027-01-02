@@ -412,7 +412,8 @@ export const AgentTranscriptJsonResponse = Schema.Struct({
 });
 
 export const AgentTranscriptUpdateInput = Schema.Struct({
-	expectedRevision: Schema.String,
+	/** Null imports the first transcript, and conflicts when one exists. */
+	expectedRevision: Schema.NullOr(Schema.String),
 	cues: Schema.Array(AgentTranscriptCue),
 });
 

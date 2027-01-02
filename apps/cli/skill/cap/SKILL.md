@@ -56,6 +56,15 @@ cap caps transcript <id-or-url> --format text --output transcript.txt --json
 cap caps download <id-or-url> --output recording.mp4 --json
 ```
 
+When a Cap you own has no transcript and you already have its words with times, such as a voice-over script,
+import them instead of starting paid transcription. The command refuses a Cap that already has a transcript:
+
+```sh
+cap caps transcript-import <id-or-url> --input cues.json --yes --json
+```
+
+`cues.json` holds `{"cues": [{"startMs": 0, "endMs": 1500, "text": "Hello"}]}` with cues in time order.
+
 For `PASSWORD_REQUIRED`, ask the user to run `cap caps unlock <id-or-url>` in a secure terminal. Never request a
 password in an agent prompt, argument, JSON object, log, or MCP tool call.
 
