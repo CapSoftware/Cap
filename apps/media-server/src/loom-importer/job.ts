@@ -2,12 +2,7 @@ import { mkdir, mkdtemp, rm, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { holdsHiddenMedia } from "../lib/hidden-media";
-import {
-	type Job,
-	sendWebhook,
-	updateJob,
-	type VideoMetadata,
-} from "../lib/job-manager";
+import { type Job, sendWebhook, updateJob } from "../lib/job-manager";
 import { PROCESS_TIMEOUT_MS } from "../lib/media-common";
 import { trustLocalPlaylist } from "../lib/media-input-policy";
 import {
@@ -335,19 +330,12 @@ async function assertRecordingLength(
 	}
 }
 
-async function uploadPreviews(
-	outputPath: string,
-	metadata: VideoMetadata,
+export async function uploadPreviews(
 	request: ImportRequest,
 	signal: AbortSignal,
+	thumbnail: ReturnType<typeof generateThumbnail> | undefined,
+	gif: Promise<TempFileHandle> | undefined,
 ) {
-	const thumbnail = request.thumbnailPresignedUrl
-		? generateThumbnail(outputPath, metadata.duration, {}, signal)
-		: undefined;
-	const gif: Promise<TempFileHandle> | undefined =
-		request.previewGifPresignedUrl
-			? generatePreviewGif(outputPath, metadata.duration, {}, signal)
-			: undefined;
 	thumbnail?.catch(() => {});
 	gif?.catch(() => {});
 	try {
@@ -361,7 +349,6 @@ async function uploadPreviews(
 			);
 		}
 	} catch (error) {
-		signal.throwIfAborted();
 		console.warn("[loom-importer] Thumbnail failed", error);
 	}
 	try {
@@ -379,9 +366,9 @@ async function uploadPreviews(
 			}
 		}
 	} catch (error) {
-		signal.throwIfAborted();
 		console.warn("[loom-importer] Preview GIF failed", error);
 	}
+	signal.throwIfAborted();
 }
 
 async function waitForDiskSpace(
@@ -564,7 +551,16 @@ export async function runLoomImport(
 			90,
 			"Generating preview assets...",
 		);
-		await uploadPreviews(outputPath, metadata, request, signal);
+		await uploadPreviews(
+			request,
+			signal,
+			request.thumbnailPresignedUrl
+				? generateThumbnail(outputPath, metadata.duration, {}, signal)
+				: undefined,
+			request.previewGifPresignedUrl
+				? generatePreviewGif(outputPath, metadata.duration, {}, signal)
+				: undefined,
+		);
 		signal.throwIfAborted();
 		const completed = updateJob(job.jobId, {
 			phase: "complete",
