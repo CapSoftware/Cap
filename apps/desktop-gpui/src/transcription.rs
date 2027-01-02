@@ -3613,31 +3613,39 @@ fn replace_caption_piece_words(
     if tokens == 0 {
         return;
     }
-    let old: Vec<CaptionWord> = match base_words {
-        Some(words) if !words.is_empty() && words.len() == tokens => words.to_vec(),
-        _ => piece
-            .words
-            .iter()
-            .filter_map(|index| source.words.get(*index).cloned())
-            .collect(),
+    let span = |words: &[CaptionWord]| {
+        let (start, end) =
+            words
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(start, end), word| {
+                    (
+                        start.min(f64::from(word.start)),
+                        end.max(f64::from(
+                            word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
+                        )),
+                    )
+                });
+        let (start, end) = (
+            f64::from(f32_at_or_after(start.max(piece.source_start))),
+            f64::from(f32_at_or_before(end.min(piece.source_end))),
+        );
+        (!words.is_empty() && start < end).then_some((start, end))
     };
-    let (start, end) = old
+    let current: Vec<CaptionWord> = piece
+        .words
         .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(start, end), word| {
-            (
-                start.min(f64::from(word.start)),
-                end.max(f64::from(
-                    word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
-                )),
-            )
-        });
-    let (start, end) = (
-        f64::from(f32_at_or_after(start.max(piece.source_start))),
-        f64::from(f32_at_or_before(end.min(piece.source_end))),
-    );
-    if old.is_empty() || start >= end {
+        .filter_map(|index| source.words.get(*index).cloned())
+        .collect();
+    // Edit-start words a refinement moved out of this piece no longer fit in
+    // it; the words it shows now still do.
+    let from_base = base_words
+        .filter(|words| words.len() == tokens)
+        .and_then(|words| span(words).map(|range| (words.to_vec(), range)));
+    let Some((old, (start, end))) =
+        from_base.or_else(|| span(&current).map(|range| (current, range)))
+    else {
         return;
-    }
+    };
     let mut replacement = Some(sync_caption_words_with_text(text, &old, start, end));
     let words = std::mem::take(&mut source.words);
     for (index, word) in words.into_iter().enumerate() {

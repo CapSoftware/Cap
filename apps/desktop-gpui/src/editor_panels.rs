@@ -3194,8 +3194,7 @@ impl EditorWindow {
             matches!(key, FieldKey::CaptionText(_)).then(|| Box::new(self.project.clone()));
     }
 
-    /// The source caption track item `index` is drawn from, as it was when
-    /// the caption text field edit began (refinements since included).
+    /// Refinements that landed since the edit began are included.
     fn caption_text_base_of(&self, index: usize) -> Option<cap_project::CaptionSegment> {
         let item = self
             .project
