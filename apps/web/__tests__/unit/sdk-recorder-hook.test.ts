@@ -151,6 +151,25 @@ describe("SDK React recorder ownership", () => {
 		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
 	});
 
+	it("records only the microphone when the camera is switched off on purpose", async () => {
+		await render({ createUpload, mode: "camera", camera: { enabled: false } });
+		await start();
+
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["audio"]);
+	});
+
+	it("keeps recording the screen when the webcam is missing", async () => {
+		vi.spyOn(navigator.mediaDevices, "getUserMedia").mockRejectedValueOnce(
+			new DOMException("Camera not found", "NotFoundError"),
+		);
+		await render({ createUpload, mode: "fullscreen" });
+		await start();
+
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
+	});
+
 	it.each([
 		["server", { apiBase: "https://other.cap.test" }],
 		["camera", { camera: { enabled: true, deviceId: "second-camera" } }],
