@@ -137,7 +137,18 @@ pub fn caption_word_chunks(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
 /// fillers are hidden from display: fillers do not count towards the sizes
 /// and open the segment after them, so the captions break exactly where a
 /// transcript without them would.
+#[inline]
 pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    if words.len() <= TARGET_CAPTION_WORDS_PER_SEGMENT {
+        return vec![words];
+    }
+    split_long_caption_group(words)
+}
+
+fn split_long_caption_group(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
     let spoken: Vec<usize> = words
         .iter()
         .enumerate()
@@ -420,6 +431,19 @@ mod tests {
             .iter()
             .map(|chunk| chunk.iter().map(|word| word.text.as_str()).collect())
             .collect()
+    }
+
+    #[test]
+    fn short_groups_keep_every_word_when_hiding_fillers() {
+        let group = words(&[
+            "Um,", "we", "can", "do", "this", "uh,", "right", "now", "ah.",
+        ]);
+        for len in 1..=group.len() {
+            let input = &group[..len];
+            let chunks = caption_word_chunks_skipping_fillers(input);
+            assert_eq!(chunks.len(), 1);
+            assert!(std::ptr::eq(chunks[0], input));
+        }
     }
 
     #[test]
