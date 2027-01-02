@@ -2233,6 +2233,9 @@ impl CameraWindow {
         // debounced, so the next open -- from either app -- restores it.
         cx.observe_window_bounds(window, |this, window, cx| {
             this.queue_position_save(window, cx);
+            if !this.is_inline() {
+                cx.defer(crate::target_overlay::refresh_recording_options);
+            }
         })
         .detach();
 
