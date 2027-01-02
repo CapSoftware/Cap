@@ -320,22 +320,22 @@ impl EditorWindow {
         secs_per_pixel: f64,
     ) -> Vec<Selection> {
         let mut group: Vec<Selection> = Vec::new();
+        let keyboard_next_starts = model.keyboard_next_starts();
         for row in rows {
             let segments = model.segments(row.kind);
-            let visible_ends = if row.kind == TrackKind::Keyboard {
-                timeline::keyboard_visible_ends(segments, secs_per_pixel)
-            } else {
-                Vec::new()
-            };
             let indices = segments
                 .iter()
                 .enumerate()
                 .filter(|(index, segment)| {
-                    let visible_end = visible_ends
-                        .get(*index)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(segment.end);
+                    let visible_end = if row.kind == TrackKind::Keyboard {
+                        timeline::keyboard_visible_end(
+                            segment,
+                            keyboard_next_starts[*index],
+                            secs_per_pixel,
+                        )
+                    } else {
+                        segment.end
+                    };
                     segment.lane == row.lane && segment.start < end && visible_end > start
                 })
                 .map(|(index, _)| index);

@@ -1506,6 +1506,7 @@ pub struct TimelineModel {
     pub audio: Vec<Segment>,
     pub caption: Vec<Segment>,
     pub keyboard: Vec<Segment>,
+    pub keyboard_next_starts: Vec<Option<f64>>,
     /// `clipTimelineOffsets` (`ED/clip-transitions.ts:91-106`) -- where each
     /// clip's box starts in output time, transitions subtracted.
     pub clip_boundaries: Vec<f64>,
@@ -1575,13 +1576,27 @@ impl TimelineModel {
             TrackKind::Caption => {
                 patch_times(&mut self.caption, &timeline.caption_segments, index, total)
             }
-            TrackKind::Keyboard => patch_times(
-                &mut self.keyboard,
-                &timeline.keyboard_segments,
-                index,
-                total,
-            ),
+            TrackKind::Keyboard => {
+                let patched = patch_times(
+                    &mut self.keyboard,
+                    &timeline.keyboard_segments,
+                    index,
+                    total,
+                );
+                if patched {
+                    self.keyboard_next_starts = keyboard_next_starts(&self.keyboard);
+                }
+                patched
+            }
             TrackKind::Clip | TrackKind::Text | TrackKind::Audio | TrackKind::ThreeD => false,
+        }
+    }
+
+    pub fn keyboard_next_starts(&self) -> std::borrow::Cow<'_, [Option<f64>]> {
+        if self.keyboard_next_starts.len() == self.keyboard.len() {
+            std::borrow::Cow::Borrowed(&self.keyboard_next_starts)
+        } else {
+            std::borrow::Cow::Owned(keyboard_next_starts(&self.keyboard))
         }
     }
 
@@ -1799,7 +1814,7 @@ impl TimelineModel {
             || cap_project::KeyboardSettings::default().show_typing,
             |keyboard| keyboard.settings.show_typing,
         );
-        let keyboard = timeline
+        let keyboard: Vec<Segment> = timeline
             .keyboard_segments
             .iter()
             .map(|segment| Segment {
@@ -1870,6 +1885,7 @@ impl TimelineModel {
             mask,
             audio,
             caption,
+            keyboard_next_starts: keyboard_next_starts(&keyboard),
             keyboard,
             clip_boundaries: offsets,
             total_duration,
@@ -2682,24 +2698,20 @@ pub fn render_segment_glows(
     let height = model.track_height();
     let dark = theme.is_dark();
     let mut glows = Vec::new();
+    let keyboard_next_starts = model.keyboard_next_starts();
     for (row_index, row) in model.rows.iter().enumerate() {
         let segments = model.segments_for(*row);
-        let visible_ends = if row.kind == TrackKind::Keyboard {
-            keyboard_visible_ends(segments, secs_per_pixel)
-        } else {
-            Vec::new()
-        };
         let top = row_index as f32 * (height + TRACK_ROW_GAP) + scroll_y;
         for (index, segment) in segments
             .iter()
             .enumerate()
             .filter(|(_, segment)| segment.lane == row.lane)
         {
-            let end = visible_ends
-                .get(index)
-                .copied()
-                .flatten()
-                .unwrap_or(segment.end);
+            let end = if row.kind == TrackKind::Keyboard {
+                keyboard_visible_end(segment, keyboard_next_starts[index], secs_per_pixel)
+            } else {
+                segment.end
+            };
             if !view.transform.segment_visible(segment.start, end) {
                 continue;
             }
@@ -2780,11 +2792,8 @@ fn render_track_content(
         content = content.child(empty);
     }
 
-    let visible_ends = if row.kind == TrackKind::Keyboard {
-        keyboard_visible_ends(segments, secs_per_pixel)
-    } else {
-        Vec::new()
-    };
+    let keyboard_next_starts =
+        (row.kind == TrackKind::Keyboard).then(|| model.keyboard_next_starts());
 
     // Enumerated before the lane filter so the index stays the **config**
     // index -- what the selection and every mutator address segments by.
@@ -2800,23 +2809,20 @@ fn render_track_content(
         }
         // Key presses linger after the key goes up, so one often runs past
         // the next press; the overlay then shows the newer one. Each is drawn
-        // only as far as `keyboard_visible_ends` puts it, so the row reads
+        // only as far as `keyboard_visible_end` puts it, so the row reads
         // like the video.
-        let clipped = visible_ends
-            .get(index)
-            .copied()
-            .flatten()
-            .map(|end| Segment {
-                end,
-                ..segment.clone()
+        let end = keyboard_next_starts
+            .as_deref()
+            .map_or(segment.end, |next_starts| {
+                keyboard_visible_end(segment, next_starts[index], secs_per_pixel)
             });
-        let segment = clipped.as_ref().unwrap_or(segment);
         content = content.child(render_segment(
             theme,
             model,
             row.kind,
             index,
             segment,
+            end,
             view,
             secs_per_pixel,
             height,
@@ -3087,16 +3093,10 @@ pub fn drawn_segments(
     )
 }
 
-/// Where each key press stops being the one on screen: just before the next
-/// press to start before its own end and outlast it. A later press that ends
-/// first hands the screen back, so it ends nothing unless this box would be
-/// painted over it. Never shorter than a few pixels, so a burst of presses
-/// stays clickable, and never past the press's own end. One sort, so hovering
-/// a long track stays cheap.
-pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
+pub fn keyboard_next_starts(segments: &[Segment]) -> Vec<Option<f64>> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|a, b| segments[*a].start.total_cmp(&segments[*b].start));
-    let mut ends = vec![None; segments.len()];
+    let mut next_starts = vec![None; segments.len()];
     let mut next = 0;
     for (position, &index) in order.iter().enumerate() {
         let segment = &segments[index];
@@ -3113,14 +3113,39 @@ pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<O
             .take_while(|(_, later)| later.start < segment.end)
             .find(|(later_index, later)| later.end >= segment.end || *later_index < index);
         if let Some((_, later)) = ending {
-            ends[index] = Some(
-                (later.start - 2.0 * secs_per_pixel)
-                    .max(segment.start + 6.0 * secs_per_pixel)
-                    .min(segment.end),
-            );
+            next_starts[index] = Some(later.start);
         }
     }
-    ends
+    next_starts
+}
+
+#[inline]
+pub fn keyboard_visible_end(
+    segment: &Segment,
+    next_start: Option<f64>,
+    secs_per_pixel: f64,
+) -> f64 {
+    match next_start {
+        Some(later_start) => (later_start - 2.0 * secs_per_pixel)
+            .max(segment.start + 6.0 * secs_per_pixel)
+            .min(segment.end),
+        None => segment.end,
+    }
+}
+
+/// Where each key press stops being the one on screen: just before the next
+/// press to start before its own end and outlast it. A later press that ends
+/// first hands the screen back, so it ends nothing unless this box would be
+/// painted over it. Never shorter than a few pixels, so a burst of presses
+/// stays clickable, and never past the press's own end.
+pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
+    keyboard_next_starts(segments)
+        .into_iter()
+        .zip(segments)
+        .map(|(next_start, segment)| {
+            next_start.map(|_| keyboard_visible_end(segment, next_start, secs_per_pixel))
+        })
+        .collect()
 }
 
 /// The 3D lane's create ghost: where a click would put a shot, and what it
@@ -3398,6 +3423,7 @@ fn render_segment(
     kind: TrackKind,
     index: usize,
     segment: &Segment,
+    end: f64,
     view: TimelineView,
     secs_per_pixel: f64,
     height: f32,
@@ -3414,9 +3440,8 @@ fn render_segment(
         kind.color()
     };
     let x = ((segment.start - view.transform.position) / secs_per_pixel) as f32;
-    let width = ((segment.end - segment.start) / secs_per_pixel) as f32;
-    let (visible_width, center_x) =
-        visible_box(segment.start, segment.end, view.transform, secs_per_pixel);
+    let width = ((end - segment.start) / secs_per_pixel) as f32;
+    let (visible_width, center_x) = visible_box(segment.start, end, view.transform, secs_per_pixel);
 
     // `!segment.enabled && "opacity-60"` (text, `TL/TextTrack.tsx:365`) and
     // `"opacity-50"` (audio, `TL/AudioTrack.tsx:457`).
@@ -3544,7 +3569,7 @@ fn render_segment(
         fade_in, fade_out, ..
     } = &segment.detail
     {
-        let duration = (segment.end - segment.start).max(0.0001);
+        let duration = (end - segment.start).max(0.0001);
         for (edge_in, seconds) in [(true, *fade_in), (false, *fade_out)] {
             let fraction = (seconds / duration).clamp(0., 1.);
             if fraction <= 0.001 {
@@ -5620,6 +5645,79 @@ mod tests {
         assert_eq!(drawn[1].end, 0.32);
         let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.01);
         assert!((drawn[0].end - 0.14).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cached_keyboard_next_starts_match_drawn_segments_and_hit_test_across_scales() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("Cmd+K"),
+                typed: false,
+                keys: Arc::from(vec![
+                    TimelineKey::new(SharedString::new_static("⌘"), true),
+                    TimelineKey::new(SharedString::new_static("K"), false),
+                ]),
+            },
+        };
+        let segments = vec![
+            press(0.0, 2.0),
+            press(1.0, 3.0),
+            press(1.0, 1.5),
+            press(1.2, 1.4),
+            press(5.0, 6.0),
+            press(4.5, 6.5),
+            press(8.0, 8.2),
+            press(8.16, 8.32),
+        ];
+        let next_starts = keyboard_next_starts(&segments);
+        for secs_per_pixel in [0.001, 0.01, 0.05, 0.1] {
+            let drawn = drawn_segments(TrackKind::Keyboard, &segments, secs_per_pixel);
+            for (index, segment) in segments.iter().enumerate() {
+                let actual = keyboard_visible_end(segment, next_starts[index], secs_per_pixel);
+                assert_eq!(
+                    actual.to_bits(),
+                    drawn[index].end.to_bits(),
+                    "index {index} spp {secs_per_pixel}"
+                );
+            }
+            for step in 0..200 {
+                let x = step as f64 * 4.5;
+                let expected_hit = crate::editor_edits::hit_test(&drawn, 0, x, 0.0, secs_per_pixel);
+                let actual_hit = crate::editor_edits::hit_test_with_ends(
+                    &segments,
+                    0,
+                    x,
+                    0.0,
+                    secs_per_pixel,
+                    |index, seg| keyboard_visible_end(seg, next_starts[index], secs_per_pixel),
+                );
+                assert_eq!(actual_hit, expected_hit, "x {x} spp {secs_per_pixel}");
+            }
+        }
+    }
+
+    #[test]
+    fn patching_keyboard_segment_times_refreshes_cached_next_starts() {
+        let mut config = live_drag_config();
+        config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline")
+            .keyboard_segments = serde_json::from_value(serde_json::json!([
+            { "id": "a", "start": 0.0, "end": 4.0, "displayText": "A" },
+            { "id": "b", "start": 5.0, "end": 8.0, "displayText": "B" }
+        ]))
+        .expect("the segments parse");
+        let mut model = TimelineModel::build_for(&config, false, false, None);
+        assert_eq!(model.keyboard_next_starts, vec![None, None]);
+
+        let timeline = config.timeline.as_mut().unwrap();
+        timeline.keyboard_segments[1].start = 2.0;
+        assert!(model.patch_segment_times(timeline, TrackKind::Keyboard, 1));
+        assert_eq!(model.keyboard_next_starts, vec![Some(2.0), None]);
     }
 
     // -- Labels -------------------------------------------------------------
