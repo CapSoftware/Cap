@@ -1556,9 +1556,14 @@ impl SoundStart {
     }
 
     /// Distances come from whole ticks, so half a tick decides at the limits.
-    /// A sound that starts after the last picture is never heard.
+    fn is_gap(&self, seconds: f64) -> bool {
+        seconds >= Self::LATE - self.audio_time_base / 2.
+    }
+
+    /// A sound said to start after the last picture has a broken time and
+    /// stays as it is.
     fn is_late(&self, distance: f64) -> bool {
-        distance >= Self::LATE - self.audio_time_base / 2. && distance < self.picture_length
+        self.is_gap(distance) && distance < self.picture_length
     }
 
     fn is_early(&self, distance: f64) -> bool {
@@ -1734,7 +1739,7 @@ impl ImportAudio {
                     .held
                     .front()
                     .and_then(|next| start.distance(next))
-                    .filter(|next| start.is_late(*next) && next - end >= SoundStart::LATE);
+                    .filter(|next| start.is_late(*next) && start.is_gap(next - end));
                 if start.is_early(distance) || goes_on.is_some() && end <= 0. {
                     self.was_cut = true;
                     self.placement = Placement::Cutting(start, distance);
@@ -4826,6 +4831,7 @@ mod tests {
         };
         assert!(distance(10030) < SoundStart::LATE);
         assert!(start.is_late(distance(10030)) && !start.is_late(distance(10029)));
+        assert!(start.is_gap(distance(10030)) && !start.is_gap(distance(10029)));
         assert!(start.is_early(distance(9900)) && !start.is_early(distance(9901)));
         assert!(start.is_late(distance(75_000)) && !start.is_late(distance(100_000)));
     }
