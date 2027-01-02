@@ -25,6 +25,7 @@ type AuthUser = {
 
 const mocks = vi.hoisted(() => ({
 	users: [] as AuthUser[],
+	oidcAccounts: [] as { userId: string; providerAccountId: string }[],
 	where: vi.fn(),
 	select: vi.fn(),
 	validate: vi.fn<(...args: unknown[]) => Promise<ValidatedSsoIdentity>>(),
@@ -32,7 +33,10 @@ const mocks = vi.hoisted(() => ({
 	adapter: vi.fn<
 		(
 			client: unknown,
-			options: { getSsoIdentity: () => ValidatedSsoIdentity | null },
+			options: {
+				getSsoIdentity: () => ValidatedSsoIdentity | null;
+				isOidcLinkRestrictedToNewUser?: () => boolean;
+			},
 		) => Adapter
 	>(() => ({})),
 	isCap: undefined as string | undefined,
@@ -55,6 +59,7 @@ const env = vi.hoisted(() => ({
 	OIDC_ISSUER: undefined as string | undefined,
 	OIDC_CLIENT_ID: undefined as string | undefined,
 	OIDC_CLIENT_SECRET: undefined as string | undefined,
+	OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION: false,
 	RESEND_API_KEY: undefined,
 	WORKOS_API_KEY: "workos-secret",
 	WORKOS_CLIENT_ID: "workos-client",
@@ -151,6 +156,7 @@ describe("authOptions", () => {
 		env.OIDC_ISSUER = undefined;
 		env.OIDC_CLIENT_ID = undefined;
 		env.OIDC_CLIENT_SECRET = undefined;
+		env.OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION = false;
 		env.CAP_ALLOWED_SIGNUP_DOMAINS = undefined;
 		env.CAP_BLOCKED_SIGNUP_DOMAINS = undefined;
 		env.TRUSTED_PROXY_AUTH_HEADER = undefined;
@@ -168,14 +174,30 @@ describe("authOptions", () => {
 				authSessionVersion: 4,
 			},
 		];
+		mocks.oidcAccounts = [];
 		mocks.select.mockReset().mockImplementation(() => ({
 			from: () => ({ where: mocks.where }),
 		}));
 		mocks.where.mockReset().mockImplementation((condition: SQL) => ({
 			limit: async () => {
 				const query = new MySqlDialect().sqlToQuery(condition);
+				const accountMatch =
+					/^\(`accounts`\.`provider` = \? and `accounts`\.`providerAccountId` = \?\)$/.exec(
+						query.sql,
+					);
+				if (accountMatch) {
+					const [provider, providerAccountId] = query.params;
+					if (provider !== "oidc") {
+						throw new Error(`Unexpected account provider ${provider}`);
+					}
+					return mocks.oidcAccounts.filter(
+						(account) => account.providerAccountId === providerAccountId,
+					);
+				}
 				const match = /^`users`\.`(id|email)` = \?$/.exec(query.sql);
-				if (!match?.[1]) throw new Error("Unexpected auth-user predicate");
+				if (!match?.[1]) {
+					throw new Error(`Unexpected auth predicate ${query.sql}`);
+				}
 				const column = match[1] as "id" | "email";
 				return mocks.users.filter((user) => user[column] === query.params[0]);
 			},
@@ -279,38 +301,199 @@ describe("authOptions", () => {
 		},
 	);
 
-	it.each([undefined, "proxy-secret"])(
-		"preserves independent OIDC sign-in and its verified-email gate with proxy secret %s",
-		async (secret) => {
+	describe("generic OIDC email verification", () => {
+		const account: Account = {
+			provider: "oidc",
+			providerAccountId: "oidc-user",
+			type: "oauth",
+		};
+		type OidcProfile = { email?: string; email_verified?: unknown };
+		const userForProfile = (profile: OidcProfile) => ({
+			id: account.providerAccountId,
+			email: profile.email ?? null,
+		});
+		const signInWithProfile = (
+			profile: OidcProfile,
+			options = authOptions(),
+		) => {
+			const { signIn } = callbacksFor(options);
+			return signIn({ user: userForProfile(profile), account, profile });
+		};
+
+		beforeEach(() => {
 			env.OIDC_ISSUER = "https://idp.example";
 			env.OIDC_CLIENT_ID = "oidc-client";
 			env.OIDC_CLIENT_SECRET = "oidc-secret";
-			env.TRUSTED_PROXY_AUTH_HEADER = "x-openhost-is-owner";
-			env.TRUSTED_PROXY_AUTH_EMAIL = PROFILE.email;
-			env.TRUSTED_PROXY_AUTH_SECRET = secret;
-			const options = authOptions();
-			expect(providerIds(options)).toContain("oidc");
-			expect(providerIds(options).includes("trusted-proxy")).toBe(!!secret);
-			const { signIn } = callbacksFor(options);
-			const account: Account = {
-				provider: "oidc",
-				providerAccountId: "oidc-user",
-				type: "oauth",
-			};
-			for (const email_verified of [undefined, false, true]) {
-				const profile = { email: PROFILE.email, email_verified };
+		});
+
+		it.each([undefined, "proxy-secret"])(
+			"preserves independent OIDC sign-in with proxy secret %s",
+			async (secret) => {
+				env.TRUSTED_PROXY_AUTH_HEADER = "x-openhost-is-owner";
+				env.TRUSTED_PROXY_AUTH_EMAIL = PROFILE.email;
+				env.TRUSTED_PROXY_AUTH_SECRET = secret;
+				const options = authOptions();
+				expect(providerIds(options)).toContain("oidc");
+				expect(providerIds(options).includes("trusted-proxy")).toBe(!!secret);
+				const { signIn } = callbacksFor(options);
+				const profile = { email: PROFILE.email, email_verified: true };
+
 				await expect(
-					signIn({
-						user: AUTHENTICATED_USER,
-						account,
-						profile,
+					signIn({ user: userForProfile(profile), account, profile }),
+				).resolves.toBe(true);
+			},
+		);
+
+		it.each([
+			[true, true],
+			["true", true],
+			[false, "/login?error=OidcEmailUnverified"],
+			["false", "/login?error=OidcEmailUnverified"],
+			[undefined, "/login?error=OidcEmailUnverified"],
+		])("handles email_verified %j", async (emailVerified, expected) => {
+			await expect(
+				signInWithProfile({
+					email: "new@company.example",
+					email_verified: emailVerified,
+				}),
+			).resolves.toBe(expected);
+		});
+
+		it("rejects a missing email claim", async () => {
+			env.OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION = true;
+
+			await expect(signInWithProfile({ email_verified: true })).resolves.toBe(
+				"/login?error=OidcEmailUnverified",
+			);
+		});
+
+		describe("with unknown email verification allowed", () => {
+			beforeEach(() => {
+				env.OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION = true;
+			});
+
+			it.each([false, "false"])(
+				"always rejects explicit email_verified %j",
+				async (emailVerified) => {
+					mocks.select.mockClear();
+
+					await expect(
+						signInWithProfile({
+							email: "new@company.example",
+							email_verified: emailVerified,
+						}),
+					).resolves.toBe("/login?error=OidcEmailUnverified");
+					expect(mocks.select).not.toHaveBeenCalled();
+				},
+			);
+
+			it.each([undefined, null])(
+				"accepts missing email_verified (%j) for a new user",
+				async (emailVerified) => {
+					await expect(
+						signInWithProfile({
+							email: "new@company.example",
+							email_verified: emailVerified,
+						}),
+					).resolves.toBe(true);
+				},
+			);
+
+			it("enables the adapter's new-user linking restriction after accepting missing verification", async () => {
+				const options = authOptions();
+				void options.adapter;
+				const adapterOptions = mocks.adapter.mock.calls.at(-1)?.[1];
+				if (!adapterOptions?.isOidcLinkRestrictedToNewUser)
+					throw new Error("Missing OIDC link restriction");
+				expect(adapterOptions.isOidcLinkRestrictedToNewUser()).toBe(false);
+				await expect(
+					signInWithProfile({ email: "new@company.example" }, options),
+				).resolves.toBe(true);
+
+				expect(adapterOptions.isOidcLinkRestrictedToNewUser()).toBe(true);
+			});
+
+			it("leaves the adapter linking restriction off for a verified email", async () => {
+				const options = authOptions();
+				void options.adapter;
+				const adapterOptions = mocks.adapter.mock.calls.at(-1)?.[1];
+				if (!adapterOptions?.isOidcLinkRestrictedToNewUser)
+					throw new Error("Missing OIDC link restriction");
+				await expect(
+					signInWithProfile(
+						{
+							email: "new@company.example",
+							email_verified: "true",
+						},
+						options,
+					),
+				).resolves.toBe(true);
+
+				expect(adapterOptions.isOidcLinkRestrictedToNewUser()).toBe(false);
+			});
+
+			it.each([undefined, null])(
+				"does not auto-link missing email_verified (%j) to an existing unlinked user",
+				async (emailVerified) => {
+					await expect(
+						signInWithProfile({
+							email: PROFILE.email,
+							email_verified: emailVerified,
+						}),
+					).resolves.toBe("/login?error=OAuthAccountNotLinked");
+				},
+			);
+
+			it("does not auto-link missing verification through a unicode stored email alias", async () => {
+				mocks.users.push({
+					id: "unicode-user",
+					email: "person@exámple.com",
+					name: "Person",
+					lastName: null,
+					image: null,
+					authSessionVersion: 1,
+				});
+
+				await expect(
+					signInWithProfile({
+						email: "person@xn--exmple-qta.com",
+						email_verified: undefined,
 					}),
-				).resolves.toBe(
-					email_verified === true ? true : "/login?error=OidcEmailUnverified",
-				);
-			}
-		},
-	);
+				).resolves.toBe("/login?error=OAuthAccountNotLinked");
+			});
+
+			it.each([undefined, null])(
+				"accepts missing email_verified (%j) for an already-linked OIDC account",
+				async (emailVerified) => {
+					mocks.oidcAccounts = [
+						{
+							userId: AUTHENTICATED_USER.id,
+							providerAccountId: account.providerAccountId,
+						},
+					];
+
+					await expect(
+						signInWithProfile({
+							email: PROFILE.email,
+							email_verified: emailVerified,
+						}),
+					).resolves.toBe(true);
+				},
+			);
+
+			it.each(["yes", 1])(
+				"rejects malformed email_verified %j",
+				async (emailVerified) => {
+					await expect(
+						signInWithProfile({
+							email: "new@company.example",
+							email_verified: emailVerified,
+						}),
+					).resolves.toBe("/login?error=OidcEmailUnverified");
+				},
+			);
+		});
+	});
 
 	describe("trusted-proxy authorize", () => {
 		type Authorize = (

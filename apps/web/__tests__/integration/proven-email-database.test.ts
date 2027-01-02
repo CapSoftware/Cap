@@ -68,19 +68,21 @@ describe.runIf(Boolean(databaseUrl))(
 
 		it("records Google and OIDC sign-ins only when the provider says the email is verified", async () => {
 			for (const provider of ["google", "oidc"]) {
-				const proven = await createUser();
-				expect(
-					await recordProvenEmail(proven.userId, {
-						provider,
-						profile: {
-							email: proven.email.toUpperCase(),
-							email_verified: true,
-						},
-					}),
-				).toBe(true);
-				expect(await verifiedAt(proven.userId)).not.toBeNull();
+				for (const email_verified of [true, "true"]) {
+					const proven = await createUser();
+					expect(
+						await recordProvenEmail(proven.userId, {
+							provider,
+							profile: {
+								email: proven.email.toUpperCase(),
+								email_verified,
+							},
+						}),
+					).toBe(true);
+					expect(await verifiedAt(proven.userId)).not.toBeNull();
+				}
 
-				for (const email_verified of [false, "true", undefined]) {
+				for (const email_verified of [false, "false", undefined]) {
 					const unproven = await createUser();
 					expect(
 						await recordProvenEmail(unproven.userId, {
@@ -112,9 +114,22 @@ describe.runIf(Boolean(databaseUrl))(
 				).toBe(true);
 				expect(await verifiedAt(proven.userId)).not.toBeNull();
 
+				const stringVerified = await createUser();
+				expect(
+					await recordProvenEmail(stringVerified.userId, {
+						provider,
+						profile: { id: "sub-1", name: "Test", email: stringVerified.email },
+						idToken: token({
+							email: stringVerified.email,
+							email_verified: "true",
+						}),
+					}),
+				).toBe(true);
+				expect(await verifiedAt(stringVerified.userId)).not.toBeNull();
+
 				const unprovenTokens = (email: string) => [
 					token({ email, email_verified: false }),
-					token({ email, email_verified: "true" }),
+					token({ email, email_verified: "false" }),
 					token({ email: "someone-else@example.com", email_verified: true }),
 					"not-a-token",
 					undefined,
