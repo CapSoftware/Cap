@@ -80,13 +80,20 @@ pub fn should_cancel_mask_build(previous: &[MaskRequest], requests: &[MaskReques
 
 pub fn plan_masks<T>(previous: &[MaskEntry<T>], requests: &[MaskRequest]) -> Vec<Option<usize>> {
     let mut used = vec![false; previous.len()];
+    let mut first = 0;
     requests
         .iter()
         .map(|request| {
-            let index = previous
-                .iter()
-                .enumerate()
-                .position(|(index, entry)| !used[index] && entry.request == *request)?;
+            while used.get(first) == Some(&true) {
+                first += 1;
+            }
+            let index = first
+                + previous[first..]
+                    .iter()
+                    .enumerate()
+                    .position(|(offset, entry)| {
+                        !used[first + offset] && entry.request == *request
+                    })?;
             used[index] = true;
             Some(index)
         })
@@ -344,6 +351,24 @@ mod tests {
         let installed = finish_mask_build(&current, cached(&built_requests));
         assert!(retired_mask_values(&current, &installed, Arc::as_ptr).is_empty());
         assert!(Arc::ptr_eq(installed[1].value.as_ref().unwrap(), &image));
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_mask_plan() {
+        let mut next = requests(128);
+        let previous = cached(&next);
+        next[120].region.0 += 1;
+        let expected: Vec<_> = (0..128).map(|i| (i != 120).then_some(i)).collect();
+        let mut samples = [0; 101];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(plan_masks(&previous, &next));
+            *sample = start.elapsed().as_nanos();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("mask_plan {} ns", samples[50]);
     }
 
     #[test]
