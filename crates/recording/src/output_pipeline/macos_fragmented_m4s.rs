@@ -35,13 +35,6 @@ use std::{
 };
 use tracing::*;
 
-fn get_muxer_buffer_size() -> usize {
-    std::env::var("CAP_MUXER_BUFFER_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(60)
-}
-
 struct FrameDropTracker {
     drops_in_window: u32,
     frames_in_window: u32,
@@ -610,7 +603,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
 
 impl MacOSFragmentedM4SMuxer {
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size = super::core::muxer_buffer_size_for_video(&self.video_config, 60);
         debug!(
             buffer_size = buffer_size,
             "M4S muxer encoder channel buffer size"
@@ -1148,7 +1141,7 @@ impl Muxer for MacOSFragmentedM4SCameraMuxer {
 
 impl MacOSFragmentedM4SCameraMuxer {
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size = super::core::muxer_buffer_size_for_video(&self.video_config, 60);
         debug!(
             buffer_size = buffer_size,
             "M4S camera muxer encoder channel buffer size"

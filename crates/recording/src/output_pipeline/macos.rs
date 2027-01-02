@@ -63,15 +63,25 @@ fn check_disk_space_to_start(output_path: &std::path::Path) -> anyhow::Result<()
     Ok(())
 }
 
+fn default_mp4_muxer_buffer_size(instant_mode: bool) -> usize {
+    if instant_mode {
+        DEFAULT_MP4_MUXER_BUFFER_SIZE_INSTANT
+    } else {
+        DEFAULT_MP4_MUXER_BUFFER_SIZE
+    }
+}
+
 fn get_mp4_muxer_buffer_size(instant_mode: bool) -> usize {
-    std::env::var("CAP_MP4_MUXER_BUFFER_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(if instant_mode {
-            DEFAULT_MP4_MUXER_BUFFER_SIZE_INSTANT
-        } else {
-            DEFAULT_MP4_MUXER_BUFFER_SIZE
-        })
+    super::core::env_usize("CAP_MP4_MUXER_BUFFER_SIZE")
+        .unwrap_or_else(|| default_mp4_muxer_buffer_size(instant_mode))
+}
+
+fn mp4_muxer_buffer_size_for_video(video_config: &VideoInfo, instant_mode: bool) -> usize {
+    super::core::budgeted_queue_capacity_or_env(
+        "CAP_MP4_MUXER_BUFFER_SIZE",
+        super::core::estimated_video_frame_bytes(video_config),
+        default_mp4_muxer_buffer_size(instant_mode),
+    )
 }
 
 fn get_mp4_audio_finish_timeout(instant_mode: bool) -> Duration {
@@ -345,14 +355,16 @@ impl Muxer for AVFoundationMp4Muxer {
 
         check_disk_space_to_start(&output_path)?;
 
-        let buffer_size = get_mp4_muxer_buffer_size(config.instant_mode);
+        let video_buffer_size = mp4_muxer_buffer_size_for_video(&video_config, config.instant_mode);
+        let audio_buffer_size = get_mp4_muxer_buffer_size(config.instant_mode);
         debug!(
-            buffer_size,
+            video_buffer_size,
+            audio_buffer_size,
             instant_mode = config.instant_mode,
             "MP4 muxer encoder channel buffer size"
         );
 
-        let (video_tx, video_rx) = sync_channel::<Option<VideoFrameMessage>>(buffer_size);
+        let (video_tx, video_rx) = sync_channel::<Option<VideoFrameMessage>>(video_buffer_size);
         let (ready_tx, ready_rx) = sync_channel::<anyhow::Result<()>>(1);
 
         let encoder = if config.instant_mode {
@@ -411,14 +423,14 @@ impl Muxer for AVFoundationMp4Muxer {
         let is_instant = config.instant_mode;
 
         let (channel_pressure, channel_depth) = if is_instant {
-            let (tracker, depth) = ChannelPressureTracker::new(buffer_size);
+            let (tracker, depth) = ChannelPressureTracker::new(video_buffer_size);
             (Some(tracker), Some(depth))
         } else {
             (None, None)
         };
         let (audio_channel_pressure, audio_channel_depth) = if is_instant && audio_config.is_some()
         {
-            let (tracker, depth) = ChannelPressureTracker::new(buffer_size);
+            let (tracker, depth) = ChannelPressureTracker::new(audio_buffer_size);
             (Some(tracker), Some(depth))
         } else {
             (None, None)
@@ -578,7 +590,7 @@ impl Muxer for AVFoundationMp4Muxer {
             .map_err(|_| anyhow!("MP4 encoder thread ended unexpectedly"))??;
 
         let (audio_tx, audio_handle) = if audio_config.is_some() {
-            let (audio_tx, audio_rx) = sync_channel::<Option<AudioFrameMessage>>(buffer_size);
+            let (audio_tx, audio_rx) = sync_channel::<Option<AudioFrameMessage>>(audio_buffer_size);
             let encoder_clone = encoder.clone();
             let audio_fatal_error = fatal_error.clone();
             let (audio_ready_tx, audio_ready_rx) = sync_channel::<anyhow::Result<()>>(1);
@@ -1090,14 +1102,16 @@ impl Muxer for AVFoundationCameraMuxer {
         check_disk_space_to_start(&output_path)?;
 
         let is_instant = config.instant_mode;
-        let buffer_size = get_mp4_muxer_buffer_size(is_instant);
+        let video_buffer_size = mp4_muxer_buffer_size_for_video(&video_config, is_instant);
+        let audio_buffer_size = get_mp4_muxer_buffer_size(is_instant);
         debug!(
-            buffer_size,
+            video_buffer_size,
+            audio_buffer_size,
             instant_mode = is_instant,
             "Camera MP4 muxer encoder channel buffer size"
         );
 
-        let (video_tx, video_rx) = sync_channel::<Option<CameraFrameMessage>>(buffer_size);
+        let (video_tx, video_rx) = sync_channel::<Option<CameraFrameMessage>>(video_buffer_size);
         let (ready_tx, ready_rx) = sync_channel::<anyhow::Result<()>>(1);
 
         let encoder = if is_instant {
@@ -1264,14 +1278,14 @@ impl Muxer for AVFoundationCameraMuxer {
 
         let (audio_channel_pressure, audio_channel_depth) = if is_instant && audio_config.is_some()
         {
-            let (tracker, depth) = ChannelPressureTracker::new(buffer_size);
+            let (tracker, depth) = ChannelPressureTracker::new(audio_buffer_size);
             (Some(tracker), Some(depth))
         } else {
             (None, None)
         };
 
         let (audio_tx, audio_handle) = if audio_config.is_some() {
-            let (audio_tx, audio_rx) = sync_channel::<Option<AudioFrameMessage>>(buffer_size);
+            let (audio_tx, audio_rx) = sync_channel::<Option<AudioFrameMessage>>(audio_buffer_size);
             let encoder_clone = encoder.clone();
             let audio_fatal_error = fatal_error.clone();
             let (audio_ready_tx, audio_ready_rx) = sync_channel::<anyhow::Result<()>>(1);
@@ -1749,32 +1763,74 @@ mod tests {
             assert_eq!(DEFAULT_MP4_MUXER_BUFFER_SIZE, 60);
         }
 
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        struct EnvVarGuard<'a> {
+            _lock: std::sync::MutexGuard<'a, ()>,
+        }
+
+        impl<'a> EnvVarGuard<'a> {
+            fn set(value: &str) -> Self {
+                let lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                unsafe {
+                    std::env::set_var("CAP_MP4_MUXER_BUFFER_SIZE", value);
+                }
+                Self { _lock: lock }
+            }
+
+            fn unset() -> Self {
+                let lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                unsafe {
+                    std::env::remove_var("CAP_MP4_MUXER_BUFFER_SIZE");
+                }
+                Self { _lock: lock }
+            }
+        }
+
+        impl Drop for EnvVarGuard<'_> {
+            fn drop(&mut self) {
+                unsafe {
+                    std::env::remove_var("CAP_MP4_MUXER_BUFFER_SIZE");
+                }
+            }
+        }
+
         #[test]
         fn env_override_takes_precedence() {
-            unsafe {
-                std::env::set_var("CAP_MP4_MUXER_BUFFER_SIZE", "500");
+            let _guard = EnvVarGuard::set("500");
+            assert_eq!(get_mp4_muxer_buffer_size(false), 500);
+            assert_eq!(get_mp4_muxer_buffer_size(true), 500);
+        }
+
+        #[test]
+        fn video_budget_caps_4k_and_respects_env_override() {
+            let uhd = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Nv12, 3840, 2160, 60);
+            {
+                let _guard = EnvVarGuard::unset();
+                assert_eq!(mp4_muxer_buffer_size_for_video(&uhd, false), 10);
+                assert_eq!(mp4_muxer_buffer_size_for_video(&uhd, true), 10);
             }
-            let normal = get_mp4_muxer_buffer_size(false);
-            let instant = get_mp4_muxer_buffer_size(true);
-            unsafe {
-                std::env::remove_var("CAP_MP4_MUXER_BUFFER_SIZE");
+            {
+                let _guard = EnvVarGuard::set("42");
+                assert_eq!(mp4_muxer_buffer_size_for_video(&uhd, true), 42);
             }
-            assert_eq!(normal, 500);
-            assert_eq!(instant, 500);
+            {
+                let _guard = EnvVarGuard::set("0");
+                assert_eq!(mp4_muxer_buffer_size_for_video(&uhd, true), 1);
+            }
         }
 
         #[test]
         fn invalid_env_falls_back_to_defaults() {
-            unsafe {
-                std::env::set_var("CAP_MP4_MUXER_BUFFER_SIZE", "not_a_number");
-            }
-            let normal = get_mp4_muxer_buffer_size(false);
-            let instant = get_mp4_muxer_buffer_size(true);
-            unsafe {
-                std::env::remove_var("CAP_MP4_MUXER_BUFFER_SIZE");
-            }
-            assert_eq!(normal, DEFAULT_MP4_MUXER_BUFFER_SIZE);
-            assert_eq!(instant, DEFAULT_MP4_MUXER_BUFFER_SIZE_INSTANT);
+            let _guard = EnvVarGuard::set("not_a_number");
+            assert_eq!(
+                get_mp4_muxer_buffer_size(false),
+                DEFAULT_MP4_MUXER_BUFFER_SIZE
+            );
+            assert_eq!(
+                get_mp4_muxer_buffer_size(true),
+                DEFAULT_MP4_MUXER_BUFFER_SIZE_INSTANT
+            );
         }
     }
 

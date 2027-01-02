@@ -24,18 +24,11 @@ use std::{
 };
 use tracing::*;
 
-const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
+use super::core::DEFAULT_MUXER_BUFFER_SIZE;
 
 /// The direct Media Foundation encoder loads the same vendor transforms as
 /// FFmpeg's `h264_mf`, so it shares that name for crash recovery.
 const MEDIA_FOUNDATION_ENCODER: &str = "h264_mf";
-
-fn get_muxer_buffer_size() -> usize {
-    std::env::var("CAP_MUXER_BUFFER_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE)
-}
 
 fn try_reference_video_frame(
     frame: &ffmpeg::frame::Video,
@@ -194,7 +187,8 @@ impl Muxer for WindowsMuxer {
         let output_size = config.output_size.unwrap_or(input_size);
         let fragmented = config.fragmented;
         let frag_duration_us = config.frag_duration_us;
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size =
+            super::core::muxer_buffer_size_for_video(&video_config, DEFAULT_MUXER_BUFFER_SIZE);
         debug!(
             buffer_size = buffer_size,
             "Windows MP4 muxer encoder channel buffer size"
@@ -889,7 +883,8 @@ impl Muxer for WindowsCameraMuxer {
         let fragmented = config.fragmented;
         let frag_duration_us = config.frag_duration_us;
 
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size =
+            super::core::muxer_buffer_size_for_video(&video_config, DEFAULT_MUXER_BUFFER_SIZE);
         debug!(
             buffer_size = buffer_size,
             "Windows MP4 camera muxer encoder channel buffer size"

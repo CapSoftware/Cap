@@ -260,7 +260,7 @@ impl FrameScaler {
         Self::with_pool(
             expected_width,
             expected_height,
-            get_pixel_buffer_pool_size(),
+            pixel_buffer_pool_size_for(expected_width, expected_height),
         )
     }
 
@@ -294,11 +294,9 @@ impl FrameScaler {
     }
 }
 
-fn get_pixel_buffer_pool_size() -> usize {
-    std::env::var("CAP_PIXEL_BUFFER_POOL_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(20)
+fn pixel_buffer_pool_size_for(width: usize, height: usize) -> usize {
+    let nv12_bytes = width.saturating_mul(height).saturating_mul(3) / 2;
+    output_pipeline::budgeted_queue_capacity_or_env("CAP_PIXEL_BUFFER_POOL_SIZE", nv12_bytes, 20)
 }
 
 fn create_pixel_buffer_pool(
@@ -337,11 +335,12 @@ fn create_pixel_buffer_pool(
     cv::PixelBufPool::new(Some(pool_attrs.as_ref()), Some(pixel_buf_attrs.as_ref())).ok()
 }
 
-fn get_screen_buffer_size() -> usize {
-    std::env::var("CAP_SCREEN_BUFFER_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(15)
+fn screen_buffer_size_for(video_info: &VideoInfo) -> usize {
+    output_pipeline::budgeted_queue_capacity_or_env(
+        "CAP_SCREEN_BUFFER_SIZE",
+        output_pipeline::estimated_video_frame_bytes(video_info),
+        15,
+    )
 }
 
 fn get_max_queue_depth() -> isize {
@@ -549,7 +548,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
         &self,
     ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>)> {
         let (error_tx, error_rx) = broadcast::channel(1);
-        let buffer_size = get_screen_buffer_size();
+        let buffer_size = screen_buffer_size_for(&self.video_info);
         debug!(buffer_size = buffer_size, "Screen capture buffer size");
         let (video_tx, video_rx) = flume::bounded(buffer_size);
         let drop_counter: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
@@ -1286,6 +1285,12 @@ pub struct VideoSource {
 impl output_pipeline::VideoSource for VideoSource {
     type Config = VideoSourceConfig;
     type Frame = VideoFrame;
+
+    fn channel_capacity(config: &Self::Config) -> Option<usize> {
+        Some(output_pipeline::video_source_channel_capacity(
+            config.inner.info(),
+        ))
+    }
 
     async fn setup(
         config: Self::Config,

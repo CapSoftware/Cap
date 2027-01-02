@@ -1047,6 +1047,12 @@ impl output_pipeline::VideoSource for VideoSource {
     type Config = VideoSourceConfig;
     type Frame = VideoFrame;
 
+    fn channel_capacity(config: &Self::Config) -> Option<usize> {
+        Some(output_pipeline::video_source_channel_capacity(
+            &config.video_info,
+        ))
+    }
+
     async fn setup(
         VideoSourceConfig {
             video_info,

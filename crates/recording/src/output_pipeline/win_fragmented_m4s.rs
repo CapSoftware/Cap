@@ -1,6 +1,7 @@
 use super::core::{
-    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    combine_finish_errors, wait_for_blocking_thread_finish,
+    BlockingThreadFinish, DEFAULT_MUXER_BUFFER_SIZE, DiskSpaceMonitor, HealthSender,
+    PipelineHealthEvent, SharedHealthSender, combine_finish_errors, env_usize,
+    muxer_buffer_size_for_video, wait_for_blocking_thread_finish,
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::mjpeg::MjpegDecoder;
@@ -33,15 +34,6 @@ use std::{
     time::Duration,
 };
 use tracing::*;
-
-const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
-
-fn get_muxer_buffer_size() -> usize {
-    std::env::var("CAP_MUXER_BUFFER_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE)
-}
 
 struct FrameDropTracker {
     drops_in_window: u32,
@@ -486,7 +478,9 @@ impl Muxer for WindowsFragmentedM4SMuxer {
 
 impl WindowsFragmentedM4SMuxer {
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size = env_usize("CAP_MUXER_BUFFER_SIZE")
+            .map(|n| n.max(1))
+            .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE);
         let capacity = queue_capacity(
             self.video_config.width,
             self.video_config.height,
@@ -1001,7 +995,8 @@ impl WindowsFragmentedM4SCameraMuxer {
     }
 
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size =
+            muxer_buffer_size_for_video(&self.video_config, DEFAULT_MUXER_BUFFER_SIZE);
         debug!(
             buffer_size = buffer_size,
             "Windows M4S camera muxer encoder channel buffer size"

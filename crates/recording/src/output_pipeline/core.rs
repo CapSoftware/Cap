@@ -1917,13 +1917,90 @@ async fn next_frame<S: futures::Stream + Unpin>(rx: &mut S) -> (Option<S::Item>,
     }
 }
 
-const DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY: usize = 300;
+// Queue sizing is a byte budget, not a fixed frame count: a queue holds
+// `BYTE_BUDGET / estimated_frame_bytes` frames, so worst-case memory per queue
+// stays roughly constant as resolution and bit depth climb (e.g. 1080p NV12 ->
+// 43 frames, 4K NV12 -> 10, 4K BGRA -> 4; see the budget test below). The
+// values are tuning constants, not derived from anything external, and both the
+// muxer and source channels can be overridden at runtime via their env vars.
+//
+// - BYTE_BUDGET: memory ceiling for a single in-flight video queue (128 MiB).
+// - MIN_VIDEO_QUEUE_FRAMES: floor, so even a frame larger than the budget still
+//   gets a queue deep enough to pipeline capture -> encode hand-off.
+// - DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY: the legacy fixed frame cap, reused as
+//   the upper bound (max_frames) for source channels so a low-resolution track,
+//   where the byte budget would permit far more, doesn't grow unboundedly.
+const DEFAULT_VIDEO_QUEUE_BYTE_BUDGET: usize = 128 * 1024 * 1024;
+const MIN_VIDEO_QUEUE_FRAMES: usize = 4;
+const DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY: usize = 32;
 
-fn get_video_source_channel_capacity() -> usize {
-    std::env::var("CAP_VIDEO_SOURCE_BUFFER_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY)
+/// Default upper bound (max_frames) for muxer buffers on platforms that use a
+/// deeper queue than the inline 30/60 defaults. Byte-budgeted like every other
+/// queue (see [`DEFAULT_VIDEO_QUEUE_BYTE_BUDGET`]); this only caps the frame
+/// count a low-resolution track would otherwise be allowed.
+#[cfg(windows)]
+pub(crate) const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
+
+pub(crate) fn estimated_video_frame_bytes(info: &VideoInfo) -> usize {
+    let pixels = (info.width as usize).saturating_mul(info.height as usize);
+    match info.pixel_format {
+        cap_media_info::Pixel::NV12
+        | cap_media_info::Pixel::NV21
+        | cap_media_info::Pixel::YUV420P
+        | cap_media_info::Pixel::YUVJ420P => pixels.saturating_mul(3) / 2,
+        cap_media_info::Pixel::UYVY422
+        | cap_media_info::Pixel::YUYV422
+        | cap_media_info::Pixel::YUV422P
+        | cap_media_info::Pixel::YUVJ422P
+        | cap_media_info::Pixel::NV16 => pixels.saturating_mul(2),
+        _ => pixels.saturating_mul(4),
+    }
+    .max(1)
+}
+
+fn budgeted_video_queue_capacity_for_bytes(frame_bytes: usize, max_frames: usize) -> usize {
+    let by_bytes = DEFAULT_VIDEO_QUEUE_BYTE_BUDGET / frame_bytes.max(1);
+    max_frames
+        .min(by_bytes)
+        .max(MIN_VIDEO_QUEUE_FRAMES.min(max_frames.max(1)))
+}
+
+pub(crate) fn budgeted_video_queue_capacity(info: &VideoInfo, max_frames: usize) -> usize {
+    budgeted_video_queue_capacity_for_bytes(estimated_video_frame_bytes(info), max_frames)
+}
+
+pub(crate) fn budgeted_queue_capacity_or_env(
+    env_var: &str,
+    frame_bytes: usize,
+    max_frames: usize,
+) -> usize {
+    if let Some(explicit) = env_usize(env_var) {
+        return explicit.max(1);
+    }
+    budgeted_video_queue_capacity_for_bytes(frame_bytes, max_frames)
+}
+
+pub(crate) fn env_usize(name: &str) -> Option<usize> {
+    std::env::var(name).ok().and_then(|s| s.parse().ok())
+}
+
+pub(crate) fn video_source_channel_capacity(info: &VideoInfo) -> usize {
+    budgeted_video_queue_capacity(info, DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY)
+}
+
+pub(crate) fn muxer_buffer_size_for_video(
+    video_config: &VideoInfo,
+    default_frames: usize,
+) -> usize {
+    budgeted_queue_capacity_or_env(
+        "CAP_MUXER_BUFFER_SIZE",
+        estimated_video_frame_bytes(video_config),
+        default_frames,
+    )
+}
+
+fn explicit_video_source_channel_capacity() -> Option<usize> {
+    env_usize("CAP_VIDEO_SOURCE_BUFFER_SIZE").map(|n| n.max(1))
 }
 
 pub struct TimestampAnomalyTracker {
@@ -3906,7 +3983,9 @@ async fn setup_video_source<TVideo: VideoSource>(
     video_config: TVideo::Config,
     setup_ctx: &mut SetupCtx,
 ) -> anyhow::Result<(TVideo, mpsc::Receiver<TVideo::Frame>)> {
-    let capacity = get_video_source_channel_capacity();
+    let capacity = explicit_video_source_channel_capacity()
+        .or_else(|| TVideo::channel_capacity(&video_config))
+        .unwrap_or(DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY);
     let (video_tx, video_rx) = mpsc::channel(capacity);
     let video_source = TVideo::setup(video_config, video_tx, setup_ctx).await?;
 
@@ -6162,6 +6241,11 @@ pub struct ChannelVideoSourceConfig<TVideoFrame> {
 }
 
 impl<TVideoFrame> ChannelVideoSourceConfig<TVideoFrame> {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn info(&self) -> &VideoInfo {
+        &self.info
+    }
+
     pub fn new(info: VideoInfo, rx: flume::Receiver<TVideoFrame>) -> Self {
         Self { info, rx }
     }
@@ -6172,6 +6256,10 @@ pub struct ChannelVideoSource<TVideoFrame>(VideoInfo, PhantomData<TVideoFrame>);
 impl<TVideoFrame: VideoFrame> VideoSource for ChannelVideoSource<TVideoFrame> {
     type Config = ChannelVideoSourceConfig<TVideoFrame>;
     type Frame = TVideoFrame;
+
+    fn channel_capacity(config: &Self::Config) -> Option<usize> {
+        Some(video_source_channel_capacity(&config.info))
+    }
 
     async fn setup(
         config: Self::Config,
@@ -6276,6 +6364,10 @@ impl Deref for AudioFrame {
 pub trait VideoSource: Send + 'static {
     type Config;
     type Frame: VideoFrame;
+
+    fn channel_capacity(_config: &Self::Config) -> Option<usize> {
+        None
+    }
 
     fn setup(
         config: Self::Config,
@@ -6444,6 +6536,28 @@ mod tests {
             task_failure("wayland-pipewire-capture-thread", &error).to_string(),
             "Task wayland-pipewire-capture-thread failed: connect PipeWire stream to portal node: Invalid argument (os error 22)"
         );
+    }
+
+    #[test]
+    fn video_queue_budget_scales_down_high_resolution_tracks() {
+        use cap_media_info::RawVideoFormat;
+
+        let hd = VideoInfo::from_raw(RawVideoFormat::Nv12, 1280, 720, 30);
+        let fhd = VideoInfo::from_raw(RawVideoFormat::Nv12, 1920, 1080, 60);
+        let uhd = VideoInfo::from_raw(RawVideoFormat::Nv12, 3840, 2160, 60);
+        let five_k = VideoInfo::from_raw(RawVideoFormat::Nv12, 5120, 2880, 60);
+        let fhd_bgrz = VideoInfo::from_raw_ffmpeg(cap_media_info::Pixel::BGRZ, 1920, 1080, 30);
+        let uhd_bgra = VideoInfo::from_raw(RawVideoFormat::Bgra, 3840, 2160, 60);
+
+        assert_eq!(estimated_video_frame_bytes(&fhd), 1920 * 1080 * 3 / 2);
+        assert_eq!(estimated_video_frame_bytes(&uhd_bgra), 3840 * 2160 * 4);
+        assert_eq!(budgeted_video_queue_capacity(&hd, 32), 32);
+        assert_eq!(budgeted_video_queue_capacity(&fhd, 60), 43);
+        assert_eq!(budgeted_video_queue_capacity(&fhd_bgrz, 30), 16);
+        assert_eq!(budgeted_video_queue_capacity(&uhd, 60), 10);
+        assert_eq!(budgeted_video_queue_capacity(&five_k, 60), 6);
+        assert_eq!(budgeted_video_queue_capacity(&uhd_bgra, 240), 4);
+        assert_eq!(budgeted_video_queue_capacity(&uhd_bgra, 4), 4);
     }
 
     #[cfg(not(target_os = "linux"))]

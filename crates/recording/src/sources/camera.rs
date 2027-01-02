@@ -73,6 +73,10 @@ impl VideoSource for Camera {
     type Config = CameraTrackInput<FFmpegVideoFrame>;
     type Frame = FFmpegVideoFrame;
 
+    fn channel_capacity(config: &Self::Config) -> Option<usize> {
+        config.video_channel_capacity()
+    }
+
     async fn setup(
         input: Self::Config,
         video_tx: mpsc::Sender<Self::Frame>,
