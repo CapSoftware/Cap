@@ -58,6 +58,7 @@ import {
 export const dynamic = "force-dynamic";
 
 const MAX_LEGACY_PLAYLIST_URIS = 10_000;
+const MAX_LEGACY_PLAYLIST_PAGES = 100;
 
 const GetPlaylistParams = Schema.Struct({
 	videoId: Video.VideoId,
@@ -773,17 +774,19 @@ const getPlaylistResponse = (
 				const lines = playlistText.split("\n");
 				const streamValidity = streamUrlValidity();
 
-				for (const [index, line] of lines.entries()) {
-					if (line.endsWith(".ts")) {
-						const url = yield* bucket.getSignedObjectUrl(
-							`${video.ownerId}/${video.id}/combined-source/${line}`,
-							streamValidity,
-						);
-						lines[index] = url;
-					}
-				}
+				const signedLines = yield* Effect.forEach(
+					lines,
+					(line) =>
+						line.endsWith(".ts")
+							? bucket.getSignedObjectUrl(
+									`${video.ownerId}/${video.id}/combined-source/${line}`,
+									streamValidity,
+								)
+							: Effect.succeed(line),
+					{ concurrency: 16 },
+				);
 
-				const playlist = lines.join("\n");
+				const playlist = signedLines.join("\n");
 
 				return HttpServerResponse.text(playlist, {
 					headers: {
@@ -845,11 +848,55 @@ const getPlaylistResponse = (
 				return yield* Effect.fail(new HttpApiError.NotFound());
 			}
 
-			const objects = yield* bucket.listObjects({ prefix });
+			const isMalformedPage = (
+				candidate: {
+					Contents?: { Key?: string }[];
+					IsTruncated?: boolean;
+					NextContinuationToken?: string;
+				},
+				tokenUsed: string | undefined,
+			) =>
+				candidate.Contents?.some(
+					(object) => !(object.Key ?? "").startsWith(prefix),
+				) ||
+				(candidate.IsTruncated &&
+					(!candidate.NextContinuationToken ||
+						candidate.NextContinuationToken === tokenUsed ||
+						(candidate.Contents?.length ?? 0) === 0));
+
+			let page = yield* bucket.listObjects({
+				prefix,
+				maxKeys: 1000,
+			});
+			const contents = [...(page.Contents ?? [])];
+			let pagesFetched = 1;
+			if (
+				isMalformedPage(page, undefined) ||
+				contents.length > MAX_LEGACY_PLAYLIST_URIS
+			) {
+				return yield* Effect.fail(new HttpApiError.BadRequest());
+			}
+			while (page.IsTruncated && page.NextContinuationToken) {
+				const tokenUsed = page.NextContinuationToken;
+				pagesFetched += 1;
+				page = yield* bucket.listObjects({
+					prefix,
+					maxKeys: 1000,
+					continuationToken: tokenUsed,
+				});
+				contents.push(...(page.Contents ?? []));
+				if (
+					isMalformedPage(page, tokenUsed) ||
+					contents.length > MAX_LEGACY_PLAYLIST_URIS ||
+					(pagesFetched >= MAX_LEGACY_PLAYLIST_PAGES && page.IsTruncated)
+				) {
+					return yield* Effect.fail(new HttpApiError.BadRequest());
+				}
+			}
 
 			const streamValidity = streamUrlValidity();
 			const chunksUrls = yield* Effect.all(
-				(objects.Contents || []).map((object) =>
+				contents.map((object) =>
 					Effect.gen(function* () {
 						const url = yield* bucket.getSignedObjectUrl(
 							object.Key ?? "",
@@ -867,7 +914,7 @@ const getPlaylistResponse = (
 						};
 					}),
 				),
-				{ concurrency: "unbounded" },
+				{ concurrency: 32 },
 			);
 
 			const generatedPlaylist = generateM3U8Playlist(chunksUrls);
