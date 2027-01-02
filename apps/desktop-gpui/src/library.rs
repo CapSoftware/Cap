@@ -459,10 +459,20 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_dir() || is_fresh_blank(&path) {
+            #[cfg(not(windows))]
+            let metadata = path.metadata();
+            #[cfg(windows)]
+            let metadata = match entry.metadata() {
+                Ok(metadata) if !metadata.is_symlink() => Ok(metadata),
+                _ => path.metadata(),
+            };
+            let Ok(metadata) = metadata else {
+                continue;
+            };
+            if !metadata.is_dir() || is_fresh_blank(&path) {
                 continue;
             }
-            let sort_time_millis = media_sort_time_millis(&path);
+            let sort_time_millis = metadata_sort_time_millis(&metadata);
             paths.push((path, sort_time_millis));
         }
     }
@@ -3073,6 +3083,48 @@ mod tests {
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::write(bundle.join("recording-meta.json"), meta).unwrap();
         bundle
+    }
+
+    #[test]
+    fn recording_discovery_uses_directory_times_even_without_a_cap_extension() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = write_studio_bundle(root.path(), "recording", 1);
+        let renamed = root.path().join("recording");
+        std::fs::rename(bundle, &renamed).unwrap();
+        std::fs::write(root.path().join("loose.cap"), b"").unwrap();
+        let dirs = [root.path().to_path_buf()];
+        let mut scan = scanned_recordings_in(&dirs);
+        let item = scan.next().unwrap();
+        assert_eq!(item.path, renamed);
+        assert_eq!(item.sort_time_millis, media_sort_time_millis(&renamed));
+        assert!(scan.next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recording_discovery_follows_linked_bundles_and_keeps_ties_in_directory_order() {
+        let root = tempfile::tempdir().unwrap();
+        let target = write_studio_bundle(root.path(), "target", 1);
+        let file = target.join("recording-meta.json");
+        let dirs = [root.path().join("active"), root.path().join("archive")];
+        for dir in &dirs {
+            std::fs::create_dir(dir).unwrap();
+            std::os::unix::fs::symlink(&target, dir.join("alias.cap")).unwrap();
+            std::os::unix::fs::symlink(&file, dir.join("file.cap")).unwrap();
+            std::os::unix::fs::symlink(dir.join("gone"), dir.join("broken.cap")).unwrap();
+        }
+        let actual: Vec<_> = scanned_recordings_in(&dirs)
+            .map(|item| (item.path, item.sort_time_millis))
+            .collect();
+        let timestamp = media_sort_time_millis(&target);
+        assert_eq!(
+            actual,
+            dirs.each_ref()
+                .map(|dir| (dir.join("alias.cap"), timestamp))
+        );
+
+        let _guard = FreshBlankGuard::mark(&target);
+        assert!(scanned_recordings_in(&dirs).next().is_none());
     }
 
     #[test]
