@@ -525,6 +525,56 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oversized_separate_wav_is_rejected_before_rendering() {
+        use crate::tracks::{TrackExportSettings, TrackKind, export_tracks};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mic = dir.path().join("tone.wav");
+        write_tone(&mic, 1.0);
+        let project = dir.path().join("test.cap");
+        create_audio_only_project(
+            &project,
+            "test",
+            &AudioProjectSources {
+                microphone: Some(mic),
+                system_audio: None,
+            },
+        )
+        .unwrap();
+        let clip =
+            serde_json::json!({"recordingSegment": 0, "start": 0.0, "end": 1.0, "timescale": 0.25});
+        let config = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": vec![clip; 4000],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = export_tracks(
+            project,
+            Some(config),
+            TrackExportSettings {
+                tracks: vec![TrackKind::Microphone],
+                fps: 30,
+                force_ffmpeg_decoder: true,
+            },
+            dir.path().join("out"),
+            cancel.clone(),
+            |_| cancel.store(true, Ordering::Relaxed),
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "This audio track is too long for a WAV file"
+        );
+    }
+
     #[test]
     fn a_folder_someone_else_holds_is_never_touched() {
         let dir = tempfile::tempdir().unwrap();
