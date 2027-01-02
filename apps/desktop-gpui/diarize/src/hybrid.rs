@@ -330,6 +330,16 @@ fn heard_with_call(pass: &FinalPass, id: SpeakerId) -> f64 {
         })
         .collect();
     call.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in call {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
     let (mut covered, mut total) = (0u64, 0u64);
     for sp in pass
         .segments
@@ -339,17 +349,12 @@ fn heard_with_call(pass: &FinalPass, id: SpeakerId) -> f64 {
         .filter(|s| !s.echo && s.speaker == id && s.end_ms > s.start_ms)
     {
         total += sp.end_ms - sp.start_ms;
-        let mut until = sp.start_ms;
-        for &(a, b) in &call {
-            if a >= sp.end_ms {
+        let first = merged.partition_point(|&(_, end)| end <= sp.start_ms);
+        for &(start, end) in &merged[first..] {
+            if start >= sp.end_ms {
                 break;
             }
-            let from = a.max(until);
-            let to = b.min(sp.end_ms);
-            if to > from {
-                covered += to - from;
-                until = to;
-            }
+            covered += end.min(sp.end_ms) - start.max(sp.start_ms);
         }
     }
     if total == 0 {
