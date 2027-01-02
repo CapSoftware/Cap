@@ -203,8 +203,7 @@ impl Drop for PooledNv12Buffer {
             return;
         };
 
-        let mut data = std::mem::take(&mut self.data);
-        data.clear();
+        let data = std::mem::take(&mut self.data);
 
         if let Ok(mut buffers) = pool.lock()
             && buffers.len() < MAX_POOLED_BUFFERS
@@ -272,6 +271,22 @@ impl NV12BufferPool {
         }
 
         Vec::with_capacity(size)
+    }
+
+    pub fn acquire_sized(&self, size: usize) -> Vec<u8> {
+        if let Ok(mut buffers) = self.buffers.lock()
+            && let Some(pos) = buffers.iter().position(|b| b.capacity() >= size)
+        {
+            let mut buf = buffers.swap_remove(pos);
+            if buf.len() >= size {
+                buf.truncate(size);
+            } else {
+                buf.resize(size, 0);
+            }
+            return buf;
+        }
+
+        vec![0u8; size]
     }
 
     pub fn wrap(&self, data: Vec<u8>) -> SharedNv12Buffer {

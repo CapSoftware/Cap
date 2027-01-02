@@ -129,28 +129,165 @@ pub(crate) fn bt709_chroma(r: i32, g: i32, b: i32) -> [u8; 2] {
 /// keeps its luma and does not contribute a chroma sample. Rows may be padded;
 /// `src_stride` is the byte distance between RGBA rows and must be at least
 /// `width * 4` for the vector path.
-pub(crate) fn rgba_to_nv12(
+pub fn rgba_to_nv12(src: &[u8], src_stride: usize, width: usize, height: usize, dst: &mut [u8]) {
+    rgba_to_nv12_dispatch(src, src_stride, width, height, dst, true);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RgbaToNv12Backend {
+    #[cfg(target_arch = "aarch64")]
+    Neon,
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    Avx2,
+    #[cfg(not(target_arch = "aarch64"))]
+    Scalar,
+}
+
+impl RgbaToNv12Backend {
+    fn detect() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            Self::Neon
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+        {
+            if is_x86_feature_detected!("avx2") {
+                Self::Avx2
+            } else {
+                Self::Scalar
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "x86")))]
+        {
+            Self::Scalar
+        }
+    }
+}
+
+fn rgba_to_nv12_dispatch(
     src: &[u8],
     src_stride: usize,
     width: usize,
     height: usize,
     dst: &mut [u8],
+    allow_parallel: bool,
 ) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-    if is_x86_feature_detected!("avx2")
-        && rgba_nv12_bounds_ok(src.len(), src_stride, width, height, dst.len())
-    {
-        // SAFETY: AVX2 is enabled on this CPU, and the bounds check covers every
-        // byte the kernel reads or writes, including the width%8 scalar tail.
-        unsafe {
-            rgba_to_nv12_avx2(src, src_stride, width, height, dst);
-        }
+    if width == 0 || height == 0 {
         return;
     }
-    rgba_to_nv12_scalar(src, src_stride, width, height, dst);
+    if !rgba_nv12_bounds_ok(src.len(), src_stride, width, height, dst.len()) {
+        rgba_to_nv12_scalar(src, src_stride, width, height, dst);
+        return;
+    }
+
+    let backend = RgbaToNv12Backend::detect();
+    rgba_to_nv12_with_backend(src, src_stride, width, height, dst, backend, allow_parallel);
+}
+
+fn rgba_to_nv12_with_backend(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    height: usize,
+    dst: &mut [u8],
+    backend: RgbaToNv12Backend,
+    allow_parallel: bool,
+) {
+    use rayon::prelude::*;
+
+    let y_len = width * height;
+    let pair_count = height / 2;
+    let paired_y_len = pair_count * 2 * width;
+    let uv_len = pair_count * width;
+    let (y_plane, rest) = dst.split_at_mut(y_len);
+    let (y_paired, y_tail) = y_plane.split_at_mut(paired_y_len);
+    let uv_plane = &mut rest[..uv_len];
+
+    if pair_count > 0 {
+        let use_parallel = allow_parallel
+            && width * height >= PARALLEL_THRESHOLD_PIXELS
+            && pair_count >= MIN_PAIRS_PER_BAND * 2;
+
+        if use_parallel {
+            let target_bands = rayon::current_num_threads().max(1) * 2;
+            let band_pairs = pair_count.div_ceil(target_bands).max(MIN_PAIRS_PER_BAND);
+            y_paired
+                .par_chunks_mut(band_pairs * 2 * width)
+                .zip(uv_plane.par_chunks_mut(band_pairs * width))
+                .enumerate()
+                .for_each(|(band_idx, (y_band, uv_band))| {
+                    let start_pair = band_idx * band_pairs;
+                    let pairs = uv_band.len() / width;
+                    if pairs == 0 {
+                        return;
+                    }
+                    let src_start = start_pair * 2 * src_stride;
+                    let src_len = (pairs * 2 - 1) * src_stride + width * 4;
+                    rgba_to_nv12_band(
+                        &src[src_start..src_start + src_len],
+                        src_stride,
+                        width,
+                        pairs,
+                        y_band,
+                        uv_band,
+                        backend,
+                    );
+                });
+        } else {
+            let src_len = (pair_count * 2 - 1) * src_stride + width * 4;
+            rgba_to_nv12_band(
+                &src[..src_len],
+                src_stride,
+                width,
+                pair_count,
+                y_paired,
+                uv_plane,
+                backend,
+            );
+        }
+    }
+
+    if !y_tail.is_empty() {
+        let last_off = (height - 1) * src_stride;
+        let src_row = &src[last_off..last_off + width * 4];
+        match backend {
+            #[cfg(target_arch = "aarch64")]
+            RgbaToNv12Backend::Neon => unsafe {
+                rgba_nv12_neon::convert_luma_row(src_row, width, y_tail);
+            },
+            #[cfg(not(target_arch = "aarch64"))]
+            _ => rgba_to_nv12_luma_row_scalar(src_row, y_tail),
+        }
+    }
+}
+
+fn rgba_to_nv12_band(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    pairs: usize,
+    y_band: &mut [u8],
+    uv_band: &mut [u8],
+    backend: RgbaToNv12Backend,
+) {
+    match backend {
+        #[cfg(target_arch = "aarch64")]
+        RgbaToNv12Backend::Neon => unsafe {
+            rgba_nv12_neon::convert_band(src, src_stride, width, pairs, y_band, uv_band);
+        },
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+        RgbaToNv12Backend::Avx2 => unsafe {
+            rgba_nv12_avx2::convert_band(src, src_stride, width, pairs, y_band, uv_band);
+        },
+        #[cfg(not(target_arch = "aarch64"))]
+        RgbaToNv12Backend::Scalar => {
+            rgba_to_nv12_band_tail_scalar(src, src_stride, width, pairs, 0, y_band, uv_band);
+        }
+    }
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+#[cfg(test)]
 unsafe fn rgba_to_nv12_avx2(
     src: &[u8],
     src_stride: usize,
@@ -158,12 +295,35 @@ unsafe fn rgba_to_nv12_avx2(
     height: usize,
     dst: &mut [u8],
 ) {
-    unsafe {
-        rgba_nv12_avx2::convert(src, src_stride, width, height, dst);
+    if width == 0 || height == 0 {
+        return;
     }
+    if !rgba_nv12_bounds_ok(src.len(), src_stride, width, height, dst.len()) {
+        rgba_to_nv12_scalar(src, src_stride, width, height, dst);
+        return;
+    }
+    rgba_to_nv12_with_backend(
+        src,
+        src_stride,
+        width,
+        height,
+        dst,
+        RgbaToNv12Backend::Avx2,
+        false,
+    );
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+#[cfg(all(target_arch = "aarch64", test))]
+fn rgba_to_nv12_neon_single(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    height: usize,
+    dst: &mut [u8],
+) {
+    rgba_to_nv12_dispatch(src, src_stride, width, height, dst, false);
+}
+
 fn rgba_nv12_bounds_ok(
     src_len: usize,
     src_stride: usize,
@@ -198,6 +358,66 @@ fn rgba_nv12_bounds_ok(
     y_bytes
         .checked_add(uv_bytes)
         .is_some_and(|dst_need| dst_need <= dst_len)
+}
+
+fn rgba_to_nv12_luma_row_scalar(src_row: &[u8], y_row: &mut [u8]) {
+    for (pixel, y) in src_row.chunks_exact(4).zip(y_row.iter_mut()) {
+        *y = bt709_luma(
+            i32::from(pixel[0]),
+            i32::from(pixel[1]),
+            i32::from(pixel[2]),
+        );
+    }
+}
+
+fn rgba_to_nv12_band_tail_scalar(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    pairs: usize,
+    start_x: usize,
+    y_band: &mut [u8],
+    uv_band: &mut [u8],
+) {
+    debug_assert!(start_x.is_multiple_of(2));
+    let col_start = start_x / 2;
+    let col_end = width / 2;
+    for pair in 0..pairs {
+        let src0 = pair * 2 * src_stride;
+        let src1 = src0 + src_stride;
+        let y0_off = pair * 2 * width;
+        let y1_off = y0_off + width;
+        rgba_to_nv12_luma_row_scalar(
+            &src[src0 + start_x * 4..src0 + width * 4],
+            &mut y_band[y0_off + start_x..y0_off + width],
+        );
+        rgba_to_nv12_luma_row_scalar(
+            &src[src1 + start_x * 4..src1 + width * 4],
+            &mut y_band[y1_off + start_x..y1_off + width],
+        );
+        let uv_row = &mut uv_band[pair * width..(pair + 1) * width];
+        for col in col_start..col_end {
+            let r = (i32::from(src[src0 + col * 8])
+                + i32::from(src[src0 + col * 8 + 4])
+                + i32::from(src[src1 + col * 8])
+                + i32::from(src[src1 + col * 8 + 4])
+                + 2)
+                / 4;
+            let g = (i32::from(src[src0 + col * 8 + 1])
+                + i32::from(src[src0 + col * 8 + 5])
+                + i32::from(src[src1 + col * 8 + 1])
+                + i32::from(src[src1 + col * 8 + 5])
+                + 2)
+                / 4;
+            let b = (i32::from(src[src0 + col * 8 + 2])
+                + i32::from(src[src0 + col * 8 + 6])
+                + i32::from(src[src1 + col * 8 + 2])
+                + i32::from(src[src1 + col * 8 + 6])
+                + 2)
+                / 4;
+            [uv_row[col * 2], uv_row[col * 2 + 1]] = bt709_chroma(r, g, b);
+        }
+    }
 }
 
 fn rgba_to_nv12_scalar(src: &[u8], src_stride: usize, width: usize, height: usize, dst: &mut [u8]) {
@@ -330,25 +550,27 @@ mod rgba_nv12_avx2 {
         }
     }
 
-    pub(super) unsafe fn convert(
+    pub(super) unsafe fn convert_band(
         src: &[u8],
         src_stride: usize,
         width: usize,
-        height: usize,
-        dst: &mut [u8],
+        pairs: usize,
+        y_band: &mut [u8],
+        uv_band: &mut [u8],
     ) {
         unsafe {
-            convert_avx2(src, src_stride, width, height, dst);
+            convert_band_avx2(src, src_stride, width, pairs, y_band, uv_band);
         }
     }
 
     #[target_feature(enable = "avx2")]
-    unsafe fn convert_avx2(
+    unsafe fn convert_band_avx2(
         src: &[u8],
         src_stride: usize,
         width: usize,
-        height: usize,
-        dst: &mut [u8],
+        pairs: usize,
+        y_band: &mut [u8],
+        uv_band: &mut [u8],
     ) {
         unsafe {
             let vector_width = (width / 8) * 8;
@@ -356,12 +578,12 @@ mod rgba_nv12_avx2 {
             let job = Job {
                 src: src.as_ptr(),
                 src_stride,
-                y: dst.as_mut_ptr(),
-                uv: dst.as_mut_ptr().add(width * height),
+                y: y_band.as_mut_ptr(),
+                uv: uv_band.as_mut_ptr(),
                 stride: width,
             };
-            let mut y = 0;
-            while y + 1 < height {
+            for pair in 0..pairs {
+                let y = pair * 2;
                 let mut x = 0;
                 while x + 16 <= vector_width {
                     kernel8(&job, &coeffs, x, y);
@@ -371,36 +593,16 @@ mod rgba_nv12_avx2 {
                 if x + 8 <= vector_width {
                     kernel8(&job, &coeffs, x, y);
                 }
-                y += 2;
             }
             if vector_width < width {
-                let mut y = 0;
-                while y + 1 < height {
-                    super::rgba_to_nv12_rect(
-                        src,
-                        src_stride,
-                        width,
-                        height,
-                        vector_width,
-                        width,
-                        y,
-                        y + 2,
-                        dst,
-                    );
-                    y += 2;
-                }
-            }
-            if height % 2 == 1 {
-                super::rgba_to_nv12_rect(
+                super::rgba_to_nv12_band_tail_scalar(
                     src,
                     src_stride,
                     width,
-                    height,
-                    0,
-                    width,
-                    height - 1,
-                    height,
-                    dst,
+                    pairs,
+                    vector_width,
+                    y_band,
+                    uv_band,
                 );
             }
         }
@@ -525,6 +727,211 @@ mod rgba_nv12_avx2 {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+mod rgba_nv12_neon {
+    use std::arch::aarch64::*;
+
+    use super::{BT709_CB, BT709_CR, BT709_Y};
+
+    struct Coeffs {
+        y_coeffs: uint16x4_t,
+        cb_coeffs: int16x4_t,
+        cr_coeffs: int16x4_t,
+        y_bias: uint32x4_t,
+        c_bias: int32x4_t,
+    }
+
+    impl Coeffs {
+        #[inline(always)]
+        unsafe fn new() -> Self {
+            unsafe {
+                let y = [BT709_Y[0] as u16, BT709_Y[1] as u16, BT709_Y[2] as u16, 0];
+                let cb = [
+                    BT709_CB[0] as i16,
+                    BT709_CB[1] as i16,
+                    BT709_CB[2] as i16,
+                    0,
+                ];
+                let cr = [
+                    BT709_CR[0] as i16,
+                    BT709_CR[1] as i16,
+                    BT709_CR[2] as i16,
+                    0,
+                ];
+                Self {
+                    y_coeffs: vld1_u16(y.as_ptr()),
+                    cb_coeffs: vld1_s16(cb.as_ptr()),
+                    cr_coeffs: vld1_s16(cr.as_ptr()),
+                    // Extrema over [0, 255]^3 land in [16, 235] for Y and [16, 240]
+                    // for Cb/Cr, so shifting the bias into 16.16 fixed point avoids
+                    // a separate post-shift clamp while staying bit-exact with scalar.
+                    y_bias: vdupq_n_u32(16 << 16),
+                    c_bias: vdupq_n_s32(128 << 16),
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn luma16(r: uint8x16_t, g: uint8x16_t, b: uint8x16_t, coeffs: &Coeffs) -> uint8x16_t {
+        unsafe {
+            let r_lo = vmovl_u8(vget_low_u8(r));
+            let r_hi = vmovl_high_u8(r);
+            let g_lo = vmovl_u8(vget_low_u8(g));
+            let g_hi = vmovl_high_u8(g);
+            let b_lo = vmovl_u8(vget_low_u8(b));
+            let b_hi = vmovl_high_u8(b);
+
+            let y0 = vmlal_lane_u16::<2>(
+                vmlal_lane_u16::<1>(
+                    vmlal_lane_u16::<0>(coeffs.y_bias, vget_low_u16(r_lo), coeffs.y_coeffs),
+                    vget_low_u16(g_lo),
+                    coeffs.y_coeffs,
+                ),
+                vget_low_u16(b_lo),
+                coeffs.y_coeffs,
+            );
+            let y1 = vmlal_high_lane_u16::<2>(
+                vmlal_high_lane_u16::<1>(
+                    vmlal_high_lane_u16::<0>(coeffs.y_bias, r_lo, coeffs.y_coeffs),
+                    g_lo,
+                    coeffs.y_coeffs,
+                ),
+                b_lo,
+                coeffs.y_coeffs,
+            );
+            let y2 = vmlal_lane_u16::<2>(
+                vmlal_lane_u16::<1>(
+                    vmlal_lane_u16::<0>(coeffs.y_bias, vget_low_u16(r_hi), coeffs.y_coeffs),
+                    vget_low_u16(g_hi),
+                    coeffs.y_coeffs,
+                ),
+                vget_low_u16(b_hi),
+                coeffs.y_coeffs,
+            );
+            let y3 = vmlal_high_lane_u16::<2>(
+                vmlal_high_lane_u16::<1>(
+                    vmlal_high_lane_u16::<0>(coeffs.y_bias, r_hi, coeffs.y_coeffs),
+                    g_hi,
+                    coeffs.y_coeffs,
+                ),
+                b_hi,
+                coeffs.y_coeffs,
+            );
+
+            let y01 = vrshrn_high_n_u32::<16>(vrshrn_n_u32::<16>(y0), y1);
+            let y23 = vrshrn_high_n_u32::<16>(vrshrn_n_u32::<16>(y2), y3);
+            vmovn_high_u16(vmovn_u16(y01), y23)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn chroma8(
+        r: int16x8_t,
+        g: int16x8_t,
+        b: int16x8_t,
+        c: int16x4_t,
+        bias: int32x4_t,
+    ) -> uint8x8_t {
+        unsafe {
+            let lo = vmlal_lane_s16::<2>(
+                vmlal_lane_s16::<1>(
+                    vmlal_lane_s16::<0>(bias, vget_low_s16(r), c),
+                    vget_low_s16(g),
+                    c,
+                ),
+                vget_low_s16(b),
+                c,
+            );
+            let hi = vmlal_high_lane_s16::<2>(
+                vmlal_high_lane_s16::<1>(vmlal_high_lane_s16::<0>(bias, r, c), g, c),
+                b,
+                c,
+            );
+            let narrowed = vrshrn_high_n_s32::<16>(vrshrn_n_s32::<16>(lo), hi);
+            vqmovun_s16(narrowed)
+        }
+    }
+
+    pub(super) unsafe fn convert_band(
+        src: &[u8],
+        src_stride: usize,
+        width: usize,
+        pairs: usize,
+        y_band: &mut [u8],
+        uv_band: &mut [u8],
+    ) {
+        unsafe {
+            let simd_width = width & !15;
+            let coeffs = Coeffs::new();
+            let src_ptr = src.as_ptr();
+            let y_ptr = y_band.as_mut_ptr();
+            let uv_ptr = uv_band.as_mut_ptr();
+
+            for pair in 0..pairs {
+                let row0 = src_ptr.add(pair * 2 * src_stride);
+                let row1 = row0.add(src_stride);
+                let y0 = y_ptr.add(pair * 2 * width);
+                let y1 = y0.add(width);
+                let uv = uv_ptr.add(pair * width);
+
+                let mut x = 0;
+                while x < simd_width {
+                    let px0 = vld4q_u8(row0.add(x * 4));
+                    let px1 = vld4q_u8(row1.add(x * 4));
+                    vst1q_u8(y0.add(x), luma16(px0.0, px0.1, px0.2, &coeffs));
+                    vst1q_u8(y1.add(x), luma16(px1.0, px1.1, px1.2, &coeffs));
+
+                    let r_avg = vreinterpretq_s16_u16(vrshrq_n_u16::<2>(vpadalq_u8(
+                        vpaddlq_u8(px0.0),
+                        px1.0,
+                    )));
+                    let g_avg = vreinterpretq_s16_u16(vrshrq_n_u16::<2>(vpadalq_u8(
+                        vpaddlq_u8(px0.1),
+                        px1.1,
+                    )));
+                    let b_avg = vreinterpretq_s16_u16(vrshrq_n_u16::<2>(vpadalq_u8(
+                        vpaddlq_u8(px0.2),
+                        px1.2,
+                    )));
+
+                    let cb = chroma8(r_avg, g_avg, b_avg, coeffs.cb_coeffs, coeffs.c_bias);
+                    let cr = chroma8(r_avg, g_avg, b_avg, coeffs.cr_coeffs, coeffs.c_bias);
+                    vst2_u8(uv.add(x), uint8x8x2_t(cb, cr));
+                    x += 16;
+                }
+            }
+
+            if simd_width < width {
+                super::rgba_to_nv12_band_tail_scalar(
+                    src, src_stride, width, pairs, simd_width, y_band, uv_band,
+                );
+            }
+        }
+    }
+
+    pub(super) unsafe fn convert_luma_row(src_row: &[u8], width: usize, y_row: &mut [u8]) {
+        unsafe {
+            let simd_width = width & !15;
+            let coeffs = Coeffs::new();
+            let src_ptr = src_row.as_ptr();
+            let y_ptr = y_row.as_mut_ptr();
+            let mut x = 0;
+            while x < simd_width {
+                let px = vld4q_u8(src_ptr.add(x * 4));
+                vst1q_u8(y_ptr.add(x), luma16(px.0, px.1, px.2, &coeffs));
+                x += 16;
+            }
+            if simd_width < width {
+                super::rgba_to_nv12_luma_row_scalar(
+                    &src_row[simd_width * 4..width * 4],
+                    &mut y_row[simd_width..width],
+                );
+            }
+        }
+    }
+}
+
 /// BT.601 [`nv12_to_rgba_with_matrix`], the conversion this module always did.
 pub fn nv12_to_rgba(
     y_data: &[u8],
@@ -584,7 +991,6 @@ pub fn nv12_to_rgba_with_matrix(
     output: &mut [u8],
     matrix: YuvMatrix,
 ) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     if nv12_simd_inputs_fit(y_data, uv_data, output, width, height, y_stride, uv_stride) {
         return nv12_to_rgba_simd(
             y_data, uv_data, width, height, y_stride, uv_stride, output, matrix,
@@ -653,7 +1059,6 @@ pub fn yuv420p_to_rgba_with_matrix(
     output: &mut [u8],
     matrix: YuvMatrix,
 ) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     if yuv420p_simd_inputs_fit(
         y_data, u_data, v_data, output, width, height, y_stride, uv_stride,
     ) {
@@ -762,6 +1167,7 @@ pub enum SimdLevel {
     Scalar,
     Sse2,
     Avx2,
+    Neon,
 }
 
 impl SimdLevel {
@@ -776,13 +1182,19 @@ impl SimdLevel {
         }
     }
 
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
+    #[cfg(target_arch = "aarch64")]
+    pub fn detect() -> Self {
+        SimdLevel::Neon
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")))]
     pub fn detect() -> Self {
         SimdLevel::Scalar
     }
 
     pub fn pixels_per_iteration(self) -> usize {
         match self {
+            SimdLevel::Neon => 16,
             SimdLevel::Avx2 => 8,
             SimdLevel::Sse2 => 8,
             SimdLevel::Scalar => 1,
@@ -790,12 +1202,29 @@ impl SimdLevel {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-const PARALLEL_THRESHOLD_PIXELS: usize = 1920 * 1080;
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+const PARALLEL_THRESHOLD_PIXELS: usize = 1280 * 720;
 const MIN_ROWS_PER_THREAD: usize = 16;
+const MIN_PAIRS_PER_BAND: usize = MIN_ROWS_PER_THREAD / 2;
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+struct Nv12Input<'a> {
+    y_data: &'a [u8],
+    uv_data: &'a [u8],
+    width: usize,
+    y_stride: usize,
+    uv_stride: usize,
+    matrix: YuvMatrix,
+}
+
+struct Yuv420pInput<'a> {
+    y_data: &'a [u8],
+    u_data: &'a [u8],
+    v_data: &'a [u8],
+    width: usize,
+    y_stride: usize,
+    uv_stride: usize,
+    matrix: YuvMatrix,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn nv12_to_rgba_simd(
     y_data: &[u8],
@@ -812,7 +1241,6 @@ pub fn nv12_to_rgba_simd(
     );
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[allow(clippy::too_many_arguments)]
 pub fn nv12_to_rgba_simd_with_progress(
     y_data: &[u8],
@@ -827,8 +1255,6 @@ pub fn nv12_to_rgba_simd_with_progress(
 ) {
     let width_usize = width as usize;
     let height_usize = height as usize;
-    let y_stride_usize = y_stride as usize;
-    let uv_stride_usize = uv_stride as usize;
 
     if width_usize == 0 || height_usize == 0 {
         return;
@@ -840,200 +1266,193 @@ pub fn nv12_to_rgba_simd_with_progress(
         );
     }
 
+    let input = Nv12Input {
+        y_data,
+        uv_data,
+        width: width_usize,
+        y_stride: y_stride as usize,
+        uv_stride: uv_stride as usize,
+        matrix,
+    };
     let simd_level = SimdLevel::detect();
-    let total_pixels = width_usize * height_usize;
-    let use_parallel = total_pixels >= PARALLEL_THRESHOLD_PIXELS;
+    let row_bytes = width_usize * 4;
+    let active_output = &mut output[..row_bytes * height_usize];
+    let use_parallel = width_usize * height_usize >= PARALLEL_THRESHOLD_PIXELS
+        && height_usize >= MIN_ROWS_PER_THREAD * 2;
 
     if use_parallel {
-        nv12_convert_parallel(
-            y_data,
-            uv_data,
-            width_usize,
-            height_usize,
-            y_stride_usize,
-            uv_stride_usize,
-            output,
-            simd_level,
-            progress,
-            matrix,
-        );
+        nv12_convert_parallel(&input, height_usize, active_output, simd_level, progress);
     } else {
-        nv12_convert_sequential(
-            y_data,
-            uv_data,
-            width_usize,
-            height_usize,
-            y_stride_usize,
-            uv_stride_usize,
-            output,
-            simd_level,
-            progress,
-            matrix,
-        );
+        nv12_convert_band(&input, 0, active_output, simd_level, progress.as_deref());
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn nv12_convert_sequential(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: usize,
+fn nv12_convert_parallel(
+    input: &Nv12Input<'_>,
     height: usize,
-    y_stride: usize,
-    uv_stride: usize,
-    output: &mut [u8],
+    active_output: &mut [u8],
     simd_level: SimdLevel,
     progress: Option<Arc<ConversionProgress>>,
-    matrix: YuvMatrix,
 ) {
-    for row in 0..height {
-        if let Some(ref p) = progress
+    use rayon::prelude::*;
+
+    let row_bytes = input.width * 4;
+    let target_bands = rayon::current_num_threads().max(1) * 2;
+    let rows_per_band = (height.div_ceil(target_bands).div_ceil(2) * 2).max(MIN_ROWS_PER_THREAD);
+
+    active_output
+        .par_chunks_mut(row_bytes * rows_per_band)
+        .enumerate()
+        .for_each(|(band_idx, band_output)| {
+            let start_row = band_idx * rows_per_band;
+            nv12_convert_band(
+                input,
+                start_row,
+                band_output,
+                simd_level,
+                progress.as_deref(),
+            );
+        });
+}
+
+fn nv12_convert_band(
+    input: &Nv12Input<'_>,
+    start_row: usize,
+    band_output: &mut [u8],
+    simd_level: SimdLevel,
+    progress: Option<&ConversionProgress>,
+) {
+    debug_assert!(start_row.is_multiple_of(2));
+    let row_bytes = input.width * 4;
+    let band_height = band_output.len() / row_bytes;
+    let mut local_row = 0;
+
+    while local_row + 1 < band_height {
+        if let Some(p) = progress
             && p.is_cancelled()
         {
             return;
         }
+        let src_row = start_row + local_row;
+        let (out0, rest) = band_output[local_row * row_bytes..].split_at_mut(row_bytes);
+        let out1 = &mut rest[..row_bytes];
+        nv12_convert_row_pair(input, src_row, out0, out1, simd_level);
+        if let Some(p) = progress {
+            p.rows_completed.fetch_add(2, Ordering::Relaxed);
+        }
+        local_row += 2;
+    }
 
-        nv12_convert_row(
-            y_data, uv_data, width, row, y_stride, uv_stride, output, simd_level, matrix,
-        );
-
-        if let Some(ref p) = progress {
+    if local_row < band_height {
+        if let Some(p) = progress
+            && p.is_cancelled()
+        {
+            return;
+        }
+        let src_row = start_row + local_row;
+        let out = &mut band_output[local_row * row_bytes..(local_row + 1) * row_bytes];
+        nv12_convert_single_row(input, src_row, out, simd_level);
+        if let Some(p) = progress {
             p.rows_completed.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn nv12_convert_parallel(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: usize,
-    height: usize,
-    y_stride: usize,
-    uv_stride: usize,
-    output: &mut [u8],
-    simd_level: SimdLevel,
-    progress: Option<Arc<ConversionProgress>>,
-    matrix: YuvMatrix,
-) {
-    use rayon::prelude::*;
-
-    let row_bytes = width * 4;
-    let num_threads = rayon::current_num_threads();
-    let rows_per_band = (height / num_threads).max(MIN_ROWS_PER_THREAD);
-
-    output
-        .par_chunks_mut(row_bytes * rows_per_band)
-        .enumerate()
-        .for_each(|(band_idx, band_output)| {
-            let start_row = band_idx * rows_per_band;
-            let band_height = band_output.len() / row_bytes;
-
-            for local_row in 0..band_height {
-                if let Some(ref p) = progress
-                    && p.is_cancelled()
-                {
-                    return;
-                }
-
-                let global_row = start_row + local_row;
-                if global_row >= height {
-                    break;
-                }
-
-                nv12_convert_row_into(
-                    y_data,
-                    uv_data,
-                    width,
-                    global_row,
-                    y_stride,
-                    uv_stride,
-                    band_output,
-                    local_row,
-                    simd_level,
-                    matrix,
-                );
-
-                if let Some(ref p) = progress {
-                    p.rows_completed.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        });
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn nv12_convert_row(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: usize,
-    row: usize,
-    y_stride: usize,
-    uv_stride: usize,
-    output: &mut [u8],
-    simd_level: SimdLevel,
-    matrix: YuvMatrix,
-) {
-    nv12_convert_row_into(
-        y_data, uv_data, width, row, y_stride, uv_stride, output, row, simd_level, matrix,
-    );
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn nv12_convert_row_into(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: usize,
+fn nv12_convert_row_pair(
+    input: &Nv12Input<'_>,
     src_row: usize,
-    y_stride: usize,
-    uv_stride: usize,
-    output: &mut [u8],
-    dst_row: usize,
+    out0: &mut [u8],
+    out1: &mut [u8],
     simd_level: SimdLevel,
-    matrix: YuvMatrix,
 ) {
-    let y_row_start = src_row * y_stride;
-    let uv_row_start = (src_row / 2) * uv_stride;
-    let out_row_start = dst_row * width * 4;
+    debug_assert!(src_row.is_multiple_of(2));
+    #[cfg(target_arch = "aarch64")]
+    if simd_level == SimdLevel::Neon {
+        let width = input.width;
+        let y0_start = src_row * input.y_stride;
+        let y1_start = y0_start + input.y_stride;
+        let uv_start = (src_row / 2) * input.uv_stride;
+        let uv_bytes = width.div_ceil(2) * 2;
+        let y0 = &input.y_data[y0_start..y0_start + width];
+        let y1 = &input.y_data[y1_start..y1_start + width];
+        let uv = &input.uv_data[uv_start..uv_start + uv_bytes];
+        let simd_px = width & !15;
+        if simd_px != 0 {
+            unsafe {
+                neon_yuv::nv12_row_pair(y0, y1, uv, out0, out1, simd_px, input.matrix);
+            }
+        }
+        if simd_px != width {
+            nv12_convert_span(
+                &y0[simd_px..width],
+                &uv[simd_px..uv_bytes],
+                &mut out0[simd_px * 4..width * 4],
+                input.matrix,
+            );
+            nv12_convert_span(
+                &y1[simd_px..width],
+                &uv[simd_px..uv_bytes],
+                &mut out1[simd_px * 4..width * 4],
+                input.matrix,
+            );
+        }
+        return;
+    }
+
+    nv12_convert_single_row(input, src_row, out0, simd_level);
+    nv12_convert_single_row(input, src_row + 1, out1, simd_level);
+}
+
+fn nv12_convert_single_row(
+    input: &Nv12Input<'_>,
+    src_row: usize,
+    out_row: &mut [u8],
+    simd_level: SimdLevel,
+) {
+    let width = input.width;
+    let y_row_start = src_row * input.y_stride;
+    let uv_row_start = (src_row / 2) * input.uv_stride;
 
     match simd_level {
+        #[cfg(target_arch = "aarch64")]
+        SimdLevel::Neon => {
+            let uv_bytes = width.div_ceil(2) * 2;
+            let y = &input.y_data[y_row_start..y_row_start + width];
+            let uv = &input.uv_data[uv_row_start..uv_row_start + uv_bytes];
+            let simd_px = width & !15;
+            if simd_px != 0 {
+                unsafe {
+                    neon_yuv::nv12_row(y, uv, out_row, simd_px, input.matrix);
+                }
+            }
+            if simd_px != width {
+                nv12_convert_span(
+                    &y[simd_px..width],
+                    &uv[simd_px..uv_bytes],
+                    &mut out_row[simd_px * 4..width * 4],
+                    input.matrix,
+                );
+            }
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
         SimdLevel::Avx2 => unsafe {
             nv12_convert_row_avx2(
-                y_data,
-                uv_data,
+                input.y_data,
+                input.uv_data,
                 width,
                 y_row_start,
                 uv_row_start,
-                out_row_start,
-                output,
-                matrix,
+                out_row,
+                input.matrix,
             );
         },
-        SimdLevel::Sse2 => unsafe {
-            nv12_convert_row_sse2(
-                y_data,
-                uv_data,
-                width,
-                y_row_start,
-                uv_row_start,
-                out_row_start,
-                output,
-                matrix,
-            );
-        },
-        SimdLevel::Scalar => {
-            nv12_convert_row_scalar(
-                y_data,
-                uv_data,
-                width,
-                y_row_start,
-                uv_row_start,
-                out_row_start,
-                output,
-                matrix,
+        _ => {
+            let uv_bytes = width.div_ceil(2) * 2;
+            nv12_convert_span(
+                &input.y_data[y_row_start..y_row_start + width],
+                &input.uv_data[uv_row_start..uv_row_start + uv_bytes],
+                out_row,
+                input.matrix,
             );
         }
     }
@@ -1041,15 +1460,13 @@ fn nv12_convert_row_into(
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 unsafe fn nv12_convert_row_avx2(
     y_data: &[u8],
     uv_data: &[u8],
     width: usize,
     y_row_start: usize,
     uv_row_start: usize,
-    out_row_start: usize,
-    output: &mut [u8],
+    out_row: &mut [u8],
     matrix: YuvMatrix,
 ) {
     unsafe {
@@ -1061,98 +1478,23 @@ unsafe fn nv12_convert_row_avx2(
                 simd_px,
                 y_row_start,
                 uv_row_start,
-                out_row_start,
-                output,
+                0,
+                out_row,
                 matrix,
             );
         }
         if simd_px != width {
-            nv12_convert_span_at(
-                y_data,
-                uv_data,
-                width,
-                simd_px,
-                y_row_start,
-                uv_row_start,
-                out_row_start,
-                output,
+            let uv_bytes = width.div_ceil(2) * 2;
+            nv12_convert_span(
+                &y_data[y_row_start + simd_px..y_row_start + width],
+                &uv_data[uv_row_start + simd_px..uv_row_start + uv_bytes],
+                &mut out_row[simd_px * 4..width * 4],
                 matrix,
             );
         }
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[target_feature(enable = "sse2")]
-#[allow(clippy::too_many_arguments)]
-unsafe fn nv12_convert_row_sse2(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: usize,
-    y_row_start: usize,
-    uv_row_start: usize,
-    out_row_start: usize,
-    output: &mut [u8],
-    matrix: YuvMatrix,
-) {
-    nv12_convert_row_scalar(
-        y_data,
-        uv_data,
-        width,
-        y_row_start,
-        uv_row_start,
-        out_row_start,
-        output,
-        matrix,
-    );
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn nv12_convert_row_scalar(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: usize,
-    y_row_start: usize,
-    uv_row_start: usize,
-    out_row_start: usize,
-    output: &mut [u8],
-    matrix: YuvMatrix,
-) {
-    nv12_convert_span_at(
-        y_data,
-        uv_data,
-        width,
-        0,
-        y_row_start,
-        uv_row_start,
-        out_row_start,
-        output,
-        matrix,
-    );
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn nv12_convert_span_at(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: usize,
-    start_col: usize,
-    y_row_start: usize,
-    uv_row_start: usize,
-    out_row_start: usize,
-    output: &mut [u8],
-    matrix: YuvMatrix,
-) {
-    debug_assert!(start_col.is_multiple_of(2));
-    let y_row = &y_data[y_row_start + start_col..y_row_start + width];
-    let uv_row = &uv_data[uv_row_start + start_col..uv_row_start + width.div_ceil(2) * 2];
-    let output_row = &mut output[out_row_start + start_col * 4..out_row_start + width * 4];
-    nv12_convert_span(y_row, uv_row, output_row, matrix);
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 fn nv12_convert_span(y_row: &[u8], uv_row: &[u8], output_row: &mut [u8], matrix: YuvMatrix) {
     for ((luma, chroma), pixels) in y_row
         .chunks(2)
@@ -1173,59 +1515,8 @@ fn nv12_convert_span(y_row: &[u8], uv_row: &[u8], output_row: &mut [u8], matrix:
             ]);
         }
     }
-    // `chunks_mut(8)` yields pairs only, so an odd width leaves its last pixel.
-    if !y_row.len().is_multiple_of(2) {
-        let col = y_row.len() - 1;
-        let chroma = &uv_row[col..col + 2];
-        let d = i32::from(chroma[0]) - 128;
-        let e = i32::from(chroma[1]) - 128;
-        let [red, green, blue] = matrix.chroma_contributions(d, e);
-        let c = 298 * (i32::from(y_row[col]) - 16);
-        output_row[col * 4..col * 4 + 4].copy_from_slice(&[
-            clamp_u8((c + red) >> 8),
-            clamp_u8((c + green) >> 8),
-            clamp_u8((c + blue) >> 8),
-            255,
-        ]);
-    }
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-#[allow(clippy::too_many_arguments)]
-pub fn nv12_to_rgba_simd(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: u32,
-    height: u32,
-    y_stride: u32,
-    uv_stride: u32,
-    output: &mut [u8],
-    matrix: YuvMatrix,
-) {
-    nv12_to_rgba_with_matrix(
-        y_data, uv_data, width, height, y_stride, uv_stride, output, matrix,
-    );
-}
-
-#[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-#[allow(clippy::too_many_arguments)]
-pub fn nv12_to_rgba_simd_with_progress(
-    y_data: &[u8],
-    uv_data: &[u8],
-    width: u32,
-    height: u32,
-    y_stride: u32,
-    uv_stride: u32,
-    output: &mut [u8],
-    _progress: Option<Arc<ConversionProgress>>,
-    matrix: YuvMatrix,
-) {
-    nv12_to_rgba_with_matrix(
-        y_data, uv_data, width, height, y_stride, uv_stride, output, matrix,
-    );
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[allow(clippy::too_many_arguments)]
 pub fn yuv420p_to_rgba_simd(
     y_data: &[u8],
@@ -1243,7 +1534,6 @@ pub fn yuv420p_to_rgba_simd(
     );
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[allow(clippy::too_many_arguments)]
 pub fn yuv420p_to_rgba_simd_with_progress(
     y_data: &[u8],
@@ -1259,8 +1549,6 @@ pub fn yuv420p_to_rgba_simd_with_progress(
 ) {
     let width_usize = width as usize;
     let height_usize = height as usize;
-    let y_stride_usize = y_stride as usize;
-    let uv_stride_usize = uv_stride as usize;
 
     if width_usize == 0 || height_usize == 0 {
         return;
@@ -1274,210 +1562,193 @@ pub fn yuv420p_to_rgba_simd_with_progress(
         );
     }
 
+    let input = Yuv420pInput {
+        y_data,
+        u_data,
+        v_data,
+        width: width_usize,
+        y_stride: y_stride as usize,
+        uv_stride: uv_stride as usize,
+        matrix,
+    };
     let simd_level = SimdLevel::detect();
-    let total_pixels = width_usize * height_usize;
-    let use_parallel = total_pixels >= PARALLEL_THRESHOLD_PIXELS;
+    let row_bytes = width_usize * 4;
+    let active_output = &mut output[..row_bytes * height_usize];
+    let use_parallel = width_usize * height_usize >= PARALLEL_THRESHOLD_PIXELS
+        && height_usize >= MIN_ROWS_PER_THREAD * 2;
 
     if use_parallel {
-        yuv420p_convert_parallel(
-            y_data,
-            u_data,
-            v_data,
-            width_usize,
-            height_usize,
-            y_stride_usize,
-            uv_stride_usize,
-            output,
-            simd_level,
-            progress,
-            matrix,
-        );
+        yuv420p_convert_parallel(&input, height_usize, active_output, simd_level, progress);
     } else {
-        yuv420p_convert_sequential(
-            y_data,
-            u_data,
-            v_data,
-            width_usize,
-            height_usize,
-            y_stride_usize,
-            uv_stride_usize,
-            output,
-            simd_level,
-            progress,
-            matrix,
-        );
+        yuv420p_convert_band(&input, 0, active_output, simd_level, progress.as_deref());
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn yuv420p_convert_sequential(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: usize,
+fn yuv420p_convert_parallel(
+    input: &Yuv420pInput<'_>,
     height: usize,
-    y_stride: usize,
-    uv_stride: usize,
-    output: &mut [u8],
+    active_output: &mut [u8],
     simd_level: SimdLevel,
     progress: Option<Arc<ConversionProgress>>,
-    matrix: YuvMatrix,
 ) {
-    for row in 0..height {
-        if let Some(ref p) = progress
+    use rayon::prelude::*;
+
+    let row_bytes = input.width * 4;
+    let target_bands = rayon::current_num_threads().max(1) * 2;
+    let rows_per_band = (height.div_ceil(target_bands).div_ceil(2) * 2).max(MIN_ROWS_PER_THREAD);
+
+    active_output
+        .par_chunks_mut(row_bytes * rows_per_band)
+        .enumerate()
+        .for_each(|(band_idx, band_output)| {
+            let start_row = band_idx * rows_per_band;
+            yuv420p_convert_band(
+                input,
+                start_row,
+                band_output,
+                simd_level,
+                progress.as_deref(),
+            );
+        });
+}
+
+fn yuv420p_convert_band(
+    input: &Yuv420pInput<'_>,
+    start_row: usize,
+    band_output: &mut [u8],
+    simd_level: SimdLevel,
+    progress: Option<&ConversionProgress>,
+) {
+    debug_assert!(start_row.is_multiple_of(2));
+    let row_bytes = input.width * 4;
+    let band_height = band_output.len() / row_bytes;
+    let mut local_row = 0;
+
+    while local_row + 1 < band_height {
+        if let Some(p) = progress
             && p.is_cancelled()
         {
             return;
         }
+        let src_row = start_row + local_row;
+        let (out0, rest) = band_output[local_row * row_bytes..].split_at_mut(row_bytes);
+        let out1 = &mut rest[..row_bytes];
+        yuv420p_convert_row_pair(input, src_row, out0, out1, simd_level);
+        if let Some(p) = progress {
+            p.rows_completed.fetch_add(2, Ordering::Relaxed);
+        }
+        local_row += 2;
+    }
 
-        yuv420p_convert_row(
-            y_data, u_data, v_data, width, row, y_stride, uv_stride, output, simd_level, matrix,
-        );
-
-        if let Some(ref p) = progress {
+    if local_row < band_height {
+        if let Some(p) = progress
+            && p.is_cancelled()
+        {
+            return;
+        }
+        let src_row = start_row + local_row;
+        let out = &mut band_output[local_row * row_bytes..(local_row + 1) * row_bytes];
+        yuv420p_convert_single_row(input, src_row, out, simd_level);
+        if let Some(p) = progress {
             p.rows_completed.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn yuv420p_convert_parallel(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: usize,
-    height: usize,
-    y_stride: usize,
-    uv_stride: usize,
-    output: &mut [u8],
-    simd_level: SimdLevel,
-    progress: Option<Arc<ConversionProgress>>,
-    matrix: YuvMatrix,
-) {
-    use rayon::prelude::*;
-
-    let row_bytes = width * 4;
-    let num_threads = rayon::current_num_threads();
-    let rows_per_band = (height / num_threads).max(MIN_ROWS_PER_THREAD);
-
-    output
-        .par_chunks_mut(row_bytes * rows_per_band)
-        .enumerate()
-        .for_each(|(band_idx, band_output)| {
-            let start_row = band_idx * rows_per_band;
-            let band_height = band_output.len() / row_bytes;
-
-            for local_row in 0..band_height {
-                if let Some(ref p) = progress
-                    && p.is_cancelled()
-                {
-                    return;
-                }
-
-                let global_row = start_row + local_row;
-                if global_row >= height {
-                    break;
-                }
-
-                yuv420p_convert_row_into(
-                    y_data,
-                    u_data,
-                    v_data,
-                    width,
-                    global_row,
-                    y_stride,
-                    uv_stride,
-                    band_output,
-                    local_row,
-                    simd_level,
-                    matrix,
-                );
-
-                if let Some(ref p) = progress {
-                    p.rows_completed.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        });
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn yuv420p_convert_row(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: usize,
-    row: usize,
-    y_stride: usize,
-    uv_stride: usize,
-    output: &mut [u8],
-    simd_level: SimdLevel,
-    matrix: YuvMatrix,
-) {
-    yuv420p_convert_row_into(
-        y_data, u_data, v_data, width, row, y_stride, uv_stride, output, row, simd_level, matrix,
-    );
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn yuv420p_convert_row_into(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: usize,
+fn yuv420p_convert_row_pair(
+    input: &Yuv420pInput<'_>,
     src_row: usize,
-    y_stride: usize,
-    uv_stride: usize,
-    output: &mut [u8],
-    dst_row: usize,
+    out0: &mut [u8],
+    out1: &mut [u8],
     simd_level: SimdLevel,
-    matrix: YuvMatrix,
 ) {
-    let y_row_start = src_row * y_stride;
-    let uv_row_start = (src_row / 2) * uv_stride;
-    let out_row_start = dst_row * width * 4;
+    debug_assert!(src_row.is_multiple_of(2));
+    #[cfg(target_arch = "aarch64")]
+    if simd_level == SimdLevel::Neon {
+        let width = input.width;
+        let chroma_width = width.div_ceil(2);
+        let y0_start = src_row * input.y_stride;
+        let y1_start = y0_start + input.y_stride;
+        let uv_start = (src_row / 2) * input.uv_stride;
+        let y0 = &input.y_data[y0_start..y0_start + width];
+        let y1 = &input.y_data[y1_start..y1_start + width];
+        let u = &input.u_data[uv_start..uv_start + chroma_width];
+        let v = &input.v_data[uv_start..uv_start + chroma_width];
+        let simd_px = width & !15;
+        if simd_px != 0 {
+            unsafe {
+                neon_yuv::yuv420p_row_pair((y0, y1), u, v, (out0, out1), simd_px, input.matrix);
+            }
+        }
+        if simd_px != width {
+            let chroma_start = simd_px / 2;
+            yuv420p_convert_span(
+                &y0[simd_px..width],
+                &u[chroma_start..chroma_width],
+                &v[chroma_start..chroma_width],
+                &mut out0[simd_px * 4..width * 4],
+                input.matrix,
+            );
+            yuv420p_convert_span(
+                &y1[simd_px..width],
+                &u[chroma_start..chroma_width],
+                &v[chroma_start..chroma_width],
+                &mut out1[simd_px * 4..width * 4],
+                input.matrix,
+            );
+        }
+        return;
+    }
+
+    yuv420p_convert_single_row(input, src_row, out0, simd_level);
+    yuv420p_convert_single_row(input, src_row + 1, out1, simd_level);
+}
+
+fn yuv420p_convert_single_row(
+    input: &Yuv420pInput<'_>,
+    src_row: usize,
+    out_row: &mut [u8],
+    simd_level: SimdLevel,
+) {
+    let width = input.width;
+    let chroma_width = width.div_ceil(2);
+    let y_row_start = src_row * input.y_stride;
+    let uv_row_start = (src_row / 2) * input.uv_stride;
 
     match simd_level {
+        #[cfg(target_arch = "aarch64")]
+        SimdLevel::Neon => {
+            let y = &input.y_data[y_row_start..y_row_start + width];
+            let u = &input.u_data[uv_row_start..uv_row_start + chroma_width];
+            let v = &input.v_data[uv_row_start..uv_row_start + chroma_width];
+            let simd_px = width & !15;
+            if simd_px != 0 {
+                unsafe {
+                    neon_yuv::yuv420p_row(y, u, v, out_row, simd_px, input.matrix);
+                }
+            }
+            if simd_px != width {
+                let chroma_start = simd_px / 2;
+                yuv420p_convert_span(
+                    &y[simd_px..width],
+                    &u[chroma_start..chroma_width],
+                    &v[chroma_start..chroma_width],
+                    &mut out_row[simd_px * 4..width * 4],
+                    input.matrix,
+                );
+            }
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
         SimdLevel::Avx2 => unsafe {
-            yuv420p_convert_row_avx2(
-                y_data,
-                u_data,
-                v_data,
-                width,
-                y_row_start,
-                uv_row_start,
-                out_row_start,
-                output,
-                matrix,
-            );
+            yuv420p_convert_row_avx2(input, y_row_start, uv_row_start, out_row);
         },
-        SimdLevel::Sse2 => unsafe {
-            yuv420p_convert_row_sse2(
-                y_data,
-                u_data,
-                v_data,
-                width,
-                y_row_start,
-                uv_row_start,
-                out_row_start,
-                output,
-                matrix,
-            );
-        },
-        SimdLevel::Scalar => {
-            yuv420p_convert_row_scalar(
-                y_data,
-                u_data,
-                v_data,
-                width,
-                y_row_start,
-                uv_row_start,
-                out_row_start,
-                output,
-                matrix,
+        _ => {
+            yuv420p_convert_span(
+                &input.y_data[y_row_start..y_row_start + width],
+                &input.u_data[uv_row_start..uv_row_start + chroma_width],
+                &input.v_data[uv_row_start..uv_row_start + chroma_width],
+                out_row,
+                input.matrix,
             );
         }
     }
@@ -1485,128 +1756,42 @@ fn yuv420p_convert_row_into(
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 unsafe fn yuv420p_convert_row_avx2(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: usize,
+    input: &Yuv420pInput<'_>,
     y_row_start: usize,
     uv_row_start: usize,
-    out_row_start: usize,
-    output: &mut [u8],
-    matrix: YuvMatrix,
+    out_row: &mut [u8],
 ) {
     unsafe {
+        let width = input.width;
         let simd_px = width & !7;
         if simd_px != 0 {
             avx2_yuv::yuv420p(
-                y_data,
-                u_data,
-                v_data,
+                input.y_data,
+                input.u_data,
+                input.v_data,
                 simd_px,
                 y_row_start,
                 uv_row_start,
-                out_row_start,
-                output,
-                matrix,
+                0,
+                out_row,
+                input.matrix,
             );
         }
         if simd_px != width {
-            yuv420p_convert_span_at(
-                y_data,
-                u_data,
-                v_data,
-                width,
-                simd_px,
-                y_row_start,
-                uv_row_start,
-                out_row_start,
-                output,
-                matrix,
+            let chroma_width = width.div_ceil(2);
+            let chroma_start = simd_px / 2;
+            yuv420p_convert_span(
+                &input.y_data[y_row_start + simd_px..y_row_start + width],
+                &input.u_data[uv_row_start + chroma_start..uv_row_start + chroma_width],
+                &input.v_data[uv_row_start + chroma_start..uv_row_start + chroma_width],
+                &mut out_row[simd_px * 4..width * 4],
+                input.matrix,
             );
         }
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[target_feature(enable = "sse2")]
-#[allow(clippy::too_many_arguments)]
-unsafe fn yuv420p_convert_row_sse2(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: usize,
-    y_row_start: usize,
-    uv_row_start: usize,
-    out_row_start: usize,
-    output: &mut [u8],
-    matrix: YuvMatrix,
-) {
-    yuv420p_convert_row_scalar(
-        y_data,
-        u_data,
-        v_data,
-        width,
-        y_row_start,
-        uv_row_start,
-        out_row_start,
-        output,
-        matrix,
-    );
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn yuv420p_convert_row_scalar(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: usize,
-    y_row_start: usize,
-    uv_row_start: usize,
-    out_row_start: usize,
-    output: &mut [u8],
-    matrix: YuvMatrix,
-) {
-    yuv420p_convert_span_at(
-        y_data,
-        u_data,
-        v_data,
-        width,
-        0,
-        y_row_start,
-        uv_row_start,
-        out_row_start,
-        output,
-        matrix,
-    );
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[allow(clippy::too_many_arguments)]
-fn yuv420p_convert_span_at(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: usize,
-    start_col: usize,
-    y_row_start: usize,
-    uv_row_start: usize,
-    out_row_start: usize,
-    output: &mut [u8],
-    matrix: YuvMatrix,
-) {
-    debug_assert!(start_col.is_multiple_of(2));
-    let chroma_width = width.div_ceil(2);
-    let y_row = &y_data[y_row_start + start_col..y_row_start + width];
-    let u_row = &u_data[uv_row_start + start_col / 2..uv_row_start + chroma_width];
-    let v_row = &v_data[uv_row_start + start_col / 2..uv_row_start + chroma_width];
-    let output_row = &mut output[out_row_start + start_col * 4..out_row_start + width * 4];
-    yuv420p_convert_span(y_row, u_row, v_row, output_row, matrix);
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 fn yuv420p_convert_span(
     y_row: &[u8],
     u_row: &[u8],
@@ -1634,57 +1819,6 @@ fn yuv420p_convert_span(
             ]);
         }
     }
-    // `chunks_mut(8)` yields pairs only, so an odd width leaves its last pixel.
-    if !y_row.len().is_multiple_of(2) {
-        let col = y_row.len() - 1;
-        let d = i32::from(u_row[col / 2]) - 128;
-        let e = i32::from(v_row[col / 2]) - 128;
-        let [red, green, blue] = matrix.chroma_contributions(d, e);
-        let c = 298 * (i32::from(y_row[col]) - 16);
-        output_row[col * 4..col * 4 + 4].copy_from_slice(&[
-            clamp_u8((c + red) >> 8),
-            clamp_u8((c + green) >> 8),
-            clamp_u8((c + blue) >> 8),
-            255,
-        ]);
-    }
-}
-
-#[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-#[allow(clippy::too_many_arguments)]
-pub fn yuv420p_to_rgba_simd(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: u32,
-    height: u32,
-    y_stride: u32,
-    uv_stride: u32,
-    output: &mut [u8],
-    matrix: YuvMatrix,
-) {
-    yuv420p_to_rgba_with_matrix(
-        y_data, u_data, v_data, width, height, y_stride, uv_stride, output, matrix,
-    );
-}
-
-#[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-#[allow(clippy::too_many_arguments)]
-pub fn yuv420p_to_rgba_simd_with_progress(
-    y_data: &[u8],
-    u_data: &[u8],
-    v_data: &[u8],
-    width: u32,
-    height: u32,
-    y_stride: u32,
-    uv_stride: u32,
-    output: &mut [u8],
-    _progress: Option<Arc<ConversionProgress>>,
-    matrix: YuvMatrix,
-) {
-    yuv420p_to_rgba_with_matrix(
-        y_data, u_data, v_data, width, height, y_stride, uv_stride, output, matrix,
-    );
 }
 
 #[inline(always)]
@@ -1692,7 +1826,6 @@ fn clamp_u8(val: i32) -> u8 {
     val.clamp(0, 255) as u8
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[allow(clippy::too_many_arguments)]
 fn nv12_simd_inputs_fit(
     y_data: &[u8],
@@ -1725,7 +1858,6 @@ fn nv12_simd_inputs_fit(
         && output.len() >= output_required
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[allow(clippy::too_many_arguments)]
 fn yuv420p_simd_inputs_fit(
     y_data: &[u8],
@@ -1758,6 +1890,254 @@ fn yuv420p_simd_inputs_fit(
         && u_data.len() >= uv_required
         && v_data.len() >= uv_required
         && output.len() >= output_required
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon_yuv {
+    use std::arch::aarch64::*;
+
+    use super::YuvMatrix;
+
+    struct Coeffs {
+        // [rv, gu, gv, bu, 298, 0, 0, 0]
+        gains: int16x8_t,
+        // 298 * (y - 16) + 128 == 298 * y - 4640
+        luma_bias: int32x4_t,
+        bias128: int16x8_t,
+        alpha: uint8x16_t,
+    }
+
+    struct ChromaTerms {
+        red_lo: int32x4_t,
+        red_hi: int32x4_t,
+        green_neg_lo: int32x4_t,
+        green_neg_hi: int32x4_t,
+        blue_lo: int32x4_t,
+        blue_hi: int32x4_t,
+    }
+
+    impl Coeffs {
+        #[inline(always)]
+        unsafe fn new(matrix: YuvMatrix) -> Self {
+            unsafe {
+                let (rv, gu, gv, bu) = matrix.chroma_gains();
+                let gains_arr = [rv as i16, gu as i16, gv as i16, bu as i16, 298, 0, 0, 0];
+                Self {
+                    gains: vld1q_s16(gains_arr.as_ptr()),
+                    luma_bias: vdupq_n_s32(-4640),
+                    bias128: vdupq_n_s16(128),
+                    alpha: vdupq_n_u8(255),
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn chroma_terms(u: uint8x8_t, v: uint8x8_t, coeffs: &Coeffs) -> ChromaTerms {
+        unsafe {
+            let d = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(u)), coeffs.bias128);
+            let e = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(v)), coeffs.bias128);
+            let d_lo = vget_low_s16(d);
+            let e_lo = vget_low_s16(e);
+
+            let red_lo = vmull_laneq_s16::<0>(e_lo, coeffs.gains);
+            let red_hi = vmull_high_laneq_s16::<0>(e, coeffs.gains);
+
+            let green_neg_lo =
+                vmlal_laneq_s16::<2>(vmull_laneq_s16::<1>(d_lo, coeffs.gains), e_lo, coeffs.gains);
+            let green_neg_hi = vmlal_high_laneq_s16::<2>(
+                vmull_high_laneq_s16::<1>(d, coeffs.gains),
+                e,
+                coeffs.gains,
+            );
+
+            let blue_lo = vmull_laneq_s16::<3>(d_lo, coeffs.gains);
+            let blue_hi = vmull_high_laneq_s16::<3>(d, coeffs.gains);
+
+            ChromaTerms {
+                red_lo,
+                red_hi,
+                green_neg_lo,
+                green_neg_hi,
+                blue_lo,
+                blue_hi,
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn combine_channel(
+        e_lo: int32x4_t,
+        e_hi: int32x4_t,
+        o_lo: int32x4_t,
+        o_hi: int32x4_t,
+    ) -> uint8x16_t {
+        unsafe {
+            let even16 = vshrn_high_n_s32::<8>(vshrn_n_s32::<8>(e_lo), e_hi);
+            let odd16 = vshrn_high_n_s32::<8>(vshrn_n_s32::<8>(o_lo), o_hi);
+            let lo = vzip1q_s16(even16, odd16);
+            let hi = vzip2q_s16(even16, odd16);
+            vqmovun_high_s16(vqmovun_s16(lo), hi)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn store_row16(
+        y_ptr: *const u8,
+        out_ptr: *mut u8,
+        terms: &ChromaTerms,
+        coeffs: &Coeffs,
+    ) {
+        unsafe {
+            let y_pair = vld2_u8(y_ptr);
+            let ye = vreinterpretq_s16_u16(vmovl_u8(y_pair.0));
+            let yo = vreinterpretq_s16_u16(vmovl_u8(y_pair.1));
+
+            let luma_e_lo = vmlal_laneq_s16::<4>(coeffs.luma_bias, vget_low_s16(ye), coeffs.gains);
+            let luma_e_hi = vmlal_high_laneq_s16::<4>(coeffs.luma_bias, ye, coeffs.gains);
+            let luma_o_lo = vmlal_laneq_s16::<4>(coeffs.luma_bias, vget_low_s16(yo), coeffs.gains);
+            let luma_o_hi = vmlal_high_laneq_s16::<4>(coeffs.luma_bias, yo, coeffs.gains);
+
+            let r = combine_channel(
+                vaddq_s32(luma_e_lo, terms.red_lo),
+                vaddq_s32(luma_e_hi, terms.red_hi),
+                vaddq_s32(luma_o_lo, terms.red_lo),
+                vaddq_s32(luma_o_hi, terms.red_hi),
+            );
+            let g = combine_channel(
+                vsubq_s32(luma_e_lo, terms.green_neg_lo),
+                vsubq_s32(luma_e_hi, terms.green_neg_hi),
+                vsubq_s32(luma_o_lo, terms.green_neg_lo),
+                vsubq_s32(luma_o_hi, terms.green_neg_hi),
+            );
+            let b = combine_channel(
+                vaddq_s32(luma_e_lo, terms.blue_lo),
+                vaddq_s32(luma_e_hi, terms.blue_hi),
+                vaddq_s32(luma_o_lo, terms.blue_lo),
+                vaddq_s32(luma_o_hi, terms.blue_hi),
+            );
+
+            vst4q_u8(out_ptr, uint8x16x4_t(r, g, b, coeffs.alpha));
+        }
+    }
+
+    pub(super) unsafe fn nv12_row_pair(
+        y0: &[u8],
+        y1: &[u8],
+        uv: &[u8],
+        out0: &mut [u8],
+        out1: &mut [u8],
+        simd_width: usize,
+        matrix: YuvMatrix,
+    ) {
+        unsafe {
+            debug_assert!(simd_width.is_multiple_of(16));
+            let coeffs = Coeffs::new(matrix);
+            let mut x = 0;
+            while x < simd_width {
+                let uv_pair = vld2_u8(uv.as_ptr().add(x));
+                let terms = chroma_terms(uv_pair.0, uv_pair.1, &coeffs);
+                store_row16(
+                    y0.as_ptr().add(x),
+                    out0.as_mut_ptr().add(x * 4),
+                    &terms,
+                    &coeffs,
+                );
+                store_row16(
+                    y1.as_ptr().add(x),
+                    out1.as_mut_ptr().add(x * 4),
+                    &terms,
+                    &coeffs,
+                );
+                x += 16;
+            }
+        }
+    }
+
+    pub(super) unsafe fn nv12_row(
+        y: &[u8],
+        uv: &[u8],
+        out: &mut [u8],
+        simd_width: usize,
+        matrix: YuvMatrix,
+    ) {
+        unsafe {
+            debug_assert!(simd_width.is_multiple_of(16));
+            let coeffs = Coeffs::new(matrix);
+            let mut x = 0;
+            while x < simd_width {
+                let uv_pair = vld2_u8(uv.as_ptr().add(x));
+                let terms = chroma_terms(uv_pair.0, uv_pair.1, &coeffs);
+                store_row16(
+                    y.as_ptr().add(x),
+                    out.as_mut_ptr().add(x * 4),
+                    &terms,
+                    &coeffs,
+                );
+                x += 16;
+            }
+        }
+    }
+
+    pub(super) unsafe fn yuv420p_row_pair(
+        y: (&[u8], &[u8]),
+        u: &[u8],
+        v: &[u8],
+        out: (&mut [u8], &mut [u8]),
+        simd_width: usize,
+        matrix: YuvMatrix,
+    ) {
+        unsafe {
+            debug_assert!(simd_width.is_multiple_of(16));
+            let coeffs = Coeffs::new(matrix);
+            let mut x = 0;
+            while x < simd_width {
+                let u_vec = vld1_u8(u.as_ptr().add(x / 2));
+                let v_vec = vld1_u8(v.as_ptr().add(x / 2));
+                let terms = chroma_terms(u_vec, v_vec, &coeffs);
+                store_row16(
+                    y.0.as_ptr().add(x),
+                    out.0.as_mut_ptr().add(x * 4),
+                    &terms,
+                    &coeffs,
+                );
+                store_row16(
+                    y.1.as_ptr().add(x),
+                    out.1.as_mut_ptr().add(x * 4),
+                    &terms,
+                    &coeffs,
+                );
+                x += 16;
+            }
+        }
+    }
+
+    pub(super) unsafe fn yuv420p_row(
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+        out: &mut [u8],
+        simd_width: usize,
+        matrix: YuvMatrix,
+    ) {
+        unsafe {
+            debug_assert!(simd_width.is_multiple_of(16));
+            let coeffs = Coeffs::new(matrix);
+            let mut x = 0;
+            while x < simd_width {
+                let u_vec = vld1_u8(u.as_ptr().add(x / 2));
+                let v_vec = vld1_u8(v.as_ptr().add(x / 2));
+                let terms = chroma_terms(u_vec, v_vec, &coeffs);
+                store_row16(
+                    y.as_ptr().add(x),
+                    out.as_mut_ptr().add(x * 4),
+                    &terms,
+                    &coeffs,
+                );
+                x += 16;
+            }
+        }
+    }
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
@@ -2027,6 +2407,11 @@ mod tests {
         #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
         {
             assert!(pixels == 1 || pixels == 8 || pixels == 16);
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            assert_eq!(level, SimdLevel::Neon);
+            assert_eq!(pixels, 16);
         }
     }
 
@@ -2680,6 +3065,16 @@ mod tests {
             &expected,
             &format!("{width}x{height} stride {stride}"),
         );
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut single = vec![0x5A; expected.len()];
+            rgba_to_nv12_neon_single(&src, stride, width, height, &mut single);
+            assert_max_abs_diff(
+                &single,
+                &expected,
+                &format!("neon-1t {width}x{height} stride {stride}"),
+            );
+        }
         #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
         if is_x86_feature_detected!("avx2") {
             let mut direct = vec![0x5A; expected.len()];
@@ -2690,6 +3085,495 @@ mod tests {
                 &direct,
                 &expected,
                 &format!("avx2 {width}x{height} stride {stride}"),
+            );
+        }
+    }
+
+    #[test]
+    fn rgba_to_nv12_matches_scalar_on_corners_full_sweep_and_4k() {
+        let corners = [0u8, 1, 16, 127, 128, 235, 240, 254, 255];
+        let mut rgba = Vec::new();
+        for &r in &corners {
+            for &g in &corners {
+                for &b in &corners {
+                    rgba.extend_from_slice(&[r, g, b, 255]);
+                }
+            }
+        }
+        for v in 0..=255u8 {
+            rgba.extend_from_slice(&[v, 0, 0, 255]);
+            rgba.extend_from_slice(&[0, v, 0, 255]);
+            rgba.extend_from_slice(&[0, 0, v, 255]);
+            rgba.extend_from_slice(&[v, 255 - v, v.wrapping_mul(37), 255]);
+        }
+        let width = rgba.len() / 4;
+        let mut two_row = Vec::with_capacity(width * 2 * 4);
+        two_row.extend_from_slice(&rgba);
+        two_row.extend_from_slice(&rgba[4..]);
+        two_row.extend_from_slice(&rgba[..4]);
+
+        let mut expected = vec![0x5A; nv12_len(width, 2)];
+        let mut actual = expected.clone();
+        rgba_to_nv12_scalar(&two_row, width * 4, width, 2, &mut expected);
+        rgba_to_nv12(&two_row, width * 4, width, 2, &mut actual);
+        assert_max_abs_diff(&actual, &expected, "rgba corners + full 0..=255 sweep");
+
+        for (width, height, pad) in [
+            (1, 1, 0),
+            (3, 3, 4),
+            (17, 19, 12),
+            (33, 15, 20),
+            (127, 65, 28),
+            (1920, 1080, 0),
+            (1920, 1080, 64),
+            (3840, 2160, 0),
+        ] {
+            assert_rgba_nv12_exact(width, height, width * 4 + pad);
+        }
+    }
+
+    #[test]
+    fn nv12_and_yuv420p_match_scalar_bit_exact_across_sizes_and_corners() {
+        let corners = [0u8, 1, 16, 127, 128, 235, 240, 254, 255];
+        let mut y_samples = Vec::new();
+        let mut u_samples = Vec::new();
+        let mut v_samples = Vec::new();
+        for &y in &corners {
+            for &u in &corners {
+                for &v in &corners {
+                    y_samples.push(y);
+                    y_samples.push(255 - y);
+                    u_samples.push(u);
+                    v_samples.push(v);
+                }
+            }
+        }
+        for val in 0..=255u8 {
+            y_samples.push(val);
+            y_samples.push(val.wrapping_add(13));
+            u_samples.push(val);
+            v_samples.push(255 - val);
+        }
+        let width = y_samples.len() as u32;
+        let height = 2u32;
+        let mut y_plane = Vec::with_capacity((width * height) as usize);
+        y_plane.extend_from_slice(&y_samples);
+        y_plane.extend(y_samples.iter().rev().copied());
+        let uv_width = width.div_ceil(2);
+        let mut uv_interleaved = Vec::with_capacity((uv_width * 2) as usize);
+        for (&u, &v) in u_samples.iter().zip(&v_samples) {
+            uv_interleaved.push(u);
+            uv_interleaved.push(v);
+        }
+
+        for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709] {
+            let mut expected = vec![0u8; (width * height * 4) as usize];
+            let mut actual = vec![0x5Au8; expected.len()];
+            nv12_to_rgba_scalar(
+                &y_plane,
+                &uv_interleaved,
+                width,
+                height,
+                width,
+                uv_width * 2,
+                &mut expected,
+                matrix,
+            );
+            nv12_to_rgba_simd(
+                &y_plane,
+                &uv_interleaved,
+                width,
+                height,
+                width,
+                uv_width * 2,
+                &mut actual,
+                matrix,
+            );
+            assert_eq!(actual, expected, "NV12 corners {matrix:?}");
+
+            let mut actual_420 = vec![0x5Au8; expected.len()];
+            yuv420p_to_rgba_scalar(
+                &y_plane,
+                &u_samples,
+                &v_samples,
+                width,
+                height,
+                width,
+                uv_width,
+                &mut expected,
+                matrix,
+            );
+            yuv420p_to_rgba_simd(
+                &y_plane,
+                &u_samples,
+                &v_samples,
+                width,
+                height,
+                width,
+                uv_width,
+                &mut actual_420,
+                matrix,
+            );
+            assert_eq!(actual_420, expected, "YUV420P corners {matrix:?}");
+
+            for (w, h, pad) in [
+                (1u32, 1u32, 0u32),
+                (3, 3, 5),
+                (17, 19, 11),
+                (33, 15, 7),
+                (127, 65, 19),
+                (1920, 1080, 0),
+                (3840, 2160, 0),
+            ] {
+                let y_stride = w + pad;
+                let nv12_uv_w = w.div_ceil(2) * 2;
+                let nv12_uv_stride = nv12_uv_w + pad;
+                let p420_uv_w = w.div_ceil(2);
+                let p420_uv_stride = p420_uv_w + pad;
+                let uv_h = h.div_ceil(2);
+
+                let y_data: Vec<u8> = (0..((h - 1) * y_stride + w) as usize)
+                    .map(|i| (i.wrapping_mul(37).wrapping_add(11)) as u8)
+                    .collect();
+                let uv_data: Vec<u8> = (0..((uv_h - 1) * nv12_uv_stride + nv12_uv_w) as usize)
+                    .map(|i| (i.wrapping_mul(53).wrapping_add(97)) as u8)
+                    .collect();
+                let u_data: Vec<u8> = (0..((uv_h - 1) * p420_uv_stride + p420_uv_w) as usize)
+                    .map(|i| (i.wrapping_mul(53).wrapping_add(97)) as u8)
+                    .collect();
+                let v_data: Vec<u8> = (0..((uv_h - 1) * p420_uv_stride + p420_uv_w) as usize)
+                    .map(|i| (i.wrapping_mul(71).wrapping_add(193)) as u8)
+                    .collect();
+
+                let mut exp_nv12 = vec![0u8; (w * h * 4) as usize];
+                let mut got_nv12 = vec![0x5Au8; exp_nv12.len()];
+                nv12_to_rgba_scalar(
+                    &y_data,
+                    &uv_data,
+                    w,
+                    h,
+                    y_stride,
+                    nv12_uv_stride,
+                    &mut exp_nv12,
+                    matrix,
+                );
+                nv12_to_rgba_simd(
+                    &y_data,
+                    &uv_data,
+                    w,
+                    h,
+                    y_stride,
+                    nv12_uv_stride,
+                    &mut got_nv12,
+                    matrix,
+                );
+                assert_eq!(got_nv12, exp_nv12, "NV12 {matrix:?} {w}x{h} pad={pad}");
+
+                let mut exp_420 = vec![0u8; (w * h * 4) as usize];
+                let mut got_420 = vec![0x5Au8; exp_420.len()];
+                yuv420p_to_rgba_scalar(
+                    &y_data,
+                    &u_data,
+                    &v_data,
+                    w,
+                    h,
+                    y_stride,
+                    p420_uv_stride,
+                    &mut exp_420,
+                    matrix,
+                );
+                yuv420p_to_rgba_simd(
+                    &y_data,
+                    &u_data,
+                    &v_data,
+                    w,
+                    h,
+                    y_stride,
+                    p420_uv_stride,
+                    &mut got_420,
+                    matrix,
+                );
+                assert_eq!(got_420, exp_420, "YUV420P {matrix:?} {w}x{h} pad={pad}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark; run with --release --ignored --nocapture"]
+    fn benchmark_cpu_yuv_interleaved() {
+        use std::time::{Duration, Instant};
+
+        const ROUNDS: usize = 5;
+        const ITERS_PER_ROUND: usize = 5;
+
+        fn median_ms(samples: &mut [Duration]) -> f64 {
+            samples.sort_unstable();
+            let mid = samples.len() / 2;
+            let median = if samples.len().is_multiple_of(2) {
+                (samples[mid - 1].as_secs_f64() + samples[mid].as_secs_f64()) / 2.0
+            } else {
+                samples[mid].as_secs_f64()
+            };
+            median * 1000.0
+        }
+
+        fn measure_one(mut f: impl FnMut()) -> Duration {
+            let mut best = Vec::with_capacity(ITERS_PER_ROUND);
+            for _ in 0..ITERS_PER_ROUND {
+                let start = Instant::now();
+                f();
+                best.push(start.elapsed());
+            }
+            best.sort_unstable();
+            best[best.len() / 2]
+        }
+
+        println!(
+            "SimdLevel: {:?}, rayon threads: {}",
+            SimdLevel::detect(),
+            rayon::current_num_threads()
+        );
+
+        println!("\n=== rgba_to_nv12 (5 alternating rounds) ===");
+        println!(
+            "| size | scalar ms | simd-1t ms | simd-par ms | 1t speedup | par speedup | max diff |"
+        );
+        println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+        for (width, height) in [(640, 480), (1280, 720), (1920, 1080), (3840, 2160)] {
+            let stride =
+                crate::frame_pipeline::padded_bytes_per_row((width as u32, height as u32)) as usize;
+            let src = rgba_frame(width, height, stride);
+            let mut scalar_dst = vec![0u8; nv12_len(width, height)];
+            let mut st_dst = scalar_dst.clone();
+            let mut par_dst = scalar_dst.clone();
+
+            rgba_to_nv12_scalar(&src, stride, width, height, &mut scalar_dst);
+            rgba_to_nv12_dispatch(&src, stride, width, height, &mut st_dst, false);
+            rgba_to_nv12(&src, stride, width, height, &mut par_dst);
+            assert_eq!(st_dst, scalar_dst);
+            assert_eq!(par_dst, scalar_dst);
+
+            let mut scalar_r = Vec::with_capacity(ROUNDS);
+            let mut st_r = Vec::with_capacity(ROUNDS);
+            let mut par_r = Vec::with_capacity(ROUNDS);
+            for _ in 0..ROUNDS {
+                scalar_r.push(measure_one(|| {
+                    rgba_to_nv12_scalar(&src, stride, width, height, &mut scalar_dst);
+                    std::hint::black_box(scalar_dst.as_ptr());
+                }));
+                st_r.push(measure_one(|| {
+                    rgba_to_nv12_dispatch(&src, stride, width, height, &mut st_dst, false);
+                    std::hint::black_box(st_dst.as_ptr());
+                }));
+                par_r.push(measure_one(|| {
+                    rgba_to_nv12(&src, stride, width, height, &mut par_dst);
+                    std::hint::black_box(par_dst.as_ptr());
+                }));
+            }
+            let s_ms = median_ms(&mut scalar_r);
+            let st_ms = median_ms(&mut st_r);
+            let p_ms = median_ms(&mut par_r);
+            println!(
+                "| {width}x{height} | {s_ms:.3} | {st_ms:.3} | {p_ms:.3} | {:.2}x | {:.2}x | 0 |",
+                s_ms / st_ms,
+                s_ms / p_ms
+            );
+        }
+
+        println!("\n=== nv12_to_rgba_simd BT.709 (5 alternating rounds) ===");
+        println!(
+            "| size | scalar ms | simd-1t ms | simd-par ms | 1t speedup | par speedup | max diff |"
+        );
+        println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+        for (width, height) in [(640u32, 480u32), (1280, 720), (1920, 1080), (3840, 2160)] {
+            let y: Vec<u8> = (0..(width * height) as usize)
+                .map(|i| (i.wrapping_mul(37).wrapping_add(16)) as u8)
+                .collect();
+            let uv: Vec<u8> = (0..(width * height / 2) as usize)
+                .map(|i| (i.wrapping_mul(53).wrapping_add(64)) as u8)
+                .collect();
+            let mut scalar_out = vec![0u8; (width * height * 4) as usize];
+            let mut st_out = scalar_out.clone();
+            let mut par_out = scalar_out.clone();
+            let input = Nv12Input {
+                y_data: &y,
+                uv_data: &uv,
+                width: width as usize,
+                y_stride: width as usize,
+                uv_stride: width as usize,
+                matrix: YuvMatrix::Bt709,
+            };
+            let level = SimdLevel::detect();
+
+            nv12_to_rgba_scalar(
+                &y,
+                &uv,
+                width,
+                height,
+                width,
+                width,
+                &mut scalar_out,
+                YuvMatrix::Bt709,
+            );
+            nv12_convert_band(&input, 0, &mut st_out, level, None);
+            nv12_to_rgba_simd(
+                &y,
+                &uv,
+                width,
+                height,
+                width,
+                width,
+                &mut par_out,
+                YuvMatrix::Bt709,
+            );
+            assert_eq!(st_out, scalar_out);
+            assert_eq!(par_out, scalar_out);
+
+            let mut scalar_r = Vec::with_capacity(ROUNDS);
+            let mut st_r = Vec::with_capacity(ROUNDS);
+            let mut par_r = Vec::with_capacity(ROUNDS);
+            for _ in 0..ROUNDS {
+                scalar_r.push(measure_one(|| {
+                    nv12_to_rgba_scalar(
+                        &y,
+                        &uv,
+                        width,
+                        height,
+                        width,
+                        width,
+                        &mut scalar_out,
+                        YuvMatrix::Bt709,
+                    );
+                    std::hint::black_box(scalar_out.as_ptr());
+                }));
+                st_r.push(measure_one(|| {
+                    nv12_convert_band(&input, 0, &mut st_out, level, None);
+                    std::hint::black_box(st_out.as_ptr());
+                }));
+                par_r.push(measure_one(|| {
+                    nv12_to_rgba_simd(
+                        &y,
+                        &uv,
+                        width,
+                        height,
+                        width,
+                        width,
+                        &mut par_out,
+                        YuvMatrix::Bt709,
+                    );
+                    std::hint::black_box(par_out.as_ptr());
+                }));
+            }
+            let s_ms = median_ms(&mut scalar_r);
+            let st_ms = median_ms(&mut st_r);
+            let p_ms = median_ms(&mut par_r);
+            println!(
+                "| {width}x{height} | {s_ms:.3} | {st_ms:.3} | {p_ms:.3} | {:.2}x | {:.2}x | 0 |",
+                s_ms / st_ms,
+                s_ms / p_ms
+            );
+        }
+
+        println!("\n=== yuv420p_to_rgba_simd BT.709 (5 alternating rounds) ===");
+        println!(
+            "| size | scalar ms | simd-1t ms | simd-par ms | 1t speedup | par speedup | max diff |"
+        );
+        println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+        for (width, height) in [(640u32, 480u32), (1280, 720), (1920, 1080), (3840, 2160)] {
+            let uv_w = width / 2;
+            let y: Vec<u8> = (0..(width * height) as usize)
+                .map(|i| (i.wrapping_mul(37).wrapping_add(16)) as u8)
+                .collect();
+            let u: Vec<u8> = (0..(uv_w * height / 2) as usize)
+                .map(|i| (i.wrapping_mul(53).wrapping_add(64)) as u8)
+                .collect();
+            let v: Vec<u8> = (0..(uv_w * height / 2) as usize)
+                .map(|i| (i.wrapping_mul(71).wrapping_add(128)) as u8)
+                .collect();
+            let mut scalar_out = vec![0u8; (width * height * 4) as usize];
+            let mut st_out = scalar_out.clone();
+            let mut par_out = scalar_out.clone();
+            let input = Yuv420pInput {
+                y_data: &y,
+                u_data: &u,
+                v_data: &v,
+                width: width as usize,
+                y_stride: width as usize,
+                uv_stride: uv_w as usize,
+                matrix: YuvMatrix::Bt709,
+            };
+            let level = SimdLevel::detect();
+
+            yuv420p_to_rgba_scalar(
+                &y,
+                &u,
+                &v,
+                width,
+                height,
+                width,
+                uv_w,
+                &mut scalar_out,
+                YuvMatrix::Bt709,
+            );
+            yuv420p_convert_band(&input, 0, &mut st_out, level, None);
+            yuv420p_to_rgba_simd(
+                &y,
+                &u,
+                &v,
+                width,
+                height,
+                width,
+                uv_w,
+                &mut par_out,
+                YuvMatrix::Bt709,
+            );
+            assert_eq!(st_out, scalar_out);
+            assert_eq!(par_out, scalar_out);
+
+            let mut scalar_r = Vec::with_capacity(ROUNDS);
+            let mut st_r = Vec::with_capacity(ROUNDS);
+            let mut par_r = Vec::with_capacity(ROUNDS);
+            for _ in 0..ROUNDS {
+                scalar_r.push(measure_one(|| {
+                    yuv420p_to_rgba_scalar(
+                        &y,
+                        &u,
+                        &v,
+                        width,
+                        height,
+                        width,
+                        uv_w,
+                        &mut scalar_out,
+                        YuvMatrix::Bt709,
+                    );
+                    std::hint::black_box(scalar_out.as_ptr());
+                }));
+                st_r.push(measure_one(|| {
+                    yuv420p_convert_band(&input, 0, &mut st_out, level, None);
+                    std::hint::black_box(st_out.as_ptr());
+                }));
+                par_r.push(measure_one(|| {
+                    yuv420p_to_rgba_simd(
+                        &y,
+                        &u,
+                        &v,
+                        width,
+                        height,
+                        width,
+                        uv_w,
+                        &mut par_out,
+                        YuvMatrix::Bt709,
+                    );
+                    std::hint::black_box(par_out.as_ptr());
+                }));
+            }
+            let s_ms = median_ms(&mut scalar_r);
+            let st_ms = median_ms(&mut st_r);
+            let p_ms = median_ms(&mut par_r);
+            println!(
+                "| {width}x{height} | {s_ms:.3} | {st_ms:.3} | {p_ms:.3} | {:.2}x | {:.2}x | 0 |",
+                s_ms / st_ms,
+                s_ms / p_ms
             );
         }
     }
@@ -2732,10 +3616,12 @@ mod tests {
             .find(|line| line.starts_with("model name"))
             .unwrap_or("model name: unknown");
         println!("cpu: {model}");
-        println!("warmup: {WARMUP} samples: {SAMPLES} threads: 1");
+        println!(
+            "warmup: {WARMUP} samples: {SAMPLES} threads: {}",
+            rayon::current_num_threads()
+        );
         println!("profile: opt-level=s codegen-units=1 lto=thin target-cpu=generic");
-        println!("rayon: not used by rgba_to_nv12");
-        println!("| size | stride | scalar ms | avx2 ms | speedup | max abs diff |");
+        println!("| size | stride | scalar ms | simd+par ms | speedup | max abs diff |");
         println!("| --- | ---: | ---: | ---: | ---: | ---: |");
 
         for (width, height) in [(1920, 1080), (3024, 1964), (3840, 2160)] {
