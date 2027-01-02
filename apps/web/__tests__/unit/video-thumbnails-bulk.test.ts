@@ -2,6 +2,7 @@ import {
 	CurrentUser,
 	Organisation,
 	Policy,
+	Storage as StorageDomain,
 	User,
 	Video,
 } from "@cap/web-domain";
@@ -12,7 +13,7 @@ type StoredObject = { Key: string; LastModified?: Date };
 
 const mocks = vi.hoisted(() => ({
 	getById: vi.fn(),
-	getByIds: vi.fn(),
+	getByIdsForThumbnails: vi.fn(),
 	listObjects: vi.fn(),
 	storageError: undefined as Error | undefined,
 	objects: new Map<string, StoredObject[]>(),
@@ -83,7 +84,11 @@ const { Database } = await import("@cap/web-backend/src/Database");
 const { Storage } = await import("@cap/web-backend/src/Storage/index");
 const { Tinybird } = await import("@cap/web-backend/src/Tinybird/index");
 
-const makeVideo = (id: string, source: Video.Video["source"]) =>
+const makeVideo = (
+	id: string,
+	source: Video.Video["source"],
+	storageIntegrationId = Option.none<StorageDomain.StorageIntegrationId>(),
+) =>
 	new Video.Video({
 		id: Video.VideoId.make(id),
 		ownerId: User.UserId.make("owner"),
@@ -93,7 +98,7 @@ const makeVideo = (id: string, source: Video.Video["source"]) =>
 		source,
 		metadata: Option.none(),
 		bucketId: Option.none(),
-		storageIntegrationId: Option.none(),
+		storageIntegrationId,
 		folderId: Option.none(),
 		transcriptionStatus: Option.none(),
 		width: Option.none(),
@@ -106,19 +111,42 @@ const makeVideo = (id: string, source: Video.Video["source"]) =>
 const videosById = new Map(
 	[
 		makeVideo("owned", { type: "desktopMP4" }),
+		makeVideo("web", { type: "webMP4" }),
+		makeVideo("finished-noshot", { type: "desktopMP4" }),
 		makeVideo("noshot", { type: "desktopMP4" }),
+		makeVideo("screenshot", { type: "webMP4" }),
+		makeVideo("uploading", { type: "desktopMP4" }),
+		makeVideo(
+			"drive",
+			{ type: "desktopMP4" },
+			Option.some(StorageDomain.StorageIntegrationId.make("integration")),
+		),
+		makeVideo("segments", { type: "desktopSegments" }),
 		makeVideo("published", {
 			type: "desktopMP4",
 			thumbnailKey: "owner/published/.recording/outputs/thumb.jpg",
 		}),
 		makeVideo("denied", { type: "desktopMP4" }),
 		makeVideo("protected", { type: "desktopMP4" }),
-		makeVideo("legacy", { type: "desktopMP4" }),
+		makeVideo("legacy", { type: "MediaConvert" }),
 		makeVideo("reuploaded", { type: "desktopMP4" }),
 		makeVideo("stuffed", { type: "desktopMP4" }),
 		makeVideo("broken", { type: "desktopMP4" }),
+		...Array.from({ length: 50 }, (_, index) =>
+			makeVideo(`page-${index}`, {
+				type: index % 2 === 0 ? "desktopMP4" : "webMP4",
+			}),
+		),
 	].map((video) => [video.id as string, video] as const),
 );
+
+const screenshotIds = new Set([
+	"noshot",
+	"screenshot",
+	"reuploaded",
+	"stuffed",
+]);
+const uploadingIds = new Set(["uploading", "broken"]);
 
 const loadedFor = (id: string) => {
 	const video = videosById.get(id);
@@ -167,10 +195,22 @@ function provide<A, E>(
 					mocks.getById(id);
 					return Effect.succeed(loadedFor(id));
 				},
-				getByIds: (ids: ReadonlyArray<Video.VideoId>) => {
-					mocks.getByIds(ids);
+				getByIdsForThumbnails: (ids: ReadonlyArray<Video.VideoId>) => {
+					mocks.getByIdsForThumbnails(ids);
 					return Effect.succeed(
-						[...new Set(ids)].flatMap((id) => Option.toArray(loadedFor(id))),
+						[...new Set(ids)].flatMap((id) =>
+							Option.toArray(loadedFor(id)).map(
+								([video, password]) =>
+									[
+										video,
+										password,
+										{
+											isScreenshot: screenshotIds.has(id),
+											hasActiveUpload: uploadingIds.has(id),
+										},
+									] as const,
+							),
+						),
 					);
 				},
 				hasViewerGrant: vi.fn(),
@@ -231,7 +271,7 @@ const single = (ids: string[]) =>
 
 beforeEach(() => {
 	mocks.getById.mockClear();
-	mocks.getByIds.mockClear();
+	mocks.getByIdsForThumbnails.mockClear();
 	mocks.listObjects.mockClear();
 	mocks.storageError = undefined;
 	mocks.pageSize = 1000;
@@ -273,7 +313,7 @@ describe("bulk thumbnail URLs", () => {
 
 	it("loads every video in one repository read", async () => {
 		await bulk(["owned", "noshot", "denied", "owned"]);
-		expect(mocks.getByIds).toHaveBeenCalledTimes(1);
+		expect(mocks.getByIdsForThumbnails).toHaveBeenCalledTimes(1);
 		expect(mocks.getById).not.toHaveBeenCalled();
 	});
 
@@ -283,10 +323,62 @@ describe("bulk thumbnail URLs", () => {
 	});
 
 	it("lists only the screenshot key prefix instead of the whole video folder", async () => {
-		await bulk(["owned"]);
-		expect(mocks.listObjects.mock.calls).toEqual([
-			["owner/owned/screenshot/screen-capture.", 100],
+		mocks.objects.set("screenshot", [
+			{ Key: "owner/screenshot/screenshot/screen-capture.png" },
 		]);
+		const [exit] = await bulk(["screenshot"]);
+		expect(exit).toEqual(
+			Exit.succeed(
+				Option.some("signed:owner/screenshot/screenshot/screen-capture.png"),
+			),
+		);
+		expect(mocks.listObjects.mock.calls).toEqual([
+			["owner/screenshot/screenshot/screen-capture.", 100],
+		]);
+	});
+
+	it("signs the standard thumbnail of finished recordings without listing", async () => {
+		await expect(bulk(["owned", "web", "finished-noshot"])).resolves.toEqual([
+			Exit.succeed(
+				Option.some("signed:owner/owned/screenshot/screen-capture.jpg"),
+			),
+			Exit.succeed(
+				Option.some("signed:owner/web/screenshot/screen-capture.jpg"),
+			),
+			Exit.succeed(
+				Option.some(
+					"signed:owner/finished-noshot/screenshot/screen-capture.jpg",
+				),
+			),
+		]);
+		expect(mocks.listObjects).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["screenshots", "screenshot"],
+		["uploads in flight", "uploading"],
+		["Google Drive storage", "drive"],
+		["older source types", "segments"],
+	])("keeps listing for %s", async (_, id) => {
+		await bulk([id]);
+		expect(mocks.listObjects.mock.calls[0]).toEqual([
+			`owner/${id}/screenshot/screen-capture.`,
+			100,
+		]);
+	});
+
+	it("lists nothing for a full page of finished recordings", async () => {
+		const ids = Array.from({ length: 50 }, (_, index) => `page-${index}`);
+		const results = await bulk(ids);
+		expect(results).toEqual(
+			ids.map((id) =>
+				Exit.succeed(
+					Option.some(`signed:owner/${id}/screenshot/screen-capture.jpg`),
+				),
+			),
+		);
+		expect(mocks.getByIdsForThumbnails).toHaveBeenCalledTimes(1);
+		expect(mocks.listObjects).not.toHaveBeenCalled();
 	});
 
 	it("finds a legacy root screenshot behind many other objects", async () => {
