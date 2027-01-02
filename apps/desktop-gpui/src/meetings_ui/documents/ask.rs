@@ -7,12 +7,12 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext as _, ClipboardItem, Context,
-    CursorStyle, DispatchPhase, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription,
-    Task, TextLayout, WeakEntity, Window, div, ease_out_quint, prelude::FluentBuilder, px, svg,
+    Animation, AnimationExt, AnyElement, App, AppContext as _, Context, CursorStyle, DispatchPhase,
+    Div, Entity, EventEmitter, FocusHandle, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, StyledText, Subscription, Task, TextLayout, WeakEntity, Window, div, ease_out_quint,
+    prelude::FluentBuilder, px, svg,
 };
 
 mod select;
@@ -831,7 +831,9 @@ impl AskPanel {
 
     fn copy_selection(&mut self, _: &AskCopy, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected_text() {
-            Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Some(text) => {
+                crate::screenshot_output::clipboard::copy_text(text, cx);
+            }
             None => cx.propagate(),
         }
     }
@@ -859,7 +861,9 @@ impl AskPanel {
         let Some(text) = self.answer(index).map(|a| answer_doc(a, None).plain()) else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if !crate::screenshot_output::clipboard::copy_text(text, cx) {
+            return;
+        }
         self.copied = Some(index);
         self._copied_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED_FOR).await;

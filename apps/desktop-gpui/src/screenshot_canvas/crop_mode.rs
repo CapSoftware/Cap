@@ -221,6 +221,7 @@ impl ScreenshotEditorWindow {
         let Some(info) = self.canvas.info.clone() else {
             return;
         };
+        self.cancel_copy_close(window);
         self.dismiss_chrome_popups();
         self.canvas.menu = None;
 

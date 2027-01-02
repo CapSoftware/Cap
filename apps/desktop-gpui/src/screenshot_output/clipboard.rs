@@ -5,19 +5,78 @@ use std::path::{Path, PathBuf};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
+static NEXT_COPY: AtomicU64 = AtomicU64::new(1);
+
+fn with_latest_copy<T>(action: impl FnOnce(&AtomicU64) -> T) -> T {
+    #[cfg(test)]
+    {
+        // Each GPUI test thread owns a separate clipboard. File IDs still share NEXT_COPY.
+        thread_local! {
+            static LATEST_COPY: AtomicU64 = const { AtomicU64::new(0) };
+        }
+        LATEST_COPY.with(action)
+    }
+    #[cfg(not(test))]
+    {
+        static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
+        action(&LATEST_COPY)
+    }
+}
 
 /// Copies kept on disk, so a paste of a recent copy still finds its file.
-const KEEP_COPIES: u64 = 4;
+const KEEP_COPIES: usize = 4;
+
+pub(crate) fn copy_text(text: String, cx: &gpui::App) -> bool {
+    copy_reserved_text(reserve_copy(), text, cx)
+}
+
+pub(crate) fn copy_reserved_text(copy: u64, text: String, cx: &gpui::App) -> bool {
+    write_reserved_text(copy, || {
+        let item = gpui::ClipboardItem::new_string(text);
+        #[cfg(all(target_os = "linux", not(test)))]
+        {
+            if cap_recording::screenshot::uses_wayland_portal() && cx.active_window().is_none() {
+                anyhow::bail!("Cap lost keyboard focus before copying text");
+            }
+            cx.try_write_to_clipboard(item)
+        }
+        #[cfg(any(not(target_os = "linux"), test))]
+        {
+            cx.write_to_clipboard(item);
+            Ok(())
+        }
+    })
+}
+
+fn write_reserved_text(copy: u64, write: impl FnOnce() -> anyhow::Result<()>) -> bool {
+    if with_latest_copy(|latest| latest.load(Ordering::SeqCst) >= copy) {
+        return false;
+    }
+    if let Err(error) = write() {
+        tracing::warn!("copying text failed: {error}");
+        return false;
+    }
+    activate_copy(copy)
+}
 
 /// Starts a copy. Copies finish in completion order, not click order, so a
 /// copy may only reach the clipboard while it is still the newest.
 pub fn begin_copy() -> u64 {
-    LATEST_COPY.fetch_add(1, Ordering::SeqCst) + 1
+    let copy = reserve_copy();
+    activate_copy(copy);
+    copy
+}
+
+pub(crate) fn reserve_copy() -> u64 {
+    NEXT_COPY.fetch_add(1, Ordering::SeqCst)
+}
+
+pub(crate) fn activate_copy(copy: u64) -> bool {
+    with_latest_copy(|latest| latest.fetch_max(copy, Ordering::SeqCst) < copy)
 }
 
 pub fn is_latest(copy: u64) -> bool {
-    LATEST_COPY.load(Ordering::SeqCst) == copy
+    with_latest_copy(|latest| latest.load(Ordering::SeqCst) == copy)
 }
 
 #[cfg(target_os = "linux")]
@@ -43,13 +102,10 @@ impl ClipboardFiles {
             crate::linux_private_temp::remove(&path);
             return Ok(None);
         }
-        paths.retain(|(id, path)| {
-            if copy.saturating_sub(*id) < KEEP_COPIES {
-                return true;
-            }
-            crate::linux_private_temp::remove(path);
-            false
-        });
+        if paths.len() == KEEP_COPIES {
+            let (_, oldest) = paths.remove(0);
+            crate::linux_private_temp::remove(&oldest);
+        }
         paths.push((copy, path.clone()));
         Ok(Some(path))
     }
@@ -101,18 +157,26 @@ fn remove_old_copies(root: &Path, copy: u64) {
         return;
     };
     let pid = std::process::id().to_string();
+    let mut recent = Vec::new();
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let old = match name.split_once('-') {
-            Some((owner, number)) if owner == pid => number
-                .parse::<u64>()
-                .is_ok_and(|number| number + KEEP_COPIES <= copy),
-            // Left by an earlier run of the app.
-            _ => true,
-        };
-        if old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
         }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match name.split_once('-') {
+            Some((owner, number)) if owner == pid => {
+                if let Some(id) = number.parse::<u64>().ok().filter(|id| *id <= copy) {
+                    recent.push((id, entry.path()));
+                }
+            }
+            _ => {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    recent.sort_unstable_by_key(|(id, _)| std::cmp::Reverse(*id));
+    for (_, path) in recent.into_iter().skip(KEEP_COPIES) {
+        let _ = std::fs::remove_dir_all(path);
     }
 }
 
@@ -397,11 +461,13 @@ mod tests {
         let second = save(2).unwrap();
         let fourth = save(4).unwrap();
         assert!(first.exists());
-        let fifth = save(5).unwrap();
+        let fifth = save(50).unwrap();
+        assert!(first.exists());
+        let sixth = save(100).unwrap();
         assert!(!first.exists());
         assert!(save(1).is_none());
         assert!(save(3).is_none());
-        for path in [second, fourth, fifth] {
+        for path in [second, fourth, fifth, sixth] {
             assert_eq!(std::fs::read(&path).unwrap(), b"image");
             crate::linux_private_temp::remove(&path);
         }
@@ -416,11 +482,22 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
-        let later = write_clipboard_file(base + KEEP_COPIES + 1, "same.png", b"three").unwrap();
+        let third = write_clipboard_file(base + 50, "same.png", b"three").unwrap();
+        let fourth = write_clipboard_file(base + 100, "same.png", b"four").unwrap();
+        assert!(first.exists());
+        let fifth = write_clipboard_file(base + 200, "same.png", b"five").unwrap();
         assert!(!first.exists());
-        assert!(!second.exists());
-        assert!(later.exists());
-        let _ = std::fs::remove_dir_all(later.parent().unwrap());
+        for path in [second, third, fourth, fifth] {
+            assert!(path.exists());
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_failed_text_write_does_not_claim_the_clipboard() {
+        let text = reserve_copy();
+        assert!(!write_reserved_text(text, || anyhow::bail!("no focus")));
+        assert!(!is_latest(text));
     }
 
     #[test]
@@ -429,7 +506,15 @@ mod tests {
         let newer = begin_copy();
         assert!(newer > older);
         assert!(!is_latest(older));
-        // Other tests copy too: the newest is this one or a later one.
-        assert!(is_latest(newer) || LATEST_COPY.load(Ordering::SeqCst) > newer);
+        assert!(is_latest(newer));
+    }
+
+    #[test]
+    fn another_test_thread_cannot_supersede_a_pending_copy() {
+        let pending = reserve_copy();
+        let other = std::thread::spawn(begin_copy).join().unwrap();
+        assert!(other > pending);
+        assert!(activate_copy(pending));
+        assert!(is_latest(pending));
     }
 }

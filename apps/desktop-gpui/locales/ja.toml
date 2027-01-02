@@ -5125,6 +5125,8 @@ with_colon = "{label}："
 year = "年"
 
 [screenshot_output.clipboard]
+close_editor = "コピー後にエディタを閉じる"
+close_editor_description = "キーボードショートカットでスクリーンショット全体をコピーした場合に適用されます。"
 description = "一部のアプリやクリップボード管理ツールへの貼り付けがうまくいかない場合に変更してください。"
 file = "ファイルのみ"
 file_and_image = "画像とファイル（デフォルト）"

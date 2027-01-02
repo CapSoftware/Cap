@@ -1665,7 +1665,9 @@ impl TranscriptView {
             .map(|t| format!("[{}] {}: {}", format_timestamp(t.start_ms), t.label, t.text))
             .collect::<Vec<_>>()
             .join("\n");
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        if !crate::screenshot_output::clipboard::copy_text(text, cx) {
+            return;
+        }
         self.root
             .update(cx, |root, cx| {
                 root.show_toast(tr::documents::toast::copied(), None, None, cx)

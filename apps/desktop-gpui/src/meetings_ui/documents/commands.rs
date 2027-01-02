@@ -5,10 +5,10 @@ use cap_meetings::{
     transcript::Transcript,
 };
 use cap_notes::Document;
-use gpui::{App, ClipboardItem, Entity, Task, WeakEntity, Window};
+use gpui::{App, Entity, Task, WeakEntity, Window};
 
 use super::{export, store::DocStore, window::DocumentsWindow, writer};
-use crate::{i18n::tr, meetings::Meetings};
+use crate::{i18n::tr, meetings::Meetings, screenshot_output::clipboard};
 
 pub fn markdown_of(json: Option<String>) -> Option<String> {
     json.and_then(|json| Document::from_json(&json).ok())
@@ -56,6 +56,7 @@ pub fn copy_notes(
     let id = id.to_string();
     // Read on the writer, behind any save still queued, so the copy has the
     // edits made just before.
+    let copy = clipboard::reserve_copy();
     let markdown = writer::run(move || {
         let enhanced = (meta.kind == DocKind::Meeting)
             .then(|| markdown_of(library.read_enhanced(&id).ok().flatten()))
@@ -70,8 +71,9 @@ pub fn copy_notes(
         let markdown = markdown.await.flatten();
         cx.update(|cx| match markdown {
             Some(markdown) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(markdown));
-                toast(&root, tr::documents::toast::copied(), cx);
+                if clipboard::copy_reserved_text(copy, markdown, cx) {
+                    toast(&root, tr::documents::toast::copied(), cx);
+                }
             }
             None => toast(&root, tr::documents::toast::nothing_to_copy(), cx),
         });
@@ -88,6 +90,7 @@ pub fn copy_transcript(
     let Some(meta) = store.read(cx).get(id).cloned() else {
         return;
     };
+    let copy = clipboard::reserve_copy();
     let transcript = load_transcript(id, cx);
     cx.spawn(async move |cx| {
         let transcript = transcript.await.unwrap_or_default();
@@ -97,8 +100,9 @@ pub fn copy_transcript(
                 return;
             }
             let text = export::plain_transcript(&meta, &transcript);
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            toast(&root, tr::documents::toast::copied(), cx);
+            if clipboard::copy_reserved_text(copy, text, cx) {
+                toast(&root, tr::documents::toast::copied(), cx);
+            }
         });
     })
     .detach();

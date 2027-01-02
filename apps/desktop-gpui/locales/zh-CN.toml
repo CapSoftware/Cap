@@ -5125,6 +5125,8 @@ with_colon = "{label}："
 year = "年"
 
 [screenshot_output.clipboard]
+close_editor = "复制后关闭编辑器"
+close_editor_description = "仅在使用键盘快捷键复制整张截图时生效。"
 description = "如果粘贴到某些应用或剪贴板管理器时出错，请更改此项。"
 file = "仅文件"
 file_and_image = "图像和文件（默认）"

@@ -5125,6 +5125,8 @@ with_colon = "{label}:"
 year = "Año"
 
 [screenshot_output.clipboard]
+close_editor = "Cerrar el editor después de copiar"
+close_editor_description = "Se aplica al usar el atajo de teclado para copiar la captura completa."
 description = "Cambia esto si al pegar en algunas apps o gestores de portapapeles algo falla."
 file = "Solo archivo"
 file_and_image = "Imagen y archivo (predeterminado)"

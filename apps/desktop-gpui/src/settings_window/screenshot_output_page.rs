@@ -908,6 +908,14 @@ impl SettingsWindow {
                 ),
             );
         }
+        rows.push(self.output_toggle(
+            "output-close-editor-after-copy",
+            tr::screenshot_output::clipboard::close_editor(),
+            Some(tr::screenshot_output::clipboard::close_editor_description()),
+            keys::CLOSE_EDITOR_AFTER_COPY,
+            settings.close_editor_after_copy,
+            cx,
+        ));
         rows
     }
 

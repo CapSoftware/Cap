@@ -111,6 +111,7 @@ pub struct OutputState {
     pub(crate) prompt_open: bool,
     pub(crate) busy: bool,
     pub(crate) copy_succeeded: bool,
+    pub(super) queued_copy: Option<(u64, bool)>,
     close_after_copy: bool,
     fade_done: bool,
     fade_task: Option<gpui::Task<()>>,
@@ -854,6 +855,7 @@ impl ScreenshotEditorWindow {
         if self.canvas.output.busy || self.canvas.reloading {
             return;
         }
+        self.resume_image_copy(window, cx);
         if self.canvas.output.projects_running == 0
             && let Some(dest) = self.canvas.output.queued_projects.pop_front()
         {
@@ -1595,18 +1597,52 @@ impl ScreenshotEditorWindow {
         );
     }
 
-    /// Copy, then close with the reference's fade (motion row 54). The fade
-    /// starts once the clipboard holds the image, so the export never stalls it.
+    pub(crate) fn keyboard_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.copy_selected_annotation(cx) {
+            let close =
+                crate::screenshot_output::settings::OutputSettings::load().close_editor_after_copy;
+            self.request_image_copy(close, window, cx);
+        }
+    }
+
     pub(crate) fn copy_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exporting || self.export_tx.is_none() || self.canvas.output.close_after_copy {
+        self.request_image_copy(true, window, cx);
+    }
+
+    pub(crate) fn request_image_copy(
+        &mut self,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas.output.close_after_copy {
             return;
         }
-        // The clipboard, the project file and `edited.png` carry the same edit.
         self.commit_open_edits(window, cx);
+        let copy = crate::screenshot_output::clipboard::reserve_copy();
+        self.canvas.output.queued_copy = Some((copy, close));
+        self.resume_image_copy(window, cx);
+    }
+
+    pub(crate) fn resume_image_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.reloading
+            || self.canvas.output.busy
+            || self.exporting
+            || self.annotation_state.gesture_active()
+            || self.annotation_state.editing_text()
+        {
+            return;
+        }
+        let Some((copy, close)) = self.canvas.output.queued_copy.take() else {
+            return;
+        };
+        if self.export_tx.is_none() {
+            return;
+        }
         self.canvas.output.copy_succeeded = false;
-        self.canvas.output.close_after_copy = true;
+        self.canvas.output.close_after_copy = close && self.canvas.crop.is_none();
         self.canvas.output.fade_done = false;
-        self.export_image(ExportDestination::Clipboard, window, cx);
+        self.export_image(ExportDestination::Clipboard(copy), window, cx);
     }
 
     fn start_close_fade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1635,9 +1671,10 @@ impl ScreenshotEditorWindow {
 
     /// `export_image` finished, one way or the other.
     pub(crate) fn canvas_export_settled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let closing_copy = self.canvas.output.close_after_copy;
         self.drain_queued_writes(window, cx);
         self.run_after_export(window, cx);
-        if !self.canvas.output.close_after_copy {
+        if !closing_copy {
             return;
         }
         if self.canvas.output.copy_succeeded {
@@ -1646,6 +1683,12 @@ impl ScreenshotEditorWindow {
             }
             self.finish_copy_close(window, cx);
         } else {
+            self.cancel_copy_close(window);
+        }
+    }
+
+    pub(crate) fn cancel_copy_close(&mut self, window: &mut Window) {
+        if self.canvas.output.close_after_copy {
             self.canvas.output.close_after_copy = false;
             self.canvas.output.fade_task = None;
             if let Some(native) = super::window::fade_handle(window) {
@@ -1663,6 +1706,7 @@ impl ScreenshotEditorWindow {
                 return;
             }
             self.canvas.output.close_after_copy = false;
+            self.canvas.output.fade_task = None;
             // Like every other close: the edit goes into `edited.png`, which
             // the card, Recent and Get link read.
             self.close_saving_edits(window, cx);
@@ -3569,6 +3613,254 @@ mod tests {
     }
 
     #[gpui::test]
+    fn keyboard_copy_keeps_selections_and_failed_exports_open(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_output::settings::{self, CLOSE_EDITOR_AFTER_COPY};
+
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.keyboard_copy(window, cx);
+            assert!(!editor.canvas.output.close_after_copy);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+
+        assert!(settings::set(CLOSE_EDITOR_AFTER_COPY, true.into()));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("selected", 40.));
+            editor.selected_annotation = Some("selected".into());
+            editor.keyboard_copy(window, cx);
+            assert!(!editor.exporting);
+            assert!(!editor.canvas.output.close_after_copy);
+
+            editor.selected_annotation = None;
+            editor.keyboard_copy(window, cx);
+            assert!(editor.canvas.output.close_after_copy);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2);
+        assert!(!cx.windows().is_empty());
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.exporting);
+            assert!(!editor.canvas.output.close_after_copy);
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn keyboard_copy_waits_for_the_cropped_renderer(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        for close in [false, true] {
+            fixture.editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.reloading = true;
+                editor.keyboard_copy(window, cx);
+                if close {
+                    editor.copy_output(window, cx);
+                }
+                assert!(!editor.exporting);
+                assert!(!editor.canvas.output.close_after_copy);
+                editor.canvas.reloading = false;
+                editor.exporting = close;
+                editor.resume_image_copy(window, cx);
+                if close {
+                    editor.exporting = false;
+                    editor.canvas_export_settled(window, cx);
+                }
+                assert!(editor.exporting);
+                assert_eq!(editor.canvas.output.close_after_copy, close);
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(fixture.renders(), 2);
+        assert!(!cx.windows().is_empty());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn the_latest_shortcut_wins_while_an_export_outlasts_reload(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.exporting = true;
+            editor.canvas.reloading = true;
+            editor.copy_output(window, cx);
+            editor.canvas.reloading = false;
+            editor.drain_queued_writes(window, cx);
+            editor.keyboard_copy(window, cx);
+            editor.exporting = false;
+            editor.canvas_export_settled(window, cx);
+            assert!(editor.exporting);
+            assert!(!editor.canvas.output.close_after_copy);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_copy_waits_through_flatten_and_its_second_reload(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.reloading = true;
+            editor.copy_output(window, cx);
+            editor.canvas.reloading = false;
+            editor.canvas.output.busy = true;
+            editor.drain_queued_writes(window, cx);
+            assert!(!editor.exporting);
+            editor.canvas.output.busy = false;
+            editor.canvas.reloading = true;
+            editor.drain_queued_writes(window, cx);
+            assert!(!editor.exporting);
+            editor.canvas.reloading = false;
+            editor.drain_queued_writes(window, cx);
+            assert!(editor.exporting);
+            assert!(editor.canvas.output.close_after_copy);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn an_unavailable_project_does_not_supersede_another_copy(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let pending = crate::screenshot_output::clipboard::reserve_copy();
+            editor.canvas.output.project_unavailable = true;
+            editor.copy_output(window, cx);
+            assert!(crate::screenshot_output::clipboard::activate_copy(pending));
+            assert!(!editor.canvas.output.close_after_copy);
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_later_copy_supersedes_a_copy_waiting_for_reload(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.reloading = true;
+            editor.copy_output(window, cx);
+            crate::screenshot_output::clipboard::begin_copy();
+            editor.canvas.reloading = false;
+            editor.resume_image_copy(window, cx);
+            assert!(!editor.exporting);
+            assert!(!editor.canvas.output.close_after_copy);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 0);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_queued_copy_leaves_a_new_stroke_alone(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_annotations::Tool;
+
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.exporting = true;
+            editor.copy_output(window, cx);
+            editor.begin_test_stroke(Tool::Arrow, (20., 50.), (180., 50.), cx);
+            editor.exporting = false;
+            editor.canvas_export_settled(window, cx);
+            assert!(editor.annotation_state.gesture_active());
+            assert!(!editor.exporting);
+            assert!(!editor.canvas.output.close_after_copy);
+            assert!(editor.canvas.output.queued_copy.is_some());
+            assert!(editor.annotation_mouse_up(window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.canvas.output.queued_copy.is_none());
+            assert_eq!(editor.project.annotations.len(), 1);
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_queued_copy_waits_for_the_new_text_to_be_committed(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_annotations::Tool;
+
+        cx.update(crate::ui::bind_text_input_keys);
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        frame_in(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.exporting = true;
+            editor.copy_output(window, cx);
+            editor.begin_test_stroke(Tool::Text, (20., 50.), (120., 70.), cx);
+            editor.exporting = false;
+            editor.canvas_export_settled(window, cx);
+            assert!(editor.annotation_mouse_up(window, cx));
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.annotation_state.editing_text());
+            assert!(editor.canvas.output.queued_copy.is_some());
+            assert!(!editor.canvas.output.close_after_copy);
+        });
+        assert_eq!(fixture.renders(), 0);
+        cx.simulate_input("hi");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        let drawn = fixture.drawn.lock().unwrap();
+        assert_eq!(drawn[0].annotations[0].text.as_deref(), Some("hi"));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn entering_crop_cancels_a_pending_copy_close_and_its_fade(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(load_crop(&fixture, 160));
+            for fading in [false, true] {
+                editor.canvas.output.close_after_copy = true;
+                editor.canvas.output.copy_succeeded = fading;
+                editor.canvas.output.fade_task = fading.then(|| gpui::Task::ready(()));
+                editor.enter_crop_mode(window, cx);
+                assert!(editor.canvas.crop.is_some());
+                assert!(!editor.canvas.output.close_after_copy);
+                assert!(editor.canvas.output.fade_task.is_none());
+                editor.canvas.output.copy_succeeded = true;
+                editor.canvas_export_settled(window, cx);
+                assert!(editor.canvas.crop.is_some());
+                editor.cancel_crop_mode(window, cx);
+            }
+        });
+        cx.run_until_parked();
+        assert!(!cx.windows().is_empty());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn copy_close_can_retry_after_the_edit_write_was_refused(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let crop = load_crop(&fixture, 160);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("mask", 40.));
+            editor.history.record(&editor.project);
+            assert!(editor.can_save_edits_now());
+            editor.canvas.output.close_after_copy = true;
+            editor.canvas.output.copy_succeeded = true;
+            editor.canvas.output.fade_done = true;
+            editor.canvas.output.fade_task = Some(gpui::Task::ready(()));
+            editor.finish_copy_close(window, cx);
+            assert!(editor.error_toasts() > 0);
+            assert!(!editor.canvas.output.closing);
+            assert!(editor.canvas.output.fade_task.is_none());
+        });
+        cx.run_until_parked();
+        assert!(!cx.windows().is_empty());
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(crop);
+            editor.canvas.output.close_after_copy = true;
+            editor.canvas.output.fade_done = false;
+            editor.canvas_export_settled(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
     fn a_rendering_editor_copy_yields_to_a_later_card_copy(cx: &mut gpui::TestAppContext) {
         let (fixture, cx) = save_fixture(cx, true);
         std::fs::write(
@@ -3577,7 +3869,7 @@ mod tests {
         )
         .unwrap();
         fixture.editor.update_in(cx, |editor, window, cx| {
-            editor.export_image(ExportDestination::Clipboard, window, cx);
+            editor.request_image_copy(false, window, cx);
         });
         cx.run_until_parked();
         assert_eq!(fixture.renders(), 1);
@@ -5178,9 +5470,12 @@ mod tests {
             editor.apply_canvas_edit(missing, false, window, cx);
             assert!(editor.canvas.reloading);
             editor.canvas.flatten_after_restart = true;
+            editor.copy_output(window, cx);
+            assert!(editor.canvas.output.queued_copy.is_some());
         });
         cx.run_until_parked();
         fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.canvas.output.queued_copy.is_none());
             assert!(!editor.canvas.reloading);
             assert!(!editor.canvas.flatten_after_restart);
             assert_eq!(editor.project.annotations.len(), 1);

@@ -7,10 +7,10 @@ use std::time::Instant;
 
 use cap_project::disfluency::{Disfluency, DisfluencyKind, normalize_word};
 use gpui::{
-    AnyElement, AppContext, ClipboardItem, Context, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ListOffset, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement,
-    StrikethroughStyle, Styled, StyledText, TextLayout, UnderlineStyle, WeakEntity, Window, div,
+    AnyElement, AppContext, Context, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, StrikethroughStyle,
+    Styled, StyledText, TextLayout, UnderlineStyle, WeakEntity, Window, div,
     prelude::FluentBuilder, px, svg,
 };
 
@@ -1163,7 +1163,7 @@ impl EditorWindow {
             .collect::<Vec<_>>()
             .join(" ");
         if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            crate::screenshot_output::clipboard::copy_text(text, cx);
         }
     }
 

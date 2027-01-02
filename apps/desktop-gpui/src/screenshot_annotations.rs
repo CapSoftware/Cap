@@ -1592,6 +1592,10 @@ impl AnnotationState {
     pub(crate) fn gesture_active(&self) -> bool {
         self.gesture.is_some()
     }
+
+    pub(crate) fn editing_text(&self) -> bool {
+        self.editing.is_some()
+    }
 }
 
 /// One paint of the layer, copied out of the window so the closure owns it.
@@ -2469,6 +2473,9 @@ impl ScreenshotEditorWindow {
         let Some(gesture) = self.annotation_state.gesture.take() else {
             return false;
         };
+        cx.defer_in(window, |this, window, cx| {
+            this.resume_image_copy(window, cx)
+        });
         match gesture {
             Gesture::Create(creating) => self.finish_create(creating, edit_text, window, cx),
             Gesture::Move(dragging) | Gesture::Resize(dragging) => {
@@ -2871,6 +2878,7 @@ impl ScreenshotEditorWindow {
         let Some(input) = self.annotation_state.text_input.clone() else {
             return;
         };
+        self.cancel_copy_close(window);
         input.update(cx, |input, cx| {
             input.set_text(original.clone(), cx);
             input.move_to_end(cx);
@@ -3014,6 +3022,9 @@ impl ScreenshotEditorWindow {
 
         let focus = self.focus.clone();
         window.focus(&focus, cx);
+        cx.defer_in(window, |this, window, cx| {
+            this.resume_image_copy(window, cx)
+        });
     }
 
     /// Where the editor sits on screen, so a press can tell "inside the field"
@@ -4391,6 +4402,9 @@ impl ScreenshotEditorWindow {
             .is_some_and(|edit| edit.id == id)
         {
             self.annotation_state.editing = None;
+            cx.defer_in(window, |this, window, cx| {
+                this.resume_image_copy(window, cx)
+            });
             #[cfg(target_os = "linux")]
             {
                 self.annotation_state.emoji_picker = None;
