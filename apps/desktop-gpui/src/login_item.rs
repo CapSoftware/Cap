@@ -546,6 +546,8 @@ fn running_program(
     if let (Some(path), Some(appdir), Some(executable)) = (&appimage, &appdir, &executable)
         && path.is_absolute()
         && appdir.is_absolute()
+        && appdir.parent().is_some()
+        && executable != appdir
         && executable.starts_with(appdir)
     {
         return Some(path.to_string_lossy().into_owned());
@@ -750,6 +752,16 @@ mod tests {
             running_program(path("/home/me/Cap.AppImage"), None, path("/usr/bin/Cap")).as_deref(),
             Some("/usr/bin/Cap"),
             "APPIMAGE without APPDIR is not trusted"
+        );
+        assert_eq!(
+            running_program(
+                path("/home/me/Cap.AppImage"),
+                path("/"),
+                path("/usr/bin/Cap")
+            )
+            .as_deref(),
+            Some("/usr/bin/Cap"),
+            "root APPDIR is not trusted"
         );
         assert_eq!(
             running_program(None, None, path("/usr/bin/Cap (deleted)")).as_deref(),

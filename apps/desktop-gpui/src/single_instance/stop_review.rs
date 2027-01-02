@@ -53,8 +53,13 @@ fn same_binary(pid: u32) -> Option<LinuxInstanceIdentity> {
     let b = theirs.metadata().ok()?;
     if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
         // Each AppImage launch can mount the same binary on a different device.
-        let appdir = std::env::var_os("APPDIR")?;
-        if a.len() != b.len() || !std::env::current_exe().ok()?.starts_with(appdir) {
+        let appdir = std::path::PathBuf::from(std::env::var_os("APPDIR")?);
+        if a.len() != b.len()
+            || !cap_utils::linux_package::executable_in_appdir(
+                &std::env::current_exe().ok()?,
+                &appdir,
+            )
+        {
             return None;
         }
         let mut left = vec![0; 65536];

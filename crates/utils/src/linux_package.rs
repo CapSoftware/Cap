@@ -140,6 +140,26 @@ enum PackageFormat {
     Unknown,
 }
 
+pub fn executable_in_appdir(executable: &Path, appdir: &Path) -> bool {
+    if !appdir.is_absolute() || appdir.parent().is_none() {
+        return false;
+    }
+    // Linux `/proc/self/exe` returns a canonical path, whereas `APPDIR` can
+    // traverse a symlink (such as `/home -> /var/home` or a symlinked TMPDIR).
+    if let Ok(canonical_dir) = fs::canonicalize(appdir) {
+        if canonical_dir.parent().is_none() {
+            return false;
+        }
+        if let Ok(canonical_exe) = fs::canonicalize(executable) {
+            return canonical_exe != canonical_dir && canonical_exe.starts_with(&canonical_dir);
+        }
+        if executable != canonical_dir && executable.starts_with(&canonical_dir) {
+            return true;
+        }
+    }
+    executable != appdir && executable.starts_with(appdir)
+}
+
 fn package_format(
     executable: &Path,
     marker: Option<&str>,
@@ -148,8 +168,7 @@ fn package_format(
     debian_files: Option<&str>,
 ) -> PackageFormat {
     if appimage.is_some_and(Path::is_absolute)
-        && appdir
-            .is_some_and(|directory| directory.is_absolute() && executable.starts_with(directory))
+        && appdir.is_some_and(|directory| executable_in_appdir(executable, directory))
     {
         return PackageFormat::AppImage;
     }
@@ -333,6 +352,58 @@ mod tests {
         );
         assert_eq!(format, PackageFormat::Rpm);
         assert!(target_for(format, "x86_64").is_err());
+
+        assert_eq!(
+            package_format(
+                Path::new("/usr/bin/Cap"),
+                Some("rpm\n"),
+                Some(&image),
+                Some(Path::new("/")),
+                None,
+            ),
+            PackageFormat::Rpm
+        );
+        assert!(!executable_in_appdir(&directory, &directory));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appimage_detection_resolves_symlinked_appdir_and_rejects_root_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let real_mount = root.path().join("real/.mount_cap");
+        fs::create_dir_all(real_mount.join("usr/bin")).unwrap();
+        let real_exe = real_mount.join("usr/bin/Cap");
+        fs::write(&real_exe, b"").unwrap();
+
+        let symlink_base = root.path().join("link");
+        std::os::unix::fs::symlink(root.path().join("real"), &symlink_base).unwrap();
+        let symlinked_appdir = symlink_base.join(".mount_cap");
+        let canonical_exe = fs::canonicalize(&real_exe).unwrap();
+        let image = root.path().join("Cap.AppImage");
+
+        assert_eq!(
+            package_format(
+                &canonical_exe,
+                Some("appimage\n"),
+                Some(&image),
+                Some(&symlinked_appdir),
+                None,
+            ),
+            PackageFormat::AppImage
+        );
+
+        let root_link = root.path().join("root-link");
+        std::os::unix::fs::symlink(Path::new("/"), &root_link).unwrap();
+        assert_eq!(
+            package_format(
+                &canonical_exe,
+                Some("rpm\n"),
+                Some(&image),
+                Some(&root_link),
+                None,
+            ),
+            PackageFormat::Rpm
+        );
     }
 
     #[test]
