@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Caps, type VideoData } from "@/app/(org)/dashboard/caps/Caps";
 
 const mocks = vi.hoisted(() => ({
-	orgId: "org-1",
+	orgId: "org-1" as string | null,
 	mutate: vi.fn(),
 	mutateAsync: vi.fn(),
 	pending: false,
@@ -61,7 +61,9 @@ vi.mock("@/components/ChromeRecorderButton", () => ({
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 	useDashboardContext: () => ({
 		user: { id: "user-1" },
-		activeOrganization: { organization: { id: mocks.orgId } },
+		activeOrganization: mocks.orgId
+			? { organization: { id: mocks.orgId } }
+			: null,
 	}),
 }));
 vi.mock("@/app/(org)/dashboard/caps/UploadingContext", () => ({
@@ -376,5 +378,13 @@ describe("switching workspace", () => {
 		mocks.orgId = "org-2";
 		await act(async () => render());
 		expect(selection.getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("keeps the selection when the workspace is briefly unknown", async () => {
+		mocks.orgId = null;
+		await act(async () => render());
+		mocks.orgId = "org-1";
+		await act(async () => render());
+		expect(selection.getAttribute("aria-pressed")).toBe("true");
 	});
 });

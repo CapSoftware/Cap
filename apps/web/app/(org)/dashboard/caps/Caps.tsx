@@ -10,7 +10,7 @@ import { Cause, Effect, Exit, Option } from "effect";
 import { AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import {
@@ -145,6 +145,15 @@ export const Caps = ({
 	});
 	const selectedCaps = selection.selected;
 	const setSelectedCaps = selection.setSelected;
+	// Switching workspace keeps this page mounted, and a selection from the
+	// previous workspace would reach Caps that are no longer listed. Cleared
+	// while rendering, so the bar never shows it in the new workspace.
+	const workspaceId = activeOrganization?.organization.id;
+	const [selectionWorkspace, setSelectionWorkspace] = useState(workspaceId);
+	if (workspaceId && workspaceId !== selectionWorkspace) {
+		setSelectionWorkspace(workspaceId);
+		if (selectedCaps.length > 0) setSelectedCaps([]);
+	}
 
 	useCapsMoved((ids) =>
 		setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
@@ -259,16 +268,6 @@ export const Caps = ({
 		},
 		onError: (_error: unknown) => toast.error("Failed to delete cap"),
 	});
-
-	// Switching workspace keeps this page mounted, and a selection from the
-	// previous workspace would reach Caps that are no longer listed.
-	const workspaceId = activeOrganization?.organization.id;
-	const selectionWorkspace = useRef(workspaceId);
-	useEffect(() => {
-		if (selectionWorkspace.current === workspaceId) return;
-		selectionWorkspace.current = workspaceId;
-		setSelectedCaps([]);
-	}, [workspaceId, setSelectedCaps]);
 
 	const isDeletingSelection =
 		isDeletingCaps ||
