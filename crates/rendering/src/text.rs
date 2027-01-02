@@ -9,7 +9,7 @@ pub(crate) const REFERENCE_HEIGHT: f32 = 1080.0;
 pub const MIN_FONT_SIZE: f32 = 8.0;
 pub const MAX_FONT_SIZE: f32 = 480.0;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PreparedText {
     pub track: u32,
     pub content: String,

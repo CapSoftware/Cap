@@ -38,6 +38,14 @@ pub struct TextLayer {
     segment_renderers: Vec<TextRenderer>,
     background: Option<TextBackgroundResources>,
     segmented_render: bool,
+    last_prepared: Option<PreparedTextInputs>,
+}
+
+#[derive(PartialEq)]
+struct PreparedTextInputs {
+    output_size: (u32, u32),
+    force_segmented: bool,
+    texts: Vec<PreparedText>,
 }
 
 #[repr(C)]
@@ -392,6 +400,7 @@ impl TextLayer {
             segment_renderers: Vec::new(),
             background: None,
             segmented_render: false,
+            last_prepared: None,
         }
     }
 
@@ -484,6 +493,13 @@ impl TextLayer {
         texts: &[PreparedText],
         force_segmented: bool,
     ) {
+        if self.last_prepared.as_ref().is_some_and(|last| {
+            last.output_size == output_size
+                && last.force_segmented == force_segmented
+                && last.texts.as_slice() == texts
+        }) {
+            return;
+        }
         self.text_atlas.trim();
         self.previous_buffers = std::mem::take(&mut self.buffer_keys)
             .into_iter()
@@ -755,6 +771,7 @@ impl TextLayer {
         );
 
         self.segmented_render = force_segmented || !backgrounds.is_empty();
+        let mut prepared = true;
         if self.segmented_render {
             let background = self
                 .background
@@ -783,6 +800,7 @@ impl TextLayer {
                     &mut self.swash_cache,
                 ) {
                     warn!("Failed to prepare text: {error:?}");
+                    prepared = false;
                 }
             }
         } else if let Err(error) = self.text_renderer.prepare(
@@ -797,7 +815,13 @@ impl TextLayer {
             &mut self.swash_cache,
         ) {
             warn!("Failed to prepare text: {error:?}");
+            prepared = false;
         }
+        self.last_prepared = prepared.then(|| PreparedTextInputs {
+            output_size,
+            force_segmented,
+            texts: texts.to_vec(),
+        });
     }
 
     fn render_draw(&self, pass: &mut wgpu::RenderPass<'_>, index: usize) {
@@ -1268,5 +1292,54 @@ mod gpu_tests {
         {
             println!("{line}");
         }
+    }
+
+    #[test]
+    #[ignore = "benchmark; requires a working wgpu adapter"]
+    fn benchmark_repeated_static_text_prepare() {
+        const FRAMES: u32 = 600;
+        const PASSES: usize = 3;
+        let (device, queue) = device().expect("A working wgpu adapter is required for this test");
+        let mut layer = TextLayer::new(&device, &queue);
+        let overlay = PreparedText {
+            content: "The quick brown fox jumps over the lazy dog 0123456789".to_string(),
+            bounds: [200.0, 200.0, 1600.0, 800.0],
+            font_size: 64.0,
+            background_color: None,
+            ..text([200.0, 200.0, 1600.0, 800.0], [0.0; 4])
+        };
+        let mut samples = Vec::new();
+        let mut totals = Vec::new();
+        for pass in 0..PASSES {
+            let mut total = 0.0;
+            for _ in 0..FRAMES {
+                let started = std::time::Instant::now();
+                layer.prepare(
+                    &device,
+                    &queue,
+                    (1920, 1080),
+                    std::slice::from_ref(&overlay),
+                );
+                let elapsed = started.elapsed().as_secs_f64() * 1e6;
+                total += elapsed;
+                if pass > 0 {
+                    samples.push(elapsed);
+                }
+            }
+            if pass > 0 {
+                totals.push(total / 1e3);
+            }
+            queue.submit([]);
+            device.poll(wgpu::PollType::Wait).unwrap();
+        }
+        samples.sort_by(f64::total_cmp);
+        totals.sort_by(f64::total_cmp);
+        println!(
+            "static text prepare ({FRAMES} frames): p50 {:.1} us, p95 {:.1} us, mean {:.1} us, {FRAMES}-frame total p50 {:.2} ms",
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100],
+            samples.iter().sum::<f64>() / samples.len() as f64,
+            totals[totals.len() / 2],
+        );
     }
 }
