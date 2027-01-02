@@ -2289,6 +2289,9 @@ pub struct EditorWindow {
     pub(crate) fields: HashMap<crate::editor_panels::FieldKey, Entity<ui::TextInputState>>,
     /// Whether a field is currently holding a `history.pause()`, and which.
     pub(crate) field_editing: Option<crate::editor_panels::FieldKey>,
+    /// The source caption a caption text field edit began from, for
+    /// [`crate::transcription::write_caption_text_edit_to_source`].
+    pub(crate) caption_text_base: Option<cap_project::CaptionSegment>,
     _text_events: Vec<gpui::Subscription>,
 
     // -- Config sidebar (E5a) -------------------------------------------------
@@ -3080,6 +3083,7 @@ impl EditorWindow {
             preset_name_input,
             fields: HashMap::new(),
             field_editing: None,
+            caption_text_base: None,
             _text_events: text_events,
             sidebar: crate::editor_sidebar::SidebarState::new(&ProjectConfiguration::default()),
             cursor_capture: crate::store::GeneralSettings::load().custom_cursor_capture,

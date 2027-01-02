@@ -3466,13 +3466,48 @@ pub fn write_caption_edit_to_source(
 /// piece of a caption a cut split (`<id>::edl<n>`), only that piece's words
 /// are rewritten, so the caption keeps its timing and the words its other
 /// pieces show.
+///
+/// `base` is the source caption as it was when the field edit began: while
+/// the edited caption (or piece) has as many words as it had then, its words
+/// keep the timings they had then, so deleting a word and typing it back
+/// leaves every word where it was.
 pub fn write_caption_text_edit_to_source(
     project: &mut ProjectConfiguration,
     index: usize,
     recording_durations: &[f64],
+    base: Option<&CaptionSegment>,
 ) {
-    if !write_caption_piece_text(project, index, recording_durations) {
+    if !write_caption_piece_text(project, index, recording_durations, base) {
+        if let Some(base) = base {
+            take_base_timings(project, index, base);
+        }
         write_caption_edit_to_source(project, index, recording_durations);
+    }
+}
+
+/// An unsplit caption back at its word count from `base` takes back the
+/// words of `base`, which the write that follows keeps the timings of.
+fn take_base_timings(project: &mut ProjectConfiguration, index: usize, base: &CaptionSegment) {
+    let Some(item) = project
+        .timeline
+        .as_ref()
+        .and_then(|timeline| timeline.caption_segments.get(index))
+    else {
+        return;
+    };
+    if item.id != base.id
+        || base.words.is_empty()
+        || item.text.split_whitespace().count() != base.words.len()
+    {
+        return;
+    }
+    if let Some(source) = project.captions.as_mut().and_then(|captions| {
+        captions
+            .segments
+            .iter_mut()
+            .find(|segment| segment.id == base.id)
+    }) {
+        source.words.clone_from(&base.words);
     }
 }
 
@@ -3483,6 +3518,7 @@ fn write_caption_piece_text(
     project: &mut ProjectConfiguration,
     index: usize,
     recording_durations: &[f64],
+    base: Option<&CaptionSegment>,
 ) -> bool {
     let (Some(timeline), Some(captions)) = (project.timeline.as_ref(), project.captions.as_mut())
     else {
@@ -3529,7 +3565,20 @@ fn write_caption_piece_text(
         // editor, a save and an export agree.
         Some(drawn.text)
     } else {
-        replace_caption_piece_words(source, &piece, &item.text);
+        let base_words: Option<Vec<CaptionWord>> =
+            base.filter(|base| base.id == source_id).and_then(|base| {
+                let piece = cap_project::caption_pieces(base, timeline, recording_durations)
+                    .into_iter()
+                    .nth(nth)?;
+                Some(
+                    piece
+                        .words
+                        .iter()
+                        .filter_map(|word| base.words.get(*word).cloned())
+                        .collect(),
+                )
+            });
+        replace_caption_piece_words(source, &piece, &item.text, base_words.as_deref());
         None
     };
     if let Some(text) = kept_text
@@ -3543,8 +3592,10 @@ fn write_caption_piece_text(
     true
 }
 
-/// Puts `text` in place of the words `piece` shows. Same word count keeps
-/// their timings; otherwise the words are spread inside the piece, so every
+/// Puts `text` in place of the words `piece` shows. Same word count as
+/// `base_words` (the piece when the field edit began) keeps those timings,
+/// same count as now keeps these; otherwise the words are spread inside the
+/// piece, so every
 /// typed word shows where it was typed. The caller never passes text with
 /// no words, so the piece never drops out of the track mid-edit and moves
 /// the edit onto the next caption.
@@ -3552,15 +3603,20 @@ fn replace_caption_piece_words(
     source: &mut CaptionSegment,
     piece: &cap_project::CaptionPiece,
     text: &str,
+    base_words: Option<&[CaptionWord]>,
 ) {
-    if text.split_whitespace().next().is_none() {
+    let tokens = text.split_whitespace().count();
+    if tokens == 0 {
         return;
     }
-    let old: Vec<CaptionWord> = piece
-        .words
-        .iter()
-        .filter_map(|index| source.words.get(*index).cloned())
-        .collect();
+    let old: Vec<CaptionWord> = match base_words {
+        Some(words) if !words.is_empty() && words.len() == tokens => words.to_vec(),
+        _ => piece
+            .words
+            .iter()
+            .filter_map(|index| source.words.get(*index).cloned())
+            .collect(),
+    };
     let (start, end) = old
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(start, end), word| {
@@ -4278,7 +4334,7 @@ mod tests {
         let durations = [4.0];
         let edit = |project: &mut ProjectConfiguration, index: usize, text: &str| {
             project.timeline.as_mut().unwrap().caption_segments[index].text = text.into();
-            write_caption_text_edit_to_source(project, index, &durations);
+            write_caption_text_edit_to_source(project, index, &durations, None);
             cap_project::synchronize_captions(project, &durations);
         };
         let track = |project: &ProjectConfiguration| {
@@ -4356,7 +4412,7 @@ mod tests {
         cap_project::synchronize_captions(&mut project, &durations);
         let before = track(&project);
         project.timeline.as_mut().unwrap().caption_segments[0].text = String::new();
-        write_caption_text_edit_to_source(&mut project, 0, &durations);
+        write_caption_text_edit_to_source(&mut project, 0, &durations, None);
         assert_eq!(track(&project), before);
         edit(&mut project, 0, "hello there");
         assert_eq!(track(&project), before);
@@ -4382,6 +4438,85 @@ mod tests {
                 (&before.0, before.2, before.3)
             );
         }
+    }
+
+    #[test]
+    fn retyping_a_caption_word_keeps_the_timings_the_edit_began_with() {
+        let project_with =
+            |segments: serde_json::Value, caption: CaptionSegment| ProjectConfiguration {
+                timeline: Some(timeline(serde_json::json!({
+                    "segments": segments,
+                    "zoomSegments": []
+                }))),
+                captions: Some(CaptionsData {
+                    segments: vec![caption],
+                    source_timed: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+        let durations = [4.0];
+        let timings = |project: &ProjectConfiguration| {
+            project.captions.as_ref().unwrap().segments[0]
+                .words
+                .iter()
+                .map(|word| (word.text.clone(), word.start, word.end))
+                .collect::<Vec<_>>()
+        };
+        let retype = |project: &mut ProjectConfiguration, index: usize, steps: &[&str]| {
+            let base = project.captions.as_ref().unwrap().segments[0].clone();
+            for text in steps {
+                project.timeline.as_mut().unwrap().caption_segments[index].text = (*text).into();
+                write_caption_text_edit_to_source(project, index, &durations, Some(&base));
+                cap_project::synchronize_captions(project, &durations);
+            }
+        };
+
+        let mut project = project_with(
+            serde_json::json!([
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 4.0 }
+            ]),
+            caption(
+                "caption",
+                0.2,
+                2.0,
+                &[("hello", 0.2, 0.4), ("world", 0.9, 1.1), ("foo", 1.5, 2.0)],
+            ),
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        let before = timings(&project);
+        retype(
+            &mut project,
+            0,
+            &[
+                "hello world fo",
+                "hello  foo",
+                "hello w foo",
+                "hello world foo",
+            ],
+        );
+        assert_eq!(timings(&project), before);
+
+        let mut project = project_with(
+            serde_json::json!([
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 1.0 },
+                { "recordingSegment": 0, "timescale": 1.0, "start": 2.0, "end": 3.0 }
+            ]),
+            caption(
+                "caption",
+                0.2,
+                2.3,
+                &[
+                    ("hello", 0.2, 0.3),
+                    ("there", 0.7, 0.9),
+                    ("world", 2.1, 2.3),
+                ],
+            ),
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        let before = timings(&project);
+        retype(&mut project, 0, &["hello", "hello t", "hello there"]);
+        assert_eq!(timings(&project), before);
     }
 
     #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
