@@ -321,22 +321,27 @@ fn shift_captions(
     let mut segments = Vec::with_capacity(captions.segments.len());
     for segment in std::mem::take(&mut captions.segments) {
         let words = segment.words.len();
-        let segment = split_words_at_clips(segment, &clip_start, |clip| late(clip).is_some());
+        let mut segment = split_words_at_clips(segment, &clip_start, |clip| late(clip).is_some());
         // A word cut in two is cut with its caption, so no caption holds two
         // pieces of one word (an edit to its text would merge them).
         let word_cut = segment.words.len() > words;
-        let cut_for = |clip: Option<usize>| {
-            edited_late(clip) || (segment.words.is_empty() && clip.and_then(late).is_some())
+        let parts = if segment.words.is_empty() {
+            let parts = split_at_clips(&segment, &clip_of, &clip_start);
+            if parts.len() < 2 || !parts.iter().any(|(clip, _)| clip.and_then(late).is_some()) {
+                segments.push((None, segment));
+                continue;
+            }
+            parts
+        } else {
+            if !word_runs_need_split(&segment.words, &clip_of, word_cut, edited_late) {
+                segments.push((None, segment));
+                continue;
+            }
+            // Each part is tied to its clip, so a word running out of it into a
+            // clip that is not late is cut at that clip's start too.
+            segment = split_words_at_clips(segment, &clip_start, |_| true);
+            split_at_clips(&segment, &clip_of, &clip_start)
         };
-        let parts = split_at_clips(&segment, &clip_of, &clip_start);
-        if parts.len() < 2 || !(word_cut || parts.iter().any(|(clip, _)| cut_for(*clip))) {
-            segments.push((None, segment));
-            continue;
-        }
-        // Each part is tied to its clip, so a word running out of it into a
-        // clip that is not late is cut at that clip's start too.
-        let segment = split_words_at_clips(segment, &clip_start, |_| true);
-        let parts = split_at_clips(&segment, &clip_of, &clip_start);
         for (index, (clip, mut part)) in parts.into_iter().enumerate() {
             if index > 0 {
                 let mut suffix = index;
@@ -475,6 +480,24 @@ fn split_words_at_clips(
     }
     segment.words = words;
     segment
+}
+
+fn word_runs_need_split(
+    words: &[crate::CaptionWord],
+    clip_of: &impl Fn(f32) -> Option<usize>,
+    word_cut: bool,
+    edited_late: impl Fn(Option<usize>) -> bool,
+) -> bool {
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    let first_clip = clip_of(first.start);
+    rest.iter().any(|word| {
+        let clip = clip_of(word.start);
+        clip.is_some()
+            && clip != first_clip
+            && (word_cut || edited_late(first_clip) || edited_late(clip))
+    })
 }
 
 /// `segment` cut where its content changes recording clip, each part with
@@ -1348,6 +1371,34 @@ mod tests {
                 })
                 .collect(),
             recording_clip: None,
+        }
+    }
+
+    #[test]
+    fn word_split_decision_matches_materialized_runs_across_gaps_and_repeated_clips() {
+        let starts = [0.0, 1.0, 2.0];
+        let clip_of = |time: f32| (0.0..3.0).contains(&time).then_some(time as usize);
+        let mut caption = words_caption("a", &[("word", 0.0, 0.5); 4]);
+        for sequence in 0..256 {
+            let mut digits = sequence;
+            for word in &mut caption.words {
+                word.start = (digits % 4) as f32 - 1.0;
+                word.end = word.start + 0.5;
+                digits /= 4;
+            }
+            let parts = split_at_clips(&caption, &clip_of, &starts);
+            for late in 0..3 {
+                let edited_late = |clip| clip == Some(late);
+                for cut in [false, true] {
+                    let expected = parts.len() > 1
+                        && (cut || parts.iter().any(|(clip, _)| edited_late(*clip)));
+                    assert_eq!(
+                        word_runs_need_split(&caption.words, &clip_of, cut, edited_late),
+                        expected,
+                        "sequence {sequence}, late {late}, cut {cut}"
+                    );
+                }
+            }
         }
     }
 
