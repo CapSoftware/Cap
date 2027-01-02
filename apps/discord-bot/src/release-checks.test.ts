@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	canManageGuild,
+	discordNotificationResponse,
 	isGuildInvocation,
 	isReleaseGuild,
 	matchesRepositoryClaims,
@@ -151,4 +152,35 @@ describe("isReleaseGuild", () => {
 		expect(isReleaseGuild({ guild_id: GUILD_ID })).toBe(false);
 		expect(isReleaseGuild({})).toBe(false);
 	});
+});
+
+describe.each(["release-ready", "release-done"] as const)("%s", (type) => {
+	it("acknowledges delivery", async () => {
+		const result = discordNotificationResponse(
+			type,
+			new Response(null, { status: 204 }),
+		);
+		expect(result.status).toBe(200);
+		expect(await result.text()).toBe(
+			type === "release-ready"
+				? "Successfully updated message"
+				: "Successfully sent message",
+		);
+	});
+
+	it.each([400, 401, 403, 404, 429, 500, 503])(
+		"reports Discord HTTP %s without forwarding the body",
+		async (status) => {
+			const result = discordNotificationResponse(
+				type,
+				new Response("private details", { status }),
+			);
+			expect(result.status).toBe(502);
+			expect(await result.text()).toBe(
+				type === "release-ready"
+					? "Failed to update Discord message"
+					: "Failed to send Discord message",
+			);
+		},
+	);
 });
