@@ -1,5 +1,9 @@
 use cidre::cv::{self, pixel_buffer::LockFlags};
 
+// cidre does not expose kCVPixelFormatType_422YpCbCr8_yuvs.
+const CV_PIXEL_FORMAT_YUVS: cv::PixelFormat =
+    cv::PixelFormat(cidre::os::Type::from_be_bytes(*b"yuvs"));
+
 pub(crate) fn copy_plane_data(
     src: &[u8],
     dest: &mut [u8],
@@ -113,7 +117,7 @@ impl<'a> BaseAddrLockGuard<'a> {
         if self.0.plane_count() > 0 {
             return self.plane_data(0);
         }
-        // Non-planar CoreVideo buffers (32BGRA, 2vuy) have plane_count == 0
+        // Non-planar CoreVideo buffers (32BGRA, 2vuy, yuvs) have plane_count == 0
         // and return NULL/0 from CVPixelBufferGet*OfPlane.
         let base_addr = unsafe { CVPixelBufferGetBaseAddress(self.0) };
         if base_addr.is_null() {
@@ -149,6 +153,7 @@ pub(crate) fn fill_frame_from_sample_buf(
         cv::PixelFormat::_420V => ffmpeg::format::Pixel::NV12,
         cv::PixelFormat::_32_BGRA => ffmpeg::format::Pixel::BGRA,
         cv::PixelFormat::_2VUY => ffmpeg::format::Pixel::UYVY422,
+        CV_PIXEL_FORMAT_YUVS => ffmpeg::format::Pixel::YUYV422,
         format => return Err(SampleBufConversionError::UnsupportedFormat(format)),
     };
     if frame.format() != expected_format {
@@ -205,7 +210,7 @@ pub(crate) fn fill_frame_from_sample_buf(
                 dest_stride,
             );
         }
-        cv::PixelFormat::_2VUY => {
+        cv::PixelFormat::_2VUY | CV_PIXEL_FORMAT_YUVS => {
             let (plane0, plane0_stride) = bytes_lock
                 .single_plane_data()
                 .ok_or(SampleBufConversionError::NullBaseAddress)?;
@@ -233,6 +238,7 @@ pub(crate) fn ffmpeg_pixel_format_for_cap(
         cap_media_info::Pixel::NV12 => ffmpeg::format::Pixel::NV12,
         cap_media_info::Pixel::BGRA => ffmpeg::format::Pixel::BGRA,
         cap_media_info::Pixel::UYVY422 => ffmpeg::format::Pixel::UYVY422,
+        cap_media_info::Pixel::YUYV422 => ffmpeg::format::Pixel::YUYV422,
         _ => ffmpeg::format::Pixel::NV12,
     }
 }
@@ -302,6 +308,11 @@ mod tests {
                 ffmpeg::format::Pixel::UYVY422,
                 2usize,
             ),
+            (
+                super::CV_PIXEL_FORMAT_YUVS,
+                ffmpeg::format::Pixel::YUYV422,
+                2usize,
+            ),
         ] {
             let (width, height) = (16usize, 8usize);
             let mut pixel_buf = cv::PixelBuf::new(width, height, cv_fmt, None).unwrap();
@@ -354,5 +365,12 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn maps_yuyv422_to_ffmpeg_pixel_format() {
+        assert_eq!(
+            super::ffmpeg_pixel_format_for_cap(cap_media_info::Pixel::YUYV422),
+            ffmpeg::format::Pixel::YUYV422
+        );
     }
 }
