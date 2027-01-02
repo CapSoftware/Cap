@@ -1,3 +1,5 @@
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+
 const LEVEL: u32 = 6;
 const FAST_LEVEL: u32 = 3;
 const BATCH_BYTES: usize = 64 * 1024 * 1024;
@@ -25,6 +27,15 @@ pub fn write<W: std::io::Write>(
     color: image::ExtendedColorType,
 ) -> image::ImageResult<()> {
     write_strips(out, data, width, height, color, Encoding::new(LEVEL))
+}
+
+pub fn write_staged<W: std::io::Write>(
+    mut out: W,
+    image: &image::DynamicImage,
+) -> image::ImageResult<()> {
+    let encoder = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub);
+    image.write_with_encoder(encoder)?;
+    out.flush().map_err(Into::into)
 }
 
 pub fn write_capture<W: std::io::Write>(
@@ -702,6 +713,44 @@ mod tests {
             write_capture(&mut bytes, &pixels, 3, 1, image::ExtendedColorType::Rgba8).unwrap();
             assert_eq!(bytes[25], if alpha == 255 { 2 } else { 6 });
             assert_eq!(decode(&bytes).into_rgba8().into_raw(), pixels);
+        }
+    }
+
+    #[test]
+    fn staged_capture_preserves_pixels_and_metadata() {
+        use crate::image_meta::{Colour, ImageMeta, PngChunkWriter, png_chunks, read_png};
+
+        let meta = ImageMeta {
+            dpi: Some(144.0),
+            colour: Colour::Srgb,
+        };
+        let opaque = image::RgbaImage::from_fn(4, 3, |x, y| {
+            image::Rgba([15 + x as u8 * 30, 26 + y as u8 * 40, 37, 255])
+        });
+        let mut translucent = opaque.clone();
+        translucent[(2, 1)] = image::Rgba([200, 0, 12, 128]);
+        let opaque = image::DynamicImage::ImageRgba8(opaque);
+        let luma16 = image::ImageBuffer::from_fn(4, 3, |x, y| {
+            image::Luma([0x1234_u16.wrapping_add((x + y * 4) as u16 * 0x0507)])
+        });
+        for (image, expected_color_type) in [
+            (image::DynamicImage::ImageRgb8(opaque.to_rgb8()), 2),
+            (opaque, 6),
+            (image::DynamicImage::ImageRgba8(translucent), 6),
+            (image::DynamicImage::ImageLuma16(luma16), 0),
+        ] {
+            let mut clip = std::io::BufWriter::new(Vec::new());
+            write_staged(PngChunkWriter::new(&mut clip, png_chunks(&meta)), &image).unwrap();
+            let read = read_png(clip.get_ref());
+            assert_eq!(read.colour, meta.colour);
+            assert!((read.dpi.unwrap() - 144.0).abs() < 0.01);
+
+            let mut staged = std::io::BufWriter::new(Vec::new());
+            write_staged(&mut staged, &image).unwrap();
+            for png in [clip.get_ref(), staged.get_ref()] {
+                assert_eq!(png[25], expected_color_type);
+                assert_eq!(decode(png).to_rgba16(), image.to_rgba16());
+            }
         }
     }
 
