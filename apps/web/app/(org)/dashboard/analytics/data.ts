@@ -128,24 +128,19 @@ const resolveRangeBounds = async (
 	return { from, to, bucket: config.bucket };
 };
 
-const fallbackIfEmpty = <Row>(
-	primary: Effect.Effect<Row[], never, never>,
-	fallback?: Effect.Effect<Row[], never, never>,
-) =>
-	fallback
-		? primary.pipe(
-				Effect.flatMap((rows: Row[]) =>
-					rows.length > 0 ? Effect.succeed(rows) : fallback,
-				),
-			)
-		: primary;
-
 // The daily tables hold whole days, so an hourly range reads only raw events.
 const dailyOrRaw = <Row>(
 	bucket: "hour" | "day",
 	daily: Effect.Effect<Row[], never, never>,
 	raw: Effect.Effect<Row[], never, never>,
-) => (bucket === "hour" ? raw : fallbackIfEmpty(daily, raw));
+) =>
+	bucket === "hour"
+		? raw
+		: daily.pipe(
+				Effect.flatMap((rows) =>
+					rows.length > 0 ? Effect.succeed(rows) : raw,
+				),
+			);
 
 const withTinybirdFallback = <Row>(
 	effect: Effect.Effect<unknown, unknown, never>,
@@ -657,16 +652,11 @@ const queryViewSeries = (
 	`;
 
 	type Row = { bucket: string; views: number };
-	const rawEffect = withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql));
-	const effect =
-		bucket === "hour"
-			? rawEffect
-			: fallbackIfEmpty(
-					withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
-					rawEffect,
-				);
-
-	return effect.pipe(
+	return dailyOrRaw(
+		bucket,
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
+		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
+	).pipe(
 		Effect.map((rows: Row[]) =>
 			rows.map((row: Row) => ({
 				bucket: row.bucket,
