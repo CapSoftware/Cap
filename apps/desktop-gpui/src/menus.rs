@@ -1033,6 +1033,9 @@ fn quit_now(source: QuitSource, cx: &mut App) {
         }
         return;
     };
+    if !matches!(source, QuitSource::Relaunch) {
+        crate::permissions::cancel_relaunch(cx);
+    }
     #[cfg(target_os = "linux")]
     let session_end = matches!(source, QuitSource::SessionEnd);
     #[cfg(target_os = "linux")]
@@ -1105,7 +1108,7 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
         QuitAction::Exit => {
             cx.global_mut::<QuitCoordinator>().observer = None;
             cx.defer(|cx| {
-                if let Err(error) = app_windows::flush_pending_editor_saves(cx) {
+                if let Err(error) = app_windows::prepare_editors_for_exit(cx) {
                     #[cfg(target_os = "linux")]
                     if cx.global::<QuitCoordinator>().session_end {
                         tracing::error!(
@@ -1116,6 +1119,7 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                         return;
                     }
                     cx.global_mut::<QuitCoordinator>().gate.cancel_exit();
+                    crate::permissions::cancel_relaunch(cx);
                     tracing::error!(%error, "quit canceled because editor changes could not be saved");
                     cx.spawn(async move |_| {
                         platform::alert_dialog(tr::dialog::quit::still_open(), &error);
@@ -1152,6 +1156,7 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                 message
             });
             tracing::warn!(%message);
+            let generation = cx.global::<QuitCoordinator>().gate.generation;
             let detail = format!("{message}\n\n{}", tr::dialog::quit::files_kept());
             cx.spawn(async move |cx| {
                 let quit_anyway = platform::confirm_dialog(
@@ -1161,9 +1166,16 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                     tr::dialog::quit::keep_open(),
                     true,
                 );
-                if quit_anyway {
-                    cx.update(quit_with_unconfirmed_recording);
-                }
+                cx.update(|cx| {
+                    if cx.global::<QuitCoordinator>().gate.generation != generation {
+                        return;
+                    }
+                    if quit_anyway {
+                        quit_with_unconfirmed_recording(cx);
+                    } else {
+                        crate::permissions::cancel_relaunch(cx);
+                    }
+                });
             })
             .detach();
         }
