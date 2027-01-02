@@ -174,14 +174,16 @@ export async function searchDashboardVideos(
 		.execute();
 
 	const searchTranscripts = async () => {
-		const queryTokens = transcriptSearchTokens(
+		const words = transcriptSearchWords(normalizedQuery);
+		const [lastToken] = transcriptSearchTokens(
 			activeOrganizationId,
-			transcriptSearchWords(normalizedQuery),
+			words.slice(-1),
 		);
-		const lastToken = queryTokens.at(-1);
 		if (!lastToken) return noTranscriptResults;
-		const requiredTokens =
-			queryTokens.length > 1 ? queryTokens.slice(0, -1) : queryTokens;
+		const requiredTokens = transcriptSearchTokens(
+			activeOrganizationId,
+			words.length > 1 ? words.slice(0, -1) : words,
+		);
 		// Tokens are stored in order, so one pass can look for all of them.
 		const hasTokens = (tokens: string[]) =>
 			sql`${videoTranscriptSearch.tokens} LIKE ${`% ${tokens.sort().join(" %")} %`}`;

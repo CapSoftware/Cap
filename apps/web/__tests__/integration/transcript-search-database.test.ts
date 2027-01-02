@@ -718,6 +718,28 @@ describe.runIf(Boolean(databaseUrl))(
 			}
 		});
 
+		it("only checks videos with every word when a phrase repeats one", async () => {
+			const { orgId, ownerId } = await createOrg();
+			for (const text of [
+				"Stripe sent the invoice",
+				"Stripe webhook, Stripe invoice",
+				"Ask Stripe about it",
+			])
+				await indexVideo(
+					await createVideo(ownerId, orgId),
+					vtt(["00:00:05.000", text]),
+				);
+			let now = 0;
+			vi.spyOn(performance, "now").mockImplementation(() => {
+				now += 60_000;
+				return now;
+			});
+
+			const results = await searchDashboard(ownerId, "stripe webhook stripe");
+			expect(results.transcripts).toHaveLength(1);
+			expect(results.transcriptsTruncated).toBe(false);
+		});
+
 		it("counts the time it takes to open a transcript", async () => {
 			const { orgId, ownerId } = await createOrg();
 			for (let index = 0; index < 2; index += 1)
