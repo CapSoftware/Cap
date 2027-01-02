@@ -333,8 +333,9 @@ pub fn start_capturing_impl(
                 match stream.next() {
                     Ok((bytes, meta)) => {
                         received_frame = true;
-                        let used = meta.bytesused as usize;
-                        let bytes = bytes.get(..used).unwrap_or(bytes);
+                        let Some(bytes) = captured_pixels(bytes, meta) else {
+                            continue;
+                        };
                         callback(CapturedFrame {
                             native: NativeCapturedFrame {
                                 bytes,
@@ -363,6 +364,40 @@ pub fn start_capturing_impl(
         }
         Err(error) => Err(StartCapturingError::Native(error.to_string())),
     }
+}
+
+fn captured_pixels<'a>(buffer: &'a [u8], meta: &v4l::buffer::Metadata) -> Option<&'a [u8]> {
+    if meta.flags.contains(v4l::buffer::Flags::ERROR) || meta.bytesused == 0 {
+        return None;
+    }
+    buffer.get(..meta.bytesused as usize)
+}
+
+#[test]
+fn incomplete_buffers_are_skipped_between_good_frames() {
+    use v4l::buffer::{Flags, Metadata};
+    let buffer = [16, 128, 235, 128, 0, 0];
+    let packets = [
+        (4, Flags::empty()),
+        (4, Flags::ERROR),
+        (0, Flags::empty()),
+        (7, Flags::empty()),
+        (6, Flags::empty()),
+    ];
+    let delivered: Vec<_> = packets
+        .into_iter()
+        .filter_map(|(bytesused, flags)| {
+            captured_pixels(
+                &buffer,
+                &Metadata {
+                    bytesused,
+                    flags,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    assert_eq!(delivered, [&buffer[..4], &buffer[..]]);
 }
 
 fn has_multiple_capture_buffers(stream: &MmapStream<'_>) -> bool {
