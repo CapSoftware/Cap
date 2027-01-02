@@ -883,25 +883,72 @@ impl ExactFrame {
     }
 }
 
-/// The source's Y'CbCr matrix from its colour tag, for decoders that do not
-/// see FFmpeg frames (Media Foundation), and whether its chroma is 4:2:0.
-/// BT.601 and unknown chroma when the file cannot be read.
 #[cfg(target_os = "windows")]
-pub(crate) fn probe_yuv_layout(path: &std::path::Path) -> (YuvMatrix, Option<bool>) {
+fn needs_ffmpeg_timestamps(formats: &str, reordered: bool, start_time: i64) -> bool {
+    (reordered || start_time > 0) && formats.split(',').any(|name| name == "mp4")
+}
+
+#[cfg(target_os = "windows")]
+fn first_video_delay(input: &mut ::ffmpeg::format::context::Input, index: usize) -> Option<i64> {
+    let mut packet = ::ffmpeg::Packet::empty();
+    packet.read(input).ok()?;
+    if packet.stream() != index
+        || !packet.is_key()
+        || packet.is_corrupt()
+        || packet.pts() != Some(0)
+    {
+        return None;
+    }
+    packet.rescale_ts(
+        input.stream(index)?.time_base(),
+        Rational::new(1, 10_000_000),
+    );
+    packet.dts()?.checked_neg().filter(|delay| *delay > 0)
+}
+
+#[cfg(target_os = "windows")]
+fn probe_media_foundation_input(
+    path: &std::path::Path,
+) -> Result<(YuvMatrix, Option<i64>), &'static str> {
     ::ffmpeg::format::input(path)
         .ok()
-        .and_then(|input| {
+        .and_then(|mut input| {
             let stream = input.streams().best(::ffmpeg::media::Type::Video)?;
+            if input
+                .streams()
+                .take(stream.index())
+                .any(|candidate| candidate.parameters().medium() == ::ffmpeg::media::Type::Video)
+            {
+                return Some(Err(
+                    "FFmpeg selected a different video track than Media Foundation",
+                ));
+            }
             let context = ::ffmpeg::codec::Context::from_parameters(stream.parameters()).ok()?;
             let video = context.decoder().video().ok()?;
-            Some((
-                YuvMatrix::from_color_space(video.color_space()),
-                cap_video_decode::ffmpeg::chroma_is_420(video.format(), unsafe {
-                    &*stream.parameters().as_ptr()
-                }),
-            ))
+            if cap_video_decode::ffmpeg::chroma_is_420(video.format(), unsafe {
+                &*stream.parameters().as_ptr()
+            }) == Some(false)
+            {
+                return Some(Err("Source chroma is not 4:2:0"));
+            }
+            let matrix = YuvMatrix::from_color_space(video.color_space());
+            if needs_ffmpeg_timestamps(
+                input.format().name(),
+                video.has_b_frames(),
+                stream.start_time(),
+            ) {
+                let index = stream.index();
+                if stream.start_time() == 0
+                    && video.id() == ::ffmpeg::codec::Id::H264
+                    && let Some(delay) = first_video_delay(&mut input, index)
+                {
+                    return Some(Ok((matrix, Some(delay))));
+                }
+                return Some(Err("MP4 track needs FFmpeg presentation timestamps"));
+            }
+            Some(Ok((matrix, None)))
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|| Ok((YuvMatrix::default(), None)))
 }
 
 /// f32 steps of slack in [`request_frame`]. The time of frame `n` is the
