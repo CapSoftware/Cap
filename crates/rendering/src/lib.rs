@@ -11684,50 +11684,75 @@ async fn produce_transition_texture(
         progress: transition.1,
         opaque: outgoing.render_display || incoming.render_display,
     };
-    let layered = parameters.composite().is_layered();
+    let composite = parameters.composite();
+    let layered = composite.is_layered();
+    let mut outgoing_parts = LayerParts::ALL;
+    let mut outgoing_camera_blur_unavailable = false;
 
-    let mut outgoing_encoder =
-        constants
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Outgoing Transition Render Encoder"),
-            });
-    layers
-        .prepare_with_encoder(
-            constants,
-            &outgoing.uniforms,
-            &outgoing.segment_frames,
-            outgoing.cursor,
-            &mut outgoing_encoder,
-            outgoing.render_display,
-        )
-        .await?;
-    let outgoing_parts = if layered {
-        layers.transition_side_parts(&outgoing.uniforms)
-    } else {
-        LayerParts::ALL
+    // Camera effects retain temporal state across frames, even on the hidden side.
+    let (draw_outgoing, draw_incoming) = match composite {
+        TransitionComposite::Frames {
+            outgoing_weight,
+            incoming_weight,
+            dip: Some(_),
+        } if outgoing.uniforms.camera_background_effect_mode().is_none()
+            && incoming.uniforms.camera_background_effect_mode().is_none() =>
+        {
+            (outgoing_weight > 0.0, incoming_weight > 0.0)
+        }
+        _ => (true, true),
     };
-    layers.render_parts(
-        &constants.device,
-        &constants.queue,
-        &mut outgoing_encoder,
-        session,
-        &outgoing.uniforms,
-        outgoing.render_display,
-        outgoing_parts,
-    )?;
-    compositor.capture_outgoing(&mut outgoing_encoder, session.current_texture());
-    constants
-        .queue
-        .submit(std::iter::once(outgoing_encoder.finish()));
 
-    let outgoing_camera_blur_unavailable = layers.camera_blur_unavailable;
-    let mut incoming_encoder =
-        constants
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Incoming Transition Render Encoder"),
-            });
+    let mut encoder = constants
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Transition Render Encoder"),
+        });
+    if draw_outgoing {
+        layers
+            .prepare_with_encoder(
+                constants,
+                &outgoing.uniforms,
+                &outgoing.segment_frames,
+                outgoing.cursor,
+                &mut encoder,
+                outgoing.render_display,
+            )
+            .await?;
+        if layered {
+            outgoing_parts = layers.transition_side_parts(&outgoing.uniforms);
+        }
+        layers.render_parts(
+            &constants.device,
+            &constants.queue,
+            &mut encoder,
+            session,
+            &outgoing.uniforms,
+            outgoing.render_display,
+            outgoing_parts,
+        )?;
+        compositor.capture_outgoing(&mut encoder, session.current_texture());
+        outgoing_camera_blur_unavailable = layers.camera_blur_unavailable;
+        if draw_incoming {
+            constants.queue.submit(std::iter::once(encoder.finish()));
+            encoder = constants
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Incoming Transition Render Encoder"),
+                });
+        }
+    }
+    if !draw_incoming {
+        layers.camera_blur_unavailable = outgoing_camera_blur_unavailable;
+        compositor.render_frames(
+            &constants.queue,
+            &mut encoder,
+            session.current_texture_view(),
+            parameters,
+        );
+        return Ok(encoder);
+    }
+    let mut incoming_encoder = encoder;
     let incoming_prepare = layers
         .prepare_with_encoder(
             constants,
@@ -11750,10 +11775,10 @@ async fn produce_transition_texture(
             &incoming.uniforms,
             incoming.render_display,
         )?;
-        compositor.capture_incoming_and_render(
+        compositor.capture_incoming(&mut incoming_encoder, session.current_texture());
+        compositor.render_frames(
             &constants.queue,
             &mut incoming_encoder,
-            session.current_texture(),
             session.current_texture_view(),
             parameters,
         );
