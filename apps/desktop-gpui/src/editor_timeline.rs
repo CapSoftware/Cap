@@ -2539,10 +2539,13 @@ pub fn render_minimap(
     view: TimelineView,
     bar_width: f32,
     duration: f64,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let total = duration.max(0.001);
-    let bar_width = bar_width.max(1.);
     let zoomed_in = total - view.transform.zoom > 0.01;
+    if !zoomed_in {
+        return None;
+    }
+    let bar_width = bar_width.max(1.);
     let (chip_left, chip_width) = minimap_chip(view.transform, total, bar_width);
 
     let mut bar = div()
@@ -2551,8 +2554,7 @@ pub fn render_minimap(
         .h(px(MINIMAP_BAR_HEIGHT))
         .overflow_hidden()
         .rounded(px(2.))
-        .bg(Hsla::from(theme.editor.ctl_active))
-        .when(!zoomed_in, |this| this.opacity(0.));
+        .bg(Hsla::from(theme.editor.ctl_active));
 
     for offset in &model.clip_boundaries {
         if *offset <= 0. || *offset >= total {
@@ -2569,37 +2571,32 @@ pub fn render_minimap(
         );
     }
 
-    div()
-        .w_full()
-        .h_full()
-        .flex()
-        .items_center()
-        .child(
-            bar.child(
-                div()
-                    .id("timeline-minimap-chip")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(chip_left))
-                    .w(px(chip_width))
-                    .rounded(px(2.))
-                    .bg(with_alpha(Hsla::from(theme.editor.text_3), 0.5))
-                    .cursor(gpui::CursorStyle::OpenHand)
-                    .hover(|style| style.bg(with_alpha(Hsla::from(theme.editor.text_3), 0.75)))
-                    .children([true, false].map(|left| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .w(px(8.))
-                            .when(left, |handle| handle.left_0())
-                            .when(!left, |handle| handle.right_0())
-                            .cursor(gpui::CursorStyle::ResizeLeftRight)
-                    })),
-            ),
-        )
-        .into_any_element()
+    let minimap = div().w_full().h_full().flex().items_center().child(
+        bar.child(
+            div()
+                .id("timeline-minimap-chip")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(chip_left))
+                .w(px(chip_width))
+                .rounded(px(2.))
+                .bg(with_alpha(Hsla::from(theme.editor.text_3), 0.5))
+                .cursor(gpui::CursorStyle::OpenHand)
+                .hover(|style| style.bg(with_alpha(Hsla::from(theme.editor.text_3), 0.75)))
+                .children([true, false].map(|left| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(8.))
+                        .when(left, |handle| handle.left_0())
+                        .when(!left, |handle| handle.right_0())
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                })),
+        ),
+    );
+    Some(minimap.into_any_element())
 }
 
 /// One track row, drawn as a single band across the gutter and the lane so a
@@ -7300,6 +7297,29 @@ mod tests {
     }
 
     // -- The minimap --------------------------------------------------------
+
+    #[test]
+    fn minimap_visibility_matches_the_drag_threshold_through_zoom_changes() {
+        let theme = Theme::light();
+        let model = TimelineModel {
+            clip_boundaries: vec![0., 5., 10.],
+            ..Default::default()
+        };
+        let mut view = TimelineView::default();
+        for (zoom, visible) in [(15., false), (14.995, false), (14.98, true), (15., false)] {
+            view.transform.zoom = zoom;
+            assert_eq!(
+                render_minimap(&theme, &model, view, 800., 15.).is_some(),
+                visible,
+                "zoom {zoom}"
+            );
+            assert_eq!(
+                MinimapDrag::begin(400., 0., 800., 15., &mut view.transform).is_some(),
+                visible,
+                "zoom {zoom}"
+            );
+        }
+    }
 
     #[test]
     fn the_minimap_chip_never_shrinks_below_its_floor() {
