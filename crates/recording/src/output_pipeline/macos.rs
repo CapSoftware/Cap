@@ -28,6 +28,41 @@ const DEFAULT_MP4_MUXER_BUFFER_SIZE: usize = 60;
 const DEFAULT_MP4_MUXER_BUFFER_SIZE_INSTANT: usize = 240;
 const DEFAULT_MP4_AUDIO_FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_MP4_AUDIO_FINISH_TIMEOUT_INSTANT: Duration = Duration::from_secs(8);
+const INITIAL_RETRY_BACKOFF: Duration = Duration::from_micros(500);
+const MAX_RETRY_BACKOFF: Duration = Duration::from_millis(4);
+const MAX_VIDEO_RETRY_DURATION: Duration = Duration::from_millis(50);
+const MAX_AUDIO_RETRY_DURATION: Duration = Duration::from_millis(25);
+
+struct RetryBackoff {
+    started: Option<std::time::Instant>,
+    next: Duration,
+    max_duration: Duration,
+}
+
+impl RetryBackoff {
+    fn new(max_duration: Duration) -> Self {
+        Self {
+            started: None,
+            next: INITIAL_RETRY_BACKOFF,
+            max_duration,
+        }
+    }
+
+    fn next_sleep(&mut self) -> Option<Duration> {
+        let started = *self.started.get_or_insert_with(std::time::Instant::now);
+        self.next_sleep_at(started.elapsed())
+    }
+
+    fn next_sleep_at(&mut self, elapsed: Duration) -> Option<Duration> {
+        let remaining = self.max_duration.checked_sub(elapsed)?;
+        if remaining.is_zero() {
+            return None;
+        }
+        let sleep = self.next.min(remaining);
+        self.next = self.next.saturating_mul(2).min(MAX_RETRY_BACKOFF);
+        Some(sleep)
+    }
+}
 
 const DISK_SPACE_MIN_START_BYTES: u64 = 500 * 1024 * 1024;
 
@@ -296,7 +331,7 @@ enum AudioFrameMessage {
 }
 
 struct Mp4EncoderState {
-    video_tx: SyncSender<Option<VideoFrameMessage>>,
+    video_tx: flume::Sender<Option<VideoFrameMessage>>,
     audio_tx: Option<SyncSender<Option<AudioFrameMessage>>>,
     encoder: Arc<Mutex<cap_enc_avfoundation::MP4Encoder>>,
     encoder_handle: Option<JoinHandle<anyhow::Result<()>>>,
@@ -352,7 +387,7 @@ impl Muxer for AVFoundationMp4Muxer {
             "MP4 muxer encoder channel buffer size"
         );
 
-        let (video_tx, video_rx) = sync_channel::<Option<VideoFrameMessage>>(buffer_size);
+        let (video_tx, video_rx) = flume::bounded::<Option<VideoFrameMessage>>(buffer_size);
         let (ready_tx, ready_rx) = sync_channel::<anyhow::Result<()>>(1);
 
         let encoder = if config.instant_mode {
@@ -471,8 +506,7 @@ impl Muxer for AVFoundationMp4Muxer {
 
                     match msg {
                         VideoFrameMessage::Frame(sample_buf, timestamp) => {
-                            let mut retry_count = 0;
-                            const MAX_RETRIES: u32 = 100;
+                            let mut backoff = RetryBackoff::new(MAX_VIDEO_RETRY_DURATION);
 
                             loop {
                                 let queue_result = {
@@ -490,8 +524,7 @@ impl Muxer for AVFoundationMp4Muxer {
                                 match queue_result {
                                     Ok(()) => break,
                                     Err(QueueFrameError::NotReadyForMore) => {
-                                        retry_count += 1;
-                                        if retry_count >= MAX_RETRIES {
+                                        let Some(sleep) = backoff.next_sleep() else {
                                             encoder_busy_count += 1;
                                             video_busy_thread.store(
                                                 encoder_busy_count,
@@ -504,8 +537,8 @@ impl Muxer for AVFoundationMp4Muxer {
                                                 );
                                             }
                                             break;
-                                        }
-                                        std::thread::sleep(Duration::from_micros(500));
+                                        };
+                                        std::thread::sleep(sleep);
                                     }
                                     Err(QueueFrameError::WriterFailed(err)) => {
                                         let total = video_count_thread
@@ -606,8 +639,7 @@ impl Muxer for AVFoundationMp4Muxer {
 
                         match msg {
                             AudioFrameMessage::Frame(frame, timestamp) => {
-                                let mut retry_count = 0;
-                                const MAX_RETRIES: u32 = 50;
+                                let mut backoff = RetryBackoff::new(MAX_AUDIO_RETRY_DURATION);
 
                                 loop {
                                     let queue_result = {
@@ -629,12 +661,11 @@ impl Muxer for AVFoundationMp4Muxer {
                                     match queue_result {
                                         Ok(()) => break,
                                         Err(QueueFrameError::NotReadyForMore) => {
-                                            retry_count += 1;
-                                            if retry_count >= MAX_RETRIES {
+                                            let Some(sleep) = backoff.next_sleep() else {
                                                 encoder_busy_count += 1;
                                                 break;
-                                            }
-                                            std::thread::sleep(Duration::from_micros(500));
+                                            };
+                                            std::thread::sleep(sleep);
                                         }
                                         Err(QueueFrameError::WriterFailed(err)) => {
                                             let total = audio_count_thread
@@ -964,6 +995,15 @@ impl VideoMuxer for AVFoundationMp4Muxer {
                 return Ok(());
             }
 
+            if state.video_tx.is_disconnected() {
+                trace!("MP4 encoder video channel disconnected");
+                return Ok(());
+            }
+            if state.video_tx.is_full() {
+                self.frame_drops.record_drop();
+                return Ok(());
+            }
+
             if let Some(ref mut pressure) = self.channel_pressure {
                 pressure.on_send();
             }
@@ -977,13 +1017,13 @@ impl VideoMuxer for AVFoundationMp4Muxer {
                 Ok(()) => {
                     self.frame_drops.record_frame();
                 }
-                Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                Err(flume::TrySendError::Full(_)) => {
                     if let Some(ref pressure) = self.channel_pressure {
                         pressure.on_send_failed();
                     }
                     self.frame_drops.record_drop();
                 }
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                Err(flume::TrySendError::Disconnected(_)) => {
                     if let Some(ref pressure) = self.channel_pressure {
                         pressure.on_send_failed();
                     }
@@ -1005,21 +1045,11 @@ impl AudioMuxer for AVFoundationMp4Muxer {
         if let Some(state) = &self.state
             && let Some(audio_tx) = &state.audio_tx
         {
-            let owned_frame = {
-                let mut new_frame = ffmpeg::frame::Audio::new(
-                    frame.inner.format(),
-                    frame.inner.samples(),
-                    frame.inner.channel_layout(),
-                );
-                new_frame.clone_from(&frame.inner);
-                new_frame
-            };
-
             if let Some(ref mut pressure) = self.audio_channel_pressure {
                 pressure.on_send();
             }
 
-            match audio_tx.try_send(Some(AudioFrameMessage::Frame(owned_frame, timestamp))) {
+            match audio_tx.try_send(Some(AudioFrameMessage::Frame(frame.inner, timestamp))) {
                 Ok(()) => {}
                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
                     if let Some(ref pressure) = self.audio_channel_pressure {
@@ -1168,8 +1198,7 @@ impl Muxer for AVFoundationCameraMuxer {
 
                     match msg {
                         CameraFrameMessage::Frame(sample_buf, timestamp) => {
-                            let mut retry_count = 0;
-                            const MAX_RETRIES: u32 = 100;
+                            let mut backoff = RetryBackoff::new(MAX_VIDEO_RETRY_DURATION);
 
                             loop {
                                 let queue_result = {
@@ -1188,8 +1217,7 @@ impl Muxer for AVFoundationCameraMuxer {
                                 match queue_result {
                                     Ok(()) => break,
                                     Err(QueueFrameError::NotReadyForMore) => {
-                                        retry_count += 1;
-                                        if retry_count >= MAX_RETRIES {
+                                        let Some(sleep) = backoff.next_sleep() else {
                                             encoder_busy_count += 1;
                                             if encoder_busy_count <= 5 || encoder_busy_count.is_multiple_of(100) {
                                                 debug!(
@@ -1198,8 +1226,8 @@ impl Muxer for AVFoundationCameraMuxer {
                                                 );
                                             }
                                             break;
-                                        }
-                                        std::thread::sleep(Duration::from_micros(500));
+                                        };
+                                        std::thread::sleep(sleep);
                                     }
                                     Err(QueueFrameError::WriterFailed(err)) => {
                                         let message = format!(
@@ -1299,8 +1327,7 @@ impl Muxer for AVFoundationCameraMuxer {
 
                         match msg {
                             AudioFrameMessage::Frame(frame, timestamp) => {
-                                let mut retry_count = 0;
-                                const MAX_RETRIES: u32 = 50;
+                                let mut backoff = RetryBackoff::new(MAX_AUDIO_RETRY_DURATION);
 
                                 loop {
                                     let queue_result = {
@@ -1318,12 +1345,11 @@ impl Muxer for AVFoundationCameraMuxer {
                                     match queue_result {
                                         Ok(()) => break,
                                         Err(QueueFrameError::NotReadyForMore) => {
-                                            retry_count += 1;
-                                            if retry_count >= MAX_RETRIES {
+                                            let Some(sleep) = backoff.next_sleep() else {
                                                 encoder_busy_count += 1;
                                                 break;
-                                            }
-                                            std::thread::sleep(Duration::from_micros(500));
+                                            };
+                                            std::thread::sleep(sleep);
                                         }
                                         Err(QueueFrameError::WriterFailed(err)) => {
                                             let message = format!(
@@ -1592,21 +1618,11 @@ impl AudioMuxer for AVFoundationCameraMuxer {
         if let Some(state) = &self.state
             && let Some(audio_tx) = &state.audio_tx
         {
-            let owned_frame = {
-                let mut new_frame = ffmpeg::frame::Audio::new(
-                    frame.inner.format(),
-                    frame.inner.samples(),
-                    frame.inner.channel_layout(),
-                );
-                new_frame.clone_from(&frame.inner);
-                new_frame
-            };
-
             if let Some(ref mut pressure) = self.audio_channel_pressure {
                 pressure.on_send();
             }
 
-            match audio_tx.try_send(Some(AudioFrameMessage::Frame(owned_frame, timestamp))) {
+            match audio_tx.try_send(Some(AudioFrameMessage::Frame(frame.inner, timestamp))) {
                 Ok(()) => {}
                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
                     if let Some(ref pressure) = self.audio_channel_pressure {
@@ -1799,6 +1815,23 @@ mod tests {
 
             ChannelPressureTracker::on_recv(&depth);
             assert_eq!(depth.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn retry_backoff_doubles_and_caps_within_deadline() {
+        let mut backoff = RetryBackoff::new(Duration::from_millis(10));
+        let expected = [
+            (Duration::ZERO, Some(Duration::from_micros(500))),
+            (Duration::from_micros(500), Some(Duration::from_millis(1))),
+            (Duration::from_millis(2), Some(Duration::from_millis(2))),
+            (Duration::from_millis(4), Some(Duration::from_millis(4))),
+            (Duration::from_millis(8), Some(Duration::from_millis(2))),
+            (Duration::from_millis(10), None),
+            (Duration::from_millis(12), None),
+        ];
+        for (elapsed, exp) in expected {
+            assert_eq!(backoff.next_sleep_at(elapsed), exp);
         }
     }
 

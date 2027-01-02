@@ -13,6 +13,13 @@ const MAX_AV_DRIFT_SECS: f64 = 2.0;
 // on next frame, set offset timestamp and subtract (offset timestamp - last frame time - previous offset)
 // on next pause, store (offset timestamp - last frame time) into previous offset
 
+struct CachedAudioFormatDesc {
+    rate: u32,
+    channels: u16,
+    is_packed: bool,
+    desc: arc::R<cm::AudioFormatDesc>,
+}
+
 struct PendingVideoFrame {
     raw_frame: arc::R<cm::SampleBuf>,
     pts: Duration,
@@ -27,6 +34,7 @@ pub struct MP4Encoder {
     audio_input: Option<arc::R<av::AssetWriterInput>>,
     audio_resampler: Option<resampling::Context>,
     audio_output_rate: u32,
+    cached_audio_format_desc: Option<CachedAudioFormatDesc>,
     expected_width: usize,
     expected_height: usize,
     dimension_mismatch_count: u64,
@@ -455,6 +463,7 @@ impl MP4Encoder {
             audio_input,
             audio_resampler,
             audio_output_rate,
+            cached_audio_format_desc: None,
             asset_writer,
             video_input,
             last_frame_timestamp: None,
@@ -776,12 +785,6 @@ impl MP4Encoder {
             return Ok(());
         }
 
-        let audio_desc = cat::audio::StreamBasicDesc::common_f32(
-            frame.rate() as f64,
-            frame.channels() as u32,
-            frame.is_packed(),
-        );
-
         let total_data = frame.samples() * frame.channels() as usize * frame.format().bytes();
 
         let mut block_buf =
@@ -804,8 +807,34 @@ impl MP4Encoder {
             block_buf_slice.copy_from_slice(&frame.data(0)[0..total_data]);
         }
 
-        let format_desc =
-            cm::AudioFormatDesc::with_asbd(&audio_desc).map_err(QueueFrameError::Construct)?;
+        let rate = frame.rate();
+        let channels = frame.channels();
+        let is_packed = frame.is_packed();
+        let format_desc = match &self.cached_audio_format_desc {
+            Some(cached)
+                if cached.rate == rate
+                    && cached.channels == channels
+                    && cached.is_packed == is_packed =>
+            {
+                cached.desc.clone()
+            }
+            _ => {
+                let audio_desc = cat::audio::StreamBasicDesc::common_f32(
+                    rate as f64,
+                    channels as u32,
+                    is_packed,
+                );
+                let desc = cm::AudioFormatDesc::with_asbd(&audio_desc)
+                    .map_err(QueueFrameError::Construct)?;
+                self.cached_audio_format_desc = Some(CachedAudioFormatDesc {
+                    rate,
+                    channels,
+                    is_packed,
+                    desc: desc.clone(),
+                });
+                desc
+            }
+        };
 
         if let Some(last_end) = self.last_audio_end_pts
             && self.last_audio_timescale == Some(sample_rate)
