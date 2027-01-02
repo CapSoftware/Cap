@@ -1,5 +1,7 @@
 # Cap Contributor Guide
 
+English | [简体中文](./CONTRIBUTING.zh-CN.md)
+
 ## Introduction
 
 ### What is Cap?
