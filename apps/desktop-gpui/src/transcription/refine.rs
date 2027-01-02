@@ -262,20 +262,22 @@ pub fn apply_refined_captions(
 /// Puts words back into the groups they came from; a recovered word joins
 /// the group of the word before it.
 fn regroup(groups: &[Vec<CaptionWord>], words: Vec<CaptionWord>) -> Vec<Vec<CaptionWord>> {
-    let originals: Vec<(usize, &CaptionWord)> = groups
+    if groups.len() <= 1 {
+        return vec![words];
+    }
+    let mut originals = groups
         .iter()
         .enumerate()
-        .flat_map(|(group, words)| words.iter().map(move |word| (group, word)))
-        .collect();
-    let mut regrouped: Vec<Vec<CaptionWord>> = vec![Vec::new(); groups.len().max(1)];
-    let mut next = 0;
+        .flat_map(|(group, words)| words.iter().map(move |word| (group, word)));
+    let mut next = originals.next();
+    let mut regrouped = vec![Vec::new(); groups.len()];
     let mut group = 0;
     for word in words {
-        if let Some(&(original_group, original)) = originals.get(next)
+        if let Some((original_group, original)) = next
             && same_word(original, &word)
         {
             group = original_group;
-            next += 1;
+            next = originals.next();
         }
         regrouped[group].push(word);
     }
@@ -634,6 +636,37 @@ mod tests {
             .map(|group| group.iter().map(|word| word.text.as_str()).collect())
             .collect();
         assert_eq!(texts, vec![vec!["so", "um", "I", "uh"], vec!["think"]]);
+    }
+
+    #[test]
+    fn recovery_keeps_one_group_when_there_was_no_speech() {
+        for groups in [vec![], vec![vec![]]] {
+            let result = regroup(&groups, vec![word("hello", 1.0, 1.2)]);
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0][0].text, "hello");
+        }
+    }
+
+    #[test]
+    fn recovered_repeats_only_advance_at_the_original_word_time() {
+        let groups = vec![
+            vec![word("yes", 0.0, 0.2)],
+            Vec::new(),
+            vec![word("yes", 2.0, 2.2)],
+        ];
+        let words = vec![
+            word("yes", 0.0, 0.2),
+            word("yes", 1.0, 1.2),
+            word("yes", 2.0, 2.2),
+            word("um", 2.5, 2.6),
+        ];
+        let result = regroup(&groups, words);
+        assert_eq!(result[0].len(), 2);
+        assert_eq!(result[0][1].start, 1.0);
+        assert!(result[1].is_empty());
+        assert_eq!(result[2].len(), 2);
+        assert_eq!(result[2][0].start, 2.0);
+        assert_eq!(result[2][1].text, "um");
     }
 
     #[test]
