@@ -4257,6 +4257,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 										const [comment] = await tx
 											.select({
 												id: Db.comments.id,
+												videoId: Db.comments.videoId,
 												parentCommentId: Db.comments.parentCommentId,
 											})
 											.from(Db.comments)
@@ -4282,6 +4283,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 												.delete(Db.notifications)
 												.where(
 													and(
+														eq(Db.notifications.videoId, comment.videoId),
 														eq(Db.notifications.type, "reply"),
 														sql`JSON_EXTRACT(${Db.notifications.data}, '$.comment.id') = ${path.id}`,
 													),
@@ -4291,6 +4293,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 												.delete(Db.notifications)
 												.where(
 													and(
+														eq(Db.notifications.videoId, comment.videoId),
 														inArray(Db.notifications.type, [
 															"comment",
 															"reaction",
@@ -4302,6 +4305,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 												.delete(Db.notifications)
 												.where(
 													and(
+														eq(Db.notifications.videoId, comment.videoId),
 														eq(Db.notifications.type, "reply"),
 														sql`JSON_EXTRACT(${Db.notifications.data}, '$.parentCommentId') = ${path.id}`,
 													),
