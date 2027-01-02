@@ -1,3 +1,7 @@
+use std::ops::Range;
+
+use unicode_segmentation::UnicodeSegmentation;
+
 use cap_notes::{
     Block, BlockId, Document, Editor, Pos, Selection, clamp_to_grapheme, is_grapheme_boundary,
     next_grapheme, next_word, prev_grapheme, prev_word, word_range_at,
@@ -117,4 +121,100 @@ fn rtl_and_cjk_round_trip_through_markdown_and_edits() {
     editor.move_word_left(false);
     editor.move_word_left(true);
     check(&editor).unwrap();
+}
+
+fn check_all_offsets(text: &str) {
+    // Compute the original full-paragraph boundaries once, independently
+    // of the window. All three operations use the clamped byte offset.
+    let ranges: Vec<_> = text
+        .split_word_bound_indices()
+        .map(|(start, segment)| start..start + segment.len())
+        .collect();
+    let wordlike = |range: &Range<usize>| text[range.clone()].chars().any(char::is_alphanumeric);
+    for byte in 0..=text.len() + 1 {
+        let at = clamp_to_grapheme(text, byte);
+        let prev = ranges
+            .iter()
+            .take_while(|r| r.start < at)
+            .filter(|r| wordlike(r))
+            .last()
+            .map_or(0, |r| r.start);
+        let next = ranges
+            .iter()
+            .filter(|r| wordlike(r))
+            .find(|r| r.end > at)
+            .map_or(text.len(), |r| r.end);
+        let i = ranges.partition_point(|r| r.end <= at);
+        let selected = match ranges.get(i) {
+            Some(r) if r.start == at && !wordlike(r) && i > 0 && wordlike(&ranges[i - 1]) => {
+                ranges[i - 1].clone()
+            }
+            Some(r) => r.clone(),
+            None => ranges.last().cloned().unwrap_or(at..at),
+        };
+        assert_eq!(
+            (
+                prev_word(text, byte),
+                next_word(text, byte),
+                word_range_at(text, byte)
+            ),
+            (prev, next, selected),
+            "byte {byte} in {text:?}"
+        );
+    }
+}
+
+#[test]
+fn word_navigation_matches_full_scan() {
+    for text in [
+        "",
+        "   ",
+        "  first   second   ",
+        "let foo_bar = 1,234.56; don't it's O'Connor",
+        "see https://example.com/a_b?q=42 now",
+        "start 中文 日本語 العربية אב\"ג א' end",
+        "a e\u{301}  \u{301}b \u{200d}c \u{200e}d\u{200b}e\u{a0}f\u{2003}g",
+        "a 👨‍👩‍👧‍👦 b 🇺🇸🇺🇸🇺🇸 🇺🇸🇺🇸🇺 c",
+        "a\r\nb\nc\rd\u{85}e\u{2028}f\u{2029}g",
+    ] {
+        check_all_offsets(text);
+    }
+    for len in [10, 100, 500] {
+        check_all_offsets(&"word ".repeat(len / 5));
+    }
+    check_all_offsets(&format!("first {} last", "x".repeat(1024)));
+}
+
+#[test]
+fn word_navigation_around_restart_boundaries() {
+    let neighbors = [
+        " ", "\r\n", "\u{301}", "\u{200d}", "\u{200e}", "🇺", "🇺🇸", "'", ".", "א", "a", "1",
+    ];
+    for left in neighbors {
+        for right in neighbors {
+            for middle in [" a", " 1", " \u{301}", "\u{a0}"] {
+                check_all_offsets(&format!("x{left}{middle}{right}z"));
+            }
+        }
+    }
+    for len in 125..=130 {
+        check_all_offsets(&format!("🇺🇸 a{}!", ".".repeat(len)));
+    }
+}
+
+#[test]
+fn randomized_word_navigation_matches_full_scan() {
+    let tokens = [
+        " a", " 9", " ", "Z", "0", "'", ".", ",", "_", "\r", "\n", "\u{85}", "\u{301}", "\u{200d}",
+        "\u{200e}", "🇺", "👩", "🏽", "א", "ش", "中", "カ", "\u{2029}", "\u{2003}",
+    ];
+    let mut seed = 0x1234_5678_u32;
+    for _ in 0..1024 {
+        let mut text = String::new();
+        for _ in 0..48 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            text.push_str(tokens[(seed >> 16) as usize % tokens.len()]);
+        }
+        check_all_offsets(&text);
+    }
 }
