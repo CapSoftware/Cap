@@ -20,18 +20,11 @@ export const Stepper = ({ steps, onStepClick }: StepperProps) => {
 		<div className="flex justify-center items-center px-7 py-3 w-full border-b bg-gray-1 border-gray-4">
 			{steps.map((step, index) => (
 				<Fragment key={step.id}>
-					<div
-						className={clsx(
-							"flex gap-2 items-center",
-							onStepClick &&
-								step.status === StepStatus.COMPLETED &&
-								"cursor-pointer hover:opacity-80 transition-opacity",
-						)}
-						onClick={() =>
-							onStepClick &&
-							step.status === StepStatus.COMPLETED &&
-							onStepClick(index)
-						}
+					<button
+						type="button"
+						disabled={!onStepClick || step.status !== StepStatus.COMPLETED}
+						onClick={() => onStepClick?.(index)}
+						className="flex gap-2 items-center rounded-full outline-none transition-opacity enabled:cursor-pointer enabled:hover:opacity-80 focus-visible:ring-2 focus-visible:ring-blue-9"
 					>
 						<div
 							className={clsx(
@@ -77,7 +70,7 @@ export const Stepper = ({ steps, onStepClick }: StepperProps) => {
 						>
 							{step.name}
 						</p>
-					</div>
+					</button>
 					{index !== steps.length - 1 && (
 						<div className="relative flex-1 mx-5 h-[2px] border-t border-dashed border-gray-5">
 							<motion.div
