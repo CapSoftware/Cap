@@ -3636,8 +3636,6 @@ fn replace_caption_piece_words(
         .iter()
         .filter_map(|index| source.words.get(*index).cloned())
         .collect();
-    // Edit-start words a refinement moved out of this piece (or renumbered
-    // the pieces past) no longer fit in it; the words it shows now still do.
     let in_piece = |word: &CaptionWord| {
         f64::from(word.start) < piece.source_end && f64::from(word.end) > piece.source_start
     };
