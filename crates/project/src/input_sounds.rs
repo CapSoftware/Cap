@@ -389,8 +389,7 @@ impl<'a> ShownShortcuts<'a> {
                 held_output_time(
                     holds,
                     window.edited_start
-                        + (press.time_ms / 1000.0 - take.keyboard_offset_secs - clip.start)
-                            / clip.timescale,
+                        + (press.time_ms / 1000.0 - source_start).max(0.0) / clip.timescale,
                     false,
                 )
             };
@@ -531,7 +530,7 @@ pub fn input_sound_events(
         let to_output = |source_secs: f64| {
             held_output_time(
                 &holds,
-                window.edited_start + (source_secs - clip.start) / clip.timescale,
+                window.edited_start + (source_secs - clip.start).max(0.0) / clip.timescale,
                 false,
             )
         };

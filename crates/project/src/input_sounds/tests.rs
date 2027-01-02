@@ -1229,3 +1229,34 @@ fn click_sounds_apply_segment_offset_like_recorded_keys() {
     assert_eq!(click_times, vec![1.0, 3.5]);
     assert_eq!(key_times(&events, true), vec![1.0]);
 }
+
+#[test]
+fn click_at_trimmed_clip_start_waits_for_opening_fullscreen_title() {
+    let project = project(
+        serde_json::json!({
+            "segments": [
+                { "start": 0.1, "end": 2.0, "timescale": 1.0, "recordingSegment": 0 }
+            ],
+            "zoomSegments": [],
+            "textSegments": [
+                { "start": 0.0, "end": 1.0, "layout": "fullscreen" }
+            ]
+        }),
+        false,
+        true,
+    );
+    let keyboard = KeyboardEvents::default();
+    let clicks = [click(600.0, true)];
+    let takes = [InputSoundTake {
+        keyboard: &keyboard,
+        keyboard_offset_secs: 0.5,
+        clicks: &clicks,
+    }];
+    let events = input_sound_events(&project, &takes);
+    assert_eq!(events.len(), 1);
+    assert!(
+        (events[0].time - 1.0).abs() < 1e-9,
+        "got {}",
+        events[0].time
+    );
+}
