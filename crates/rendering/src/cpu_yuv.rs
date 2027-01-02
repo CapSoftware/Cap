@@ -1775,11 +1775,9 @@ mod avx2_yuv {
         gv: __m256i,
         bu: __m256i,
         bias128: __m256i,
-        y16: __m256i,
         gain: __m256i,
         alpha: __m256i,
-        zero: __m256i,
-        max: __m256i,
+        rgba: __m256i,
         nv12_u: __m256i,
         nv12_v: __m256i,
         dup4: __m256i,
@@ -1796,11 +1794,11 @@ mod avx2_yuv {
                 gv: _mm256_set1_epi32(gv),
                 bu: _mm256_set1_epi32(bu),
                 bias128: _mm256_set1_epi32(128),
-                y16: _mm256_set1_epi32(16),
                 gain: _mm256_set1_epi32(298),
-                alpha: _mm256_set1_epi32(0xFF00_0000u32 as i32),
-                zero: _mm256_setzero_si256(),
-                max: _mm256_set1_epi32(255),
+                alpha: _mm256_set1_epi32(255),
+                rgba: _mm256_broadcastsi128_si256(_mm_setr_epi8(
+                    0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
+                )),
                 nv12_u: _mm256_setr_epi32(0, 0, 2, 2, 4, 4, 6, 6),
                 nv12_v: _mm256_setr_epi32(1, 1, 3, 3, 5, 5, 7, 7),
                 dup4: _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3),
@@ -1810,36 +1808,22 @@ mod avx2_yuv {
 
     #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn clamp8(sum: __m256i, coeffs: &Coeffs) -> __m256i {
-        let shifted = _mm256_srai_epi32(sum, 8);
-        _mm256_min_epi32(_mm256_max_epi32(shifted, coeffs.zero), coeffs.max)
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
     unsafe fn store_rgba(out: *mut u8, luma: __m256i, d: __m256i, e: __m256i, coeffs: &Coeffs) {
-        unsafe {
-            let red = _mm256_add_epi32(_mm256_mullo_epi32(coeffs.rv, e), coeffs.bias128);
-            let green = _mm256_sub_epi32(
-                coeffs.bias128,
-                _mm256_add_epi32(
-                    _mm256_mullo_epi32(coeffs.gu, d),
-                    _mm256_mullo_epi32(coeffs.gv, e),
-                ),
-            );
-            let blue = _mm256_add_epi32(_mm256_mullo_epi32(coeffs.bu, d), coeffs.bias128);
-            let r = clamp8(_mm256_add_epi32(luma, red), coeffs);
-            let g = clamp8(_mm256_add_epi32(luma, green), coeffs);
-            let b = clamp8(_mm256_add_epi32(luma, blue), coeffs);
-            let pixels = _mm256_or_si256(
-                r,
-                _mm256_or_si256(
-                    _mm256_slli_epi32(g, 8),
-                    _mm256_or_si256(_mm256_slli_epi32(b, 16), coeffs.alpha),
-                ),
-            );
-            _mm256_storeu_si256(out.cast(), pixels);
-        }
+        // Each positive gain occupies the low word, so madd ignores the sign
+        // extension of the sample and keeps the full product in a 32-bit lane.
+        let red = _mm256_add_epi32(luma, _mm256_madd_epi16(e, coeffs.rv));
+        let green = _mm256_sub_epi32(
+            luma,
+            _mm256_add_epi32(
+                _mm256_madd_epi16(d, coeffs.gu),
+                _mm256_madd_epi16(e, coeffs.gv),
+            ),
+        );
+        let blue = _mm256_add_epi32(luma, _mm256_madd_epi16(d, coeffs.bu));
+        let rg = _mm256_packs_epi32(_mm256_srai_epi32(red, 8), _mm256_srai_epi32(green, 8));
+        let ba = _mm256_packs_epi32(_mm256_srai_epi32(blue, 8), coeffs.alpha);
+        let pixels = _mm256_shuffle_epi8(_mm256_packus_epi16(rg, ba), coeffs.rgba);
+        unsafe { _mm256_storeu_si256(out.cast(), pixels) };
     }
 
     #[inline]
@@ -1848,7 +1832,10 @@ mod avx2_yuv {
         unsafe {
             let y8 = _mm_loadl_epi64(y.cast());
             let y32 = _mm256_cvtepu8_epi32(y8);
-            _mm256_mullo_epi32(_mm256_sub_epi32(y32, coeffs.y16), coeffs.gain)
+            _mm256_add_epi32(
+                _mm256_madd_epi16(y32, coeffs.gain),
+                _mm256_set1_epi32(128 - 16 * 298),
+            )
         }
     }
 
@@ -2508,6 +2495,24 @@ mod tests {
                 &simd[..3],
                 &matrix.ycbcr_to_rgb(81 - 16, 90 - 128, 240 - 128)
             );
+        }
+    }
+
+    #[test]
+    fn preview_matches_scalar_for_every_chroma_pair() {
+        let y: Vec<_> = (0..512 * 511).map(|i| (i * 71 + i / 512) as u8).collect();
+        let u: Vec<_> = (0..65536).map(|i| i as u8).collect();
+        let v: Vec<_> = (0..65536).map(|i| (i >> 8) as u8).collect();
+        let uv: Vec<_> = u.iter().zip(&v).flat_map(|(&u, &v)| [u, v]).collect();
+        let mut expected = vec![0; y.len() * 4];
+        let mut actual = vec![0; expected.len()];
+        for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709] {
+            yuv420p_to_rgba_scalar(&y, &u, &v, 512, 511, 512, 256, &mut expected, matrix);
+            yuv420p_to_rgba_simd(&y, &u, &v, 512, 511, 512, 256, &mut actual, matrix);
+            assert_eq!(actual, expected, "YUV420P {matrix:?}");
+            actual.fill(0);
+            nv12_to_rgba_simd(&y, &uv, 512, 511, 512, 512, &mut actual, matrix);
+            assert_eq!(actual, expected, "NV12 {matrix:?}");
         }
     }
 
