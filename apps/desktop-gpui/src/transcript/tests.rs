@@ -3450,7 +3450,7 @@ fn kept_fillers_stay_kept_through_other_edits(cx: &mut gpui::TestAppContext) {
     // A word added before the kept filler moves its index; a spelling fix
     // after it changes only the text.
     project.captions = Some(captions(&[
-        ("So", 0.5, 0.8),
+        ("Today", 0.5, 0.8),
         ("We", 1.0, 1.3),
         ("um,", 1.5, 1.8),
         ("sorted.", 3.2, 3.6),
@@ -3464,7 +3464,7 @@ fn kept_fillers_stay_kept_through_other_edits(cx: &mut gpui::TestAppContext) {
 
     // A kept filler that is itself rewritten is a new word.
     project.captions = Some(captions(&[
-        ("So", 0.5, 0.8),
+        ("Today", 0.5, 0.8),
         ("We", 1.0, 1.3),
         ("erm,", 1.5, 1.8),
         ("sorted.", 3.2, 3.6),
