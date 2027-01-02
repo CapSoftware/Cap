@@ -3479,24 +3479,33 @@ pub fn write_caption_text_edit_to_source(
 ) {
     if !write_caption_piece_text(project, index, recording_durations, base) {
         if let Some(base) = base {
-            take_base_timings(project, index, base);
+            take_base_timings(project, index, recording_durations, base);
         }
         write_caption_edit_to_source(project, index, recording_durations);
     }
 }
 
-/// An unsplit caption back at its word count from `base` takes back the
-/// words of `base`, which the write that follows keeps the timings of.
-fn take_base_timings(project: &mut ProjectConfiguration, index: usize, base: &CaptionSegment) {
-    let Some(item) = project
-        .timeline
-        .as_ref()
-        .and_then(|timeline| timeline.caption_segments.get(index))
-    else {
+/// Only while every word of `base` shows: a word a trim hides would lend its
+/// time to a visible one.
+fn take_base_timings(
+    project: &mut ProjectConfiguration,
+    index: usize,
+    recording_durations: &[f64],
+    base: &CaptionSegment,
+) {
+    let Some(timeline) = project.timeline.as_ref() else {
         return;
     };
+    let Some(item) = timeline.caption_segments.get(index) else {
+        return;
+    };
+    let all_shown =
+        derive_caption_track_segments(std::slice::from_ref(base), timeline, recording_durations)
+            .iter()
+            .any(|shown| shown.id == base.id && shown.words.len() == base.words.len());
     if item.id != base.id
         || base.words.is_empty()
+        || !all_shown
         || item.text.split_whitespace().count() != base.words.len()
     {
         return;
@@ -4517,6 +4526,34 @@ mod tests {
         let before = timings(&project);
         retype(&mut project, 0, &["hello", "hello t", "hello there"]);
         assert_eq!(timings(&project), before);
+
+        // A trim hides the first word: the edit must not hand its hidden time
+        // to a word the user can see.
+        let mut project = project_with(
+            serde_json::json!([
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.5, "end": 4.0 }
+            ]),
+            caption(
+                "caption",
+                0.1,
+                2.0,
+                &[
+                    ("intro", 0.1, 0.3),
+                    ("hello", 0.9, 1.1),
+                    ("world", 1.5, 2.0),
+                ],
+            ),
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        assert_eq!(
+            project.timeline.as_ref().unwrap().caption_segments[0].text,
+            "hello world"
+        );
+        retype(&mut project, 0, &["hello", "hello there world"]);
+        assert_eq!(
+            project.timeline.as_ref().unwrap().caption_segments[0].text,
+            "hello there world"
+        );
     }
 
     #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]

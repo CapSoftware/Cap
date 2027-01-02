@@ -2289,8 +2289,6 @@ pub struct EditorWindow {
     pub(crate) fields: HashMap<crate::editor_panels::FieldKey, Entity<ui::TextInputState>>,
     /// Whether a field is currently holding a `history.pause()`, and which.
     pub(crate) field_editing: Option<crate::editor_panels::FieldKey>,
-    /// The source caption a caption text field edit began from, for
-    /// [`crate::transcription::write_caption_text_edit_to_source`].
     pub(crate) caption_text_base: Option<cap_project::CaptionSegment>,
     _text_events: Vec<gpui::Subscription>,
 
@@ -3805,6 +3803,11 @@ impl EditorWindow {
         let Some(moved_cuts) = landed else {
             return;
         };
+        // A caption field still open keeps refined timings, not the ones it
+        // opened with.
+        if let Some(crate::editor_panels::FieldKey::CaptionText(index)) = self.field_editing {
+            self.caption_text_base = self.source_caption_of_track(index);
+        }
         self.caption_sync_signature = self.caption_projection_signature();
         self.transcript.dirty = true;
         if moved_cuts > 0 {

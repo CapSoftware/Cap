@@ -3196,8 +3196,10 @@ impl EditorWindow {
         };
     }
 
-    /// The source caption the caption track item `index` is drawn from.
-    fn source_caption_of_track(&self, index: usize) -> Option<cap_project::CaptionSegment> {
+    pub(crate) fn source_caption_of_track(
+        &self,
+        index: usize,
+    ) -> Option<cap_project::CaptionSegment> {
         let item = self
             .project
             .timeline
