@@ -504,6 +504,18 @@ fn main_surfaces_match_the_literals_they_replaced() {
             "Incomplete audio and video · Saved locally",
         ),
         (
+            tr::main::recovery::not_finished(),
+            "This recording isn't finished",
+        ),
+        (
+            tr::main::recovery::not_read(),
+            "Cap couldn't read one of the recording's files, maybe because another app was using it. Nothing was deleted.",
+        ),
+        (
+            tr::main::recovery::not_finished_editor(),
+            "Cap couldn't read one of the recording's files, maybe because another app was using it. Nothing was deleted. Close this window, then press Recover in the Cap window.",
+        ),
+        (
             tr::main::recovery::error::still_recording(),
             "Another Cap process is still recording this. Try again when that recording stops.",
         ),

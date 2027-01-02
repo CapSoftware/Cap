@@ -23,6 +23,14 @@ const EXACT: &[(&str, fn() -> &'static str)] = &[
         tr::message::recording::microphone_unavailable,
     ),
     (
+        crate::recording::RECORDING_NOT_FINISHED,
+        tr::message::recording::not_finished,
+    ),
+    (
+        crate::recording::RECORDING_NOT_OPENED,
+        tr::message::recording::not_finished_again,
+    ),
+    (
         "Recording startup failed",
         tr::message::recording::startup_failed,
     ),

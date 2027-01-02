@@ -497,6 +497,8 @@ pub struct RecordingSession {
     /// Taken by the phase observer to honour `postStudioRecordingBehaviour`
     /// (`openEditor` by default) the way the Tauri app does.
     pub finished_studio: Option<std::path::PathBuf>,
+    /// The studio recording whose stop ended with an error, and that error.
+    pub unfinished_studio: Option<(std::path::PathBuf, String)>,
     pub studio_behaviour: Option<crate::store::PostStudioBehaviour>,
     /// An instant recording stopped cleanly and its share link was handed
     /// out. Taken by the phase observer, which brings the main window back
@@ -593,6 +595,7 @@ impl RecordingSession {
             controls_open: false,
             mic_muted: false,
             finished_studio: None,
+            unfinished_studio: None,
             studio_behaviour: None,
             finished_instant: false,
             deleted_recording: false,
@@ -638,6 +641,25 @@ impl RecordingSession {
         });
         cx.set_global(SessionGlobal(session.clone()));
         session
+    }
+
+    /// The recording that the error panel offers to recover, and why its stop failed.
+    pub fn failed_stop(&self) -> Option<&(std::path::PathBuf, String)> {
+        self.unfinished_studio
+            .as_ref()
+            .filter(|_| self.error.as_deref() == Some(recording::RECORDING_NOT_FINISHED))
+    }
+
+    /// Shows how Recover in the error panel ended. What is said of a newer recording stays.
+    pub fn end_failed_stop(&mut self, project_path: &std::path::Path, error: Option<&str>) {
+        let is_newest = self
+            .unfinished_studio
+            .as_ref()
+            .is_some_and(|(path, _)| path == project_path);
+        let is_free = self.error.is_none() || self.failed_stop().is_some();
+        if self.phase == Phase::Idle && is_newest && is_free {
+            self.error = error.map(Into::into);
+        }
     }
 
     pub fn global(cx: &App) -> Entity<Self> {
@@ -1949,6 +1971,7 @@ impl RecordingSession {
         #[cfg(any(target_os = "macos", windows))]
         let original_failure = recording_failed.then(|| self.error.clone()).flatten();
         let studio_project_path = active.project_dir.clone();
+        let unfinished_studio = studio_project_path.clone();
         let camera_snapshot = self.last_config.as_ref().and_then(|config| {
             (config.mode == recording::RecordingMode::Studio
                 && (config.camera.is_some() || config.camera_picture.is_some()))
@@ -2209,7 +2232,13 @@ impl RecordingSession {
                         tracing::error!("recording failed to stop cleanly: {error:#}");
                         this.capture_source_lost = false;
                         this.storage_notice = low_storage.then(|| tr::dialog::storage::stopped_kept().into());
-                        this.error = Some(format!("{error:#}"));
+                        let studio = this.mode() == Some(crate::recording::RecordingMode::Studio);
+                        this.error = Some(if studio && !recording_failed {
+                            this.unfinished_studio = Some((unfinished_studio, format!("{error:#}")));
+                            crate::recording::failed_stop_message(&error)
+                        } else {
+                            format!("{error:#}")
+                        });
                     }
                     Err(join_error) => {
                         tracing::error!("recording stop task died: {join_error}");
@@ -3024,6 +3053,48 @@ mod countdown_tests {
         drop(ready);
         cue.await.unwrap();
         assert!(!gate.is_armed());
+    }
+
+    #[gpui::test]
+    fn recover_in_the_error_panel_is_for_the_recording_that_failed(cx: &mut gpui::TestAppContext) {
+        use recording::RECORDING_NOT_FINISHED as REFUSED;
+        use std::path::Path;
+
+        cx.update(|cx| {
+            RecordingSession::init(cx).update(cx, |session, _| {
+                let (old, new) = (Path::new("old.cap"), Path::new("new.cap"));
+                let offered = |session: &RecordingSession| {
+                    session.failed_stop().map(|(path, _)| path.clone())
+                };
+                let fail = |session: &mut RecordingSession, path: &Path| {
+                    session.unfinished_studio = Some((path.into(), "Permission denied".into()));
+                    session.error = Some(REFUSED.into());
+                };
+                assert_eq!(offered(session), None);
+                fail(session, old);
+                assert_eq!(offered(session).as_deref(), Some(old));
+                session.end_failed_stop(old, Some(REFUSED));
+                assert_eq!(
+                    offered(session).as_deref(),
+                    Some(old),
+                    "it can be tried again"
+                );
+                session.end_failed_stop(old, Some("Cap could not rebuild it"));
+                assert_eq!(offered(session), None);
+                assert_eq!(session.error.as_deref(), Some("Cap could not rebuild it"));
+
+                fail(session, old);
+                fail(session, new);
+                session.end_failed_stop(old, None);
+                assert_eq!(offered(session).as_deref(), Some(new));
+                session.error = Some("Another error".into());
+                session.end_failed_stop(new, None);
+                assert_eq!(session.error.as_deref(), Some("Another error"));
+                fail(session, new);
+                session.end_failed_stop(new, None);
+                assert_eq!(session.error, None);
+            });
+        });
     }
 
     #[cfg(target_os = "linux")]
