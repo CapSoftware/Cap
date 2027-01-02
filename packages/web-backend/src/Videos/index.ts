@@ -17,15 +17,27 @@ import {
 	Video,
 } from "@cap/web-domain";
 import * as Dz from "drizzle-orm";
-import { Array as Arr, Cause, Effect, Exit, Option } from "effect";
+import { Array as Arr, Cause, Effect, Either, Exit, Option } from "effect";
 import type { Schema } from "effect/Schema";
 
 import { Database } from "../Database.ts";
 import { getCustomThumbnailKey } from "../Storage/custom-thumbnail.ts";
-import { Storage as StorageService } from "../Storage/index.ts";
+import {
+	type RecordingCopySourceHint,
+	Storage as StorageService,
+} from "../Storage/index.ts";
 import { getPublishedRecordingThumbnailKey } from "../Storage/recording-output.ts";
 import { Tinybird } from "../Tinybird/index.ts";
-import { getDuplicateVideoMetadata, planVideoDuplicate } from "./duplicate.ts";
+import {
+	cleanupUncertainCopy,
+	forEachBoundedFailFast,
+	getDuplicateVideoMetadata,
+	getVideoDuplicateConcurrency,
+	planVideoDuplicate,
+	VIDEO_DUPLICATE_DELETE_BATCH_SIZE,
+	VIDEO_DUPLICATE_S3_DELETE_CONCURRENCY,
+	VIDEO_DUPLICATE_STALLED_COPY_TIMEOUT,
+} from "./duplicate.ts";
 import { VideosPolicy } from "./VideosPolicy.ts";
 import type { CreateVideoInput as RepoCreateVideoInput } from "./VideosRepo.ts";
 import { VideosRepo } from "./VideosRepo.ts";
@@ -476,11 +488,13 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				);
 				if (!row) return yield* Effect.fail(new Video.NotFoundError());
 
-				const [bucket] = yield* storage.getAccessForVideo(video);
-
 				const plan = planVideoDuplicate(video);
 				const newVideoId = Video.VideoId.make(nanoId());
-				if (Option.isSome(yield* repo.getById(newVideoId))) {
+				const [[bucket], existingDuplicate] = yield* Effect.all(
+					[storage.getAccessForVideo(video), repo.getById(newVideoId)],
+					{ concurrency: 2 },
+				);
+				if (Option.isSome(existingDuplicate)) {
 					return yield* Effect.fail(
 						new StorageDomain.StorageError({
 							cause: new Error("Duplicate video id is already in use"),
@@ -490,20 +504,47 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 
 				const prefix = `${video.ownerId}/${video.id}/`;
 				const newPrefix = `${video.ownerId}/${newVideoId}/`;
+				const copyConcurrency = getVideoDuplicateConcurrency(bucket.provider);
+				const deleteConcurrency =
+					bucket.provider === "googleDrive"
+						? 1
+						: VIDEO_DUPLICATE_S3_DELETE_CONCURRENCY;
 				const attemptedKeys: string[] = [];
 				let publicationAttempted = false;
 
-				const copyObject = (key: string) =>
+				const destinationKeyFor = (key: string) =>
+					`${newPrefix}${key.slice(prefix.length)}`;
+				const cleanupLateKey = (key: string) =>
+					bucket.deleteObject(destinationKeyFor(key)).pipe(Effect.ignore);
+				const copyObject = (
+					key: string,
+					sourceHint?: RecordingCopySourceHint,
+				) =>
 					Effect.gen(function* () {
-						const newKey = `${newPrefix}${key.slice(prefix.length)}`;
+						const newKey = destinationKeyFor(key);
 						attemptedKeys.push(newKey);
 						yield* bucket.copyObjectForRecording(
 							`${bucket.bucketName}/${key}`,
 							newKey,
+							{
+								sourceHint,
+								abandonStalledWriteAfter: VIDEO_DUPLICATE_STALLED_COPY_TIMEOUT,
+							},
 						);
-					});
+					}).pipe(cleanupUncertainCopy(cleanupLateKey(key)));
 				yield* Effect.gen(function* () {
-					for (const key of plan.publishedKeys) yield* copyObject(key);
+					if (plan.publishedKeys.length > 0) {
+						yield* forEachBoundedFailFast(
+							plan.publishedKeys,
+							copyConcurrency,
+							(key) => copyObject(key),
+							{ onLateSettlement: cleanupLateKey },
+						);
+					}
+					const listedTargets: Array<{
+						key: string;
+						sourceHint?: RecordingCopySourceHint;
+					}> = [];
 					let continuationToken: string | undefined;
 					const seenTokens = new Set<string>();
 					do {
@@ -523,9 +564,25 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 									}),
 								);
 							}
-							if (plan.copiesListedKey(key)) yield* copyObject(key);
+							if (plan.copiesListedKey(key)) {
+								listedTargets.push({
+									key,
+									sourceHint:
+										object.Size !== undefined && object.ETag !== undefined
+											? { size: object.Size, eTag: object.ETag }
+											: undefined,
+								});
+							}
 						}
 					} while (continuationToken);
+					if (listedTargets.length > 0) {
+						yield* forEachBoundedFailFast(
+							listedTargets,
+							copyConcurrency,
+							({ key, sourceHint }) => copyObject(key, sourceHint),
+							{ onLateSettlement: ({ key }) => cleanupLateKey(key) },
+						);
+					}
 					publicationAttempted = true;
 					const hasPassword = Option.isSome(password);
 					yield* repo.create(
@@ -558,15 +615,30 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 							) {
 								return;
 							}
+							const deleteBatches: Array<Array<{ Key: string }>> = [];
 							for (
 								let offset = 0;
 								offset < attemptedKeys.length;
-								offset += 1000
+								offset += VIDEO_DUPLICATE_DELETE_BATCH_SIZE
 							) {
-								yield* bucket.deleteObjects(
+								deleteBatches.push(
 									attemptedKeys
-										.slice(offset, offset + 1000)
+										.slice(offset, offset + VIDEO_DUPLICATE_DELETE_BATCH_SIZE)
 										.map((Key) => ({ Key })),
+								);
+							}
+							if (deleteBatches.length === 0) return;
+							const results = yield* Effect.forEach(
+								deleteBatches,
+								(batch) => Effect.either(bucket.deleteObjects(batch)),
+								{ concurrency: deleteConcurrency },
+							);
+							if (results.some(Either.isLeft)) {
+								yield* Effect.logWarning(
+									"Recording duplicate cleanup did not finish",
+									{
+										videoId: newVideoId,
+									},
 								);
 							}
 						}).pipe(
