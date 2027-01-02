@@ -119,8 +119,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	const [publicToggle, setPublicToggle] = useState(isPublic);
 	const [initialPublicState, setInitialPublicState] = useState(isPublic);
 	const [linkAnyone, setLinkAnyone] = useState(linkOpenToAnyone);
+	const [initialLinkAnyone, setInitialLinkAnyone] = useState(linkOpenToAnyone);
 	const linkAccessChanged =
-		publicToggle && canOverrideLink && linkAnyone !== linkOpenToAnyone;
+		publicToggle && canOverrideLink && linkAnyone !== initialLinkAnyone;
 	const linkRestricted =
 		Boolean(allowedEmailDomain?.trim()) && !(canOverrideLink && linkAnyone);
 	const [passwordEnabled, setPasswordEnabled] = useState(hasPassword);
@@ -182,7 +183,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 		}
 	};
 
+	const dialogGeneration = useRef(0);
 	const updateSharing = useMutation({
+		networkMode: "always",
 		mutationFn: async ({
 			capId,
 			spaceIds,
@@ -192,29 +195,55 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			spaceIds: Space.SpaceIdOrOrganisationId[];
 			public: boolean;
 		}) => {
-			const result = await shareCap({
-				capId,
-				spaceIds,
-				public: isPublic,
-				...(linkAccessChanged
-					? { linkAccess: linkAnyone ? "anyone" : "restricted" }
-					: {}),
-			});
-
-			if (!result.success) {
-				throw new Error(result.error || "Failed to update sharing settings");
-			}
-
-			if (passwordEnabled && passwordValue.trim()) {
+			const generation = dialogGeneration.current;
+			const savePassword = passwordEnabled && passwordValue.trim().length > 0;
+			if (savePassword) {
 				const pwResult = await setVideoPassword(capId, passwordValue);
 				if (!pwResult.success) {
 					throw new Error(pwResult.error || "Failed to set password");
 				}
-			} else if (!passwordEnabled && initialPasswordEnabled) {
-				const pwResult = await removeVideoPassword(capId);
-				if (!pwResult.success) {
-					throw new Error(pwResult.error || "Failed to remove password");
+			}
+
+			let sharingSaved = false;
+			try {
+				const result = await shareCap({
+					capId,
+					spaceIds,
+					public: isPublic,
+					...(linkAccessChanged
+						? { linkAccess: linkAnyone ? "anyone" : "restricted" }
+						: {}),
+				});
+
+				if (!result.success) {
+					throw new Error(result.error || "Failed to update sharing settings");
 				}
+
+				sharingSaved = true;
+				if (!passwordEnabled && initialPasswordEnabled) {
+					const pwResult = await removeVideoPassword(capId);
+					if (!pwResult.success) {
+						throw new Error(pwResult.error || "Failed to remove password");
+					}
+				}
+			} catch (error) {
+				if (generation !== dialogGeneration.current) {
+					if (savePassword) onPasswordUpdated?.(true);
+					if (sharingSaved) onSharingUpdated(spaceIds);
+					throw error;
+				}
+				if (savePassword) {
+					setInitialPasswordEnabled(true);
+					setPasswordValue((value) => (value === passwordValue ? "" : value));
+					onPasswordUpdated?.(true);
+				}
+				if (sharingSaved) {
+					setInitialSelectedSpaces(new Set(spaceIds));
+					setInitialPublicState(isPublic);
+					setInitialLinkAnyone(isPublic && linkAnyone);
+					onSharingUpdated(spaceIds);
+				}
+				throw error;
 			}
 		},
 		onSuccess: () => {
@@ -334,6 +363,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	const initializedForOpen = useRef(false);
 	useEffect(() => {
 		if (!isOpen) {
+			dialogGeneration.current++;
 			initializedForOpen.current = false;
 			return;
 		}
@@ -345,6 +375,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			setPublicToggle(isPublic);
 			setInitialPublicState(isPublic);
 			setLinkAnyone(linkOpenToAnyone);
+			setInitialLinkAnyone(linkOpenToAnyone);
 			setPasswordEnabled(hasPassword);
 			setPasswordValue("");
 			setInitialPasswordEnabled(hasPassword);
@@ -425,7 +456,12 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 		: allShareableItems;
 
 	return (
-		<Dialog open={isOpen} onOpenChange={onClose}>
+		<Dialog
+			open={isOpen}
+			onOpenChange={() => {
+				if (!updateSharing.isPending) onClose();
+			}}
+		>
 			<DialogContent className="p-0 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border bg-gray-2 border-gray-4">
 				<DialogHeader
 					icon={<FontAwesomeIcon icon={faShareNodes} className="size-3.5" />}
@@ -752,7 +788,12 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				<DialogFooter className="p-5 border-t border-gray-4">
 					{activeTab === "Share" ? (
 						<>
-							<Button size="sm" variant="gray" onClick={onClose}>
+							<Button
+								size="sm"
+								variant="gray"
+								disabled={updateSharing.isPending}
+								onClick={onClose}
+							>
 								Cancel
 							</Button>
 							<Button
@@ -782,7 +823,12 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 							</Button>
 						</>
 					) : (
-						<Button size="sm" variant="gray" onClick={onClose}>
+						<Button
+							size="sm"
+							variant="gray"
+							disabled={updateSharing.isPending}
+							onClick={onClose}
+						>
 							Close
 						</Button>
 					)}
