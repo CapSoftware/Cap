@@ -25,16 +25,36 @@ const DRAWN_FROM: &str = "Cap project";
 /// no longer shows the project, so it is stale whatever it covers.
 const SUPERSEDED: &str = "edited.superseded";
 
+#[cfg(test)]
 pub fn mark(png: Vec<u8>) -> Vec<u8> {
     image_meta::with_text(png, KEYWORD, VERSION)
 }
 
-pub fn mark_redrawn(png: Vec<u8>) -> Vec<u8> {
+pub(super) fn edit_chunks(
+    meta: &image_meta::ImageMeta,
+    redrawn: bool,
+    drawn_from: Option<&str>,
+) -> Vec<u8> {
+    let mut chunks = Vec::new();
+    if let Some(digest) = drawn_from {
+        image_meta::append_text_chunk(&mut chunks, DRAWN_FROM, digest);
+    }
+    if redrawn {
+        image_meta::append_text_chunk(&mut chunks, REDRAWN, "1");
+    }
+    image_meta::append_text_chunk(&mut chunks, KEYWORD, VERSION);
+    chunks.extend(image_meta::png_chunks(meta));
+    chunks
+}
+
+#[cfg(test)]
+fn mark_redrawn(png: Vec<u8>) -> Vec<u8> {
     image_meta::with_text(mark(png), REDRAWN, "1")
 }
 
 /// An edit without one (written before it was recorded) counts as drawn
 /// from another project.
+#[cfg(test)]
 pub fn with_project(png: Vec<u8>, drawn_from: Option<&str>) -> Vec<u8> {
     match drawn_from {
         Some(digest) => image_meta::with_text(png, DRAWN_FROM, digest),
@@ -2037,5 +2057,103 @@ mod tests {
             .write(unedited.path())
             .unwrap();
         assert!(project_lost(unedited.path(), &load(unedited.path())));
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    fn previous(
+        png: Vec<u8>,
+        meta: &image_meta::ImageMeta,
+        redrawn: bool,
+        project: Option<&str>,
+    ) -> Vec<u8> {
+        let tagged = image_meta::tag_png(png, meta);
+        with_project(
+            if redrawn {
+                mark_redrawn(tagged)
+            } else {
+                mark(tagged)
+            },
+            project,
+        )
+    }
+
+    #[test]
+    fn streamed_edits_preserve_metadata_and_marker_order() {
+        use cap_gpui_kernels::png;
+        let rgba = vec![42; 121 * 72 * 4];
+        let color = image::ExtendedColorType::Rgba8;
+        let plain = png::encode(&rgba, 121, 72, color).unwrap();
+        for meta in [
+            image_meta::ImageMeta::default(),
+            image_meta::ImageMeta {
+                dpi: Some(144.),
+                colour: image_meta::Colour::Srgb,
+            },
+        ] {
+            for redrawn in [false, true] {
+                for project in [None, Some("abc")] {
+                    let mut out = Vec::new();
+                    let writer = image_meta::PngChunkWriter::new(
+                        &mut out,
+                        edit_chunks(&meta, redrawn, project),
+                    );
+                    png::write(writer, &rgba, 121, 72, color).unwrap();
+                    assert_eq!(out, previous(plain.clone(), &meta, redrawn, project));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "optimized benchmark"]
+    fn bench_edit_markers() {
+        use std::io::Write as _;
+        let rgba: Vec<_> = (0..1920u32 * 1080 * 4)
+            .scan(37u32, |state, _| {
+                *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                Some((*state >> 24) as u8)
+            })
+            .collect();
+        let encoded =
+            cap_gpui_kernels::png::encode(&rgba, 1920, 1080, image::ExtendedColorType::Rgba8)
+                .unwrap();
+        let meta = image_meta::ImageMeta {
+            dpi: Some(144.),
+            colour: image_meta::Colour::Srgb,
+        };
+        let render = |stream| {
+            let mut png = Vec::new();
+            if stream {
+                let mut writer = image_meta::PngChunkWriter::new(
+                    &mut png,
+                    edit_chunks(&meta, true, Some("abc")),
+                );
+                for data in encoded.chunks(65536) {
+                    writer.write_all(data).unwrap();
+                }
+                png
+            } else {
+                for data in encoded.chunks(65536) {
+                    png.extend_from_slice(data);
+                }
+                previous(png, &meta, true, Some("abc"))
+            }
+        };
+        assert_eq!(render(false), render(true));
+        for stream in [false, true] {
+            let mut times = [std::time::Duration::ZERO; 13];
+            for t in &mut times {
+                let start = Instant::now();
+                black_box(render(stream));
+                *t = start.elapsed();
+            }
+            times.sort_unstable();
+            eprintln!("stream={stream} {:?}", times[6]);
+        }
     }
 }
