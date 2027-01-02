@@ -1431,6 +1431,7 @@ pub async fn render_video_to_channel(
     recordings: &ProjectRecordingsMeta,
     selection: impl Into<FrameSelection>,
     owned_frames: bool,
+    cursor_timelines: Option<Vec<Arc<PrecomputedCursorTimeline>>>,
 ) -> Result<(), RenderingError> {
     ffmpeg::init().unwrap();
     validate_timeline(project, render_segments.len())?;
@@ -1453,18 +1454,21 @@ pub async fn render_video_to_channel(
 
     let click_spring = project.cursor.click_spring_config();
 
-    let precomputed_cursor_timelines: Vec<Arc<PrecomputedCursorTimeline>> = render_segments
-        .iter()
-        .map(|segment| {
-            Arc::new(PrecomputedCursorTimeline::new_with_anchors(
-                &segment.cursor,
-                cursor_smoothing,
-                Some(click_spring),
-                CursorAnchors::from_config(&project.cursor),
-                &segment.hover_changes.times_ms(),
-            ))
-        })
-        .collect();
+    let precomputed_cursor_timelines: Vec<Arc<PrecomputedCursorTimeline>> = match cursor_timelines {
+        Some(timelines) if timelines.len() == render_segments.len() => timelines,
+        _ => render_segments
+            .iter()
+            .map(|segment| {
+                Arc::new(PrecomputedCursorTimeline::new_with_anchors(
+                    &segment.cursor,
+                    cursor_smoothing,
+                    Some(click_spring),
+                    CursorAnchors::from_config(&project.cursor),
+                    &segment.hover_changes.times_ms(),
+                ))
+            })
+            .collect(),
+    };
 
     let mut zoom_timelines: Vec<ZoomTransformTimeline> = render_segments
         .iter()
@@ -2036,6 +2040,7 @@ pub async fn render_video_to_channel_nv12(
     frame_windows: Option<FrameWindows>,
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
+    cursor_timelines: Option<Vec<Arc<PrecomputedCursorTimeline>>>,
 ) -> Result<(), RenderingError> {
     let project = &Arc::new(project.clone());
     let ffmpeg_init_start = Instant::now();
@@ -2061,18 +2066,21 @@ pub async fn render_video_to_channel_nv12(
 
     let click_spring = project.cursor.click_spring_config();
 
-    let precomputed_cursor_timelines: Vec<Arc<PrecomputedCursorTimeline>> = render_segments
-        .iter()
-        .map(|segment| {
-            Arc::new(PrecomputedCursorTimeline::new_with_anchors(
-                &segment.cursor,
-                cursor_smoothing,
-                Some(click_spring),
-                CursorAnchors::from_config(&project.cursor),
-                &segment.hover_changes.times_ms(),
-            ))
-        })
-        .collect();
+    let precomputed_cursor_timelines: Vec<Arc<PrecomputedCursorTimeline>> = match cursor_timelines {
+        Some(timelines) if timelines.len() == render_segments.len() => timelines,
+        _ => render_segments
+            .iter()
+            .map(|segment| {
+                Arc::new(PrecomputedCursorTimeline::new_with_anchors(
+                    &segment.cursor,
+                    cursor_smoothing,
+                    Some(click_spring),
+                    CursorAnchors::from_config(&project.cursor),
+                    &segment.hover_changes.times_ms(),
+                ))
+            })
+            .collect(),
+    };
 
     let zoom_build_start = Instant::now();
     let mut zoom_timelines: Vec<ZoomTransformTimeline> = render_segments
@@ -8634,6 +8642,7 @@ mod export_order_tests {
                 &recordings,
                 selection,
                 false,
+                None,
             );
             let collect = async {
                 let mut order = Vec::new();
@@ -8655,6 +8664,7 @@ mod export_order_tests {
             FPS,
             XY::new(SIZE, SIZE),
             &recordings,
+            None,
             None,
             None,
             None,

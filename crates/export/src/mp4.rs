@@ -809,6 +809,8 @@ impl Mp4ExportSettings {
             }
             keep_going
         };
+        let cursor_timelines =
+            crate::cursor_timelines_for_segments(&base.segments, &base.project_config.cursor);
         let render_video_task = export_render_to_channel(
             &base.render_constants,
             &base.project_config,
@@ -834,6 +836,7 @@ impl Mp4ExportSettings {
             on_progress,
             (base.sample_windows.is_none() && base.reserved_encoder_path.is_none())
                 .then(|| base.project_path.clone()),
+            Some(cursor_timelines),
         )
         .then(move |v| async move {
             let result = v.map_err(|error| match &error {
@@ -1912,6 +1915,7 @@ async fn export_render_to_channel(
     startup_breakdown_ms: Option<Arc<Mutex<Option<cap_rendering::Nv12RenderStartupBreakdownMs>>>>,
     mut on_progress: impl FnMut(u32) -> bool + Send,
     screenshot_project_path: Option<PathBuf>,
+    cursor_timelines: Option<Vec<Arc<cap_rendering::PrecomputedCursorTimeline>>>,
 ) -> Result<(), cap_rendering::RenderingError> {
     let (tx_image_data, mut video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
 
@@ -1931,6 +1935,7 @@ async fn export_render_to_channel(
             frame_windows,
             stop_after_frames_sent,
             startup_breakdown_ms,
+            cursor_timelines,
         ));
 
         let forward_future = async {

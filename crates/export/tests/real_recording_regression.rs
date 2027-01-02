@@ -108,6 +108,7 @@ async fn render_sampled_sequence_frames(
         recordings,
         None,
         false,
+        None,
     )
     .await
     .map_err(std::io::Error::other)?;

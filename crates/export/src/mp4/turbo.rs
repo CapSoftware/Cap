@@ -200,9 +200,42 @@ impl EncoderSettings {
 
 const STOPPED: &str = "Export cancelled";
 
+#[derive(Clone)]
+struct CursorTimelineSource {
+    cursor: Arc<cap_project::CursorEvents>,
+    hover_changes: Arc<cap_rendering::HoverChanges>,
+    memo: Arc<cap_editor::CursorTimelineMemo>,
+    cursor_config: cap_project::CursorConfiguration,
+}
+
+impl CursorTimelineSource {
+    fn new(segment: &SegmentMedia, cursor_config: &cap_project::CursorConfiguration) -> Self {
+        Self {
+            cursor: segment.cursor.clone(),
+            hover_changes: segment.hover_changes.clone(),
+            memo: segment.cursor_timelines.clone(),
+            cursor_config: cursor_config.clone(),
+        }
+    }
+
+    fn timeline(&self) -> Arc<cap_rendering::PrecomputedCursorTimeline> {
+        crate::segment_cursor_timeline(
+            &self.cursor,
+            &self.hover_changes,
+            &self.memo,
+            &self.cursor_config,
+        )
+    }
+}
+
+struct RenderChunkSegments {
+    segments: Vec<RenderSegment>,
+    cursor_sources: Vec<CursorTimelineSource>,
+}
+
 fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
     shared: RenderShared,
-    segments: Vec<RenderSegment>,
+    chunk: RenderChunkSegments,
     frames: cap_rendering::FrameWindows,
     preroll: u32,
     sender: mpsc::SyncSender<ExportFrame>,
@@ -217,6 +250,14 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
                 .enable_all()
                 .build()
                 .map_err(|error| error.to_string())?;
+            let RenderChunkSegments {
+                segments,
+                cursor_sources,
+            } = chunk;
+            let cursor_timelines: Vec<_> = cursor_sources
+                .iter()
+                .map(CursorTimelineSource::timeline)
+                .collect();
             let result = runtime
                 .block_on(export_render_to_channel(
                     &shared.constants,
@@ -242,6 +283,7 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
                         }
                     },
                     screenshot_project_path,
+                    Some(cursor_timelines),
                 ))
                 .map_err(|error| match error {
                     cap_rendering::RenderingError::ImageLoadError(message)
@@ -926,6 +968,12 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             })
             .collect::<Vec<_>>()
     };
+    let cursor_sources = |segments: &[SegmentMedia], cursor: &cap_project::CursorConfiguration| {
+        segments
+            .iter()
+            .map(|segment| CursorTimelineSource::new(segment, cursor))
+            .collect::<Vec<_>>()
+    };
 
     let mut renders = Vec::with_capacity(plan.chunks.len());
     let mut encoders = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
@@ -938,7 +986,10 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     renders.push(
         render_chunk(
             shared.clone(),
-            render_segments(&base.segments),
+            RenderChunkSegments {
+                segments: render_segments(&base.segments),
+                cursor_sources: cursor_sources(&base.segments, &base.project_config.cursor),
+            },
             sample_windows
                 .clone()
                 .unwrap_or_else(|| cap_rendering::FrameWindows::new(vec![plan.chunks[0].clone()])),
@@ -985,7 +1036,10 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         renders.push(
             render_chunk(
                 shared.clone(),
-                render_segments(segments),
+                RenderChunkSegments {
+                    segments: render_segments(segments),
+                    cursor_sources: cursor_sources(segments, &shared.project.cursor),
+                },
                 cap_rendering::FrameWindows::new(vec![rendered]),
                 preroll,
                 frame_tx,

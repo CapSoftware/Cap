@@ -152,6 +152,8 @@ impl MovExportSettings {
                 .and_then(|v| v.map_err(|v| v.to_string()))
         });
 
+        let cursor_timelines =
+            crate::cursor_timelines_for_segments(&base.segments, &base.project_config.cursor);
         let render_video_task = cap_rendering::render_video_to_channel(
             &base.render_constants,
             &base.project_config,
@@ -173,6 +175,7 @@ impl MovExportSettings {
             &base.recordings,
             base.sample_windows.clone(),
             false,
+            Some(cursor_timelines),
         )
         .then(|f| async { f.map_err(|v| v.to_string()) });
 
