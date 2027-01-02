@@ -422,7 +422,8 @@ fn restore_hole_takes(
             || start < hole.start - TOUCH_EPSILON
             || end > hole.end + TOUCH_EPSILON
             || word.is_some_and(|word| {
-                !(start..end).contains(&must_cover) && (start >= word.end || end <= word.start)
+                !(start..end).contains(&must_cover)
+                    && (start >= word.end - TOUCH_EPSILON || end <= word.start + TOUCH_EPSILON)
             })
         {
             continue;
