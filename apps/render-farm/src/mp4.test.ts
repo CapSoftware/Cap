@@ -97,6 +97,32 @@ describe("byteRangeFor", () => {
 });
 
 describe("buildHeader", () => {
+	test("round trips changing chunk sizes and offsets beyond 4 GiB", () => {
+		const high = 2 ** 32 + 37;
+		const header = buildHeader({
+			width: 1280,
+			height: 720,
+			fps: 30,
+			video: {
+				sizes: Uint32Array.of(10, 20, 30, 40),
+				runs: [
+					{ first: 0, count: 1, offset: 0 },
+					{ first: 1, count: 2, offset: high },
+					{ first: 3, count: 1, offset: high + 55 },
+				],
+				keyframes: Uint32Array.of(0, 3),
+				avcC: avcC(ANNEX_B_PARAMETER_SETS),
+			},
+			audio: null,
+			payloadSize: high + 95,
+			minimumSize: 0,
+		});
+		const index = indexVideoTrack(header);
+		expect([...index.offsets]).toEqual(
+			[0, high, high + 20, high + 55].map((x) => header.length + x),
+		);
+		expect([...index.keyframes]).toEqual([0, 3]);
+	});
 	test("lays out ftyp, moov, padding and a 64-bit mdat header", () => {
 		const videoSizes = Uint32Array.of(0x01020304, 0x80000000, 300);
 		const audioSizes = Uint32Array.of(10, 20);

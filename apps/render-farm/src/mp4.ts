@@ -453,38 +453,28 @@ function sampleTable(
 		),
 	);
 	if (sync) {
-		parts.push(
-			fullBox(
-				"stss",
-				0,
-				0,
-				build((writer) => {
-					writer.u32(sync.length);
-					for (const sample of sync) writer.u32(sample + 1);
-				}),
-			),
-		);
+		const samples = new Uint8Array(4 + sync.length * 4);
+		const view = new DataView(samples.buffer);
+		view.setUint32(0, sync.length);
+		for (let i = 0; i < sync.length; i++)
+			view.setUint32(4 + i * 4, (sync[i] ?? 0) + 1);
+		parts.push(fullBox("stss", 0, 0, samples));
 	}
 	const stsc: [number, number][] = [];
 	table.runs.forEach((run, index) => {
 		const last = stsc[stsc.length - 1];
 		if (!last || last[1] !== run.count) stsc.push([index + 1, run.count]);
 	});
-	parts.push(
-		fullBox(
-			"stsc",
-			0,
-			0,
-			build((writer) => {
-				writer.u32(stsc.length);
-				for (const [firstChunk, count] of stsc) {
-					writer.u32(firstChunk);
-					writer.u32(count);
-					writer.u32(1);
-				}
-			}),
-		),
-	);
+	const chunks = new Uint8Array(4 + stsc.length * 12);
+	const chunkView = new DataView(chunks.buffer);
+	chunkView.setUint32(0, stsc.length);
+	stsc.forEach(([firstChunk, count], index) => {
+		const at = 4 + index * 12;
+		chunkView.setUint32(at, firstChunk);
+		chunkView.setUint32(at + 4, count);
+		chunkView.setUint32(at + 8, 1);
+	});
+	parts.push(fullBox("stsc", 0, 0, chunks));
 	const sampleSizes = new Uint8Array(8 + table.sizes.length * 4);
 	const sampleSizesView = new DataView(sampleSizes.buffer);
 	sampleSizesView.setUint32(4, table.sizes.length);
@@ -492,17 +482,13 @@ function sampleTable(
 		sampleSizesView.setUint32(8 + index * 4, size);
 	});
 	parts.push(fullBox("stsz", 0, 0, sampleSizes));
-	parts.push(
-		fullBox(
-			"co64",
-			0,
-			0,
-			build((writer) => {
-				writer.u32(table.runs.length);
-				for (const run of table.runs) writer.u64(run.offset);
-			}),
-		),
-	);
+	const offsets = new Uint8Array(4 + table.runs.length * 8);
+	const offsetView = new DataView(offsets.buffer);
+	offsetView.setUint32(0, table.runs.length);
+	table.runs.forEach((run, index) => {
+		offsetView.setBigUint64(4 + index * 8, BigInt(run.offset));
+	});
+	parts.push(fullBox("co64", 0, 0, offsets));
 	return box("stbl", ...parts);
 }
 
