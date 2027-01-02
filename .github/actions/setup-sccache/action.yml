@@ -1,0 +1,68 @@
+name: Setup compiler cache
+description: >-
+  Shares compiled crates between CI runs through sccache on S3. Pushes and
+  manual runs on main read and write it; every other run only reads it. Does
+  nothing when the cache settings are not available to the run.
+inputs:
+  bucket:
+    description: "S3 bucket holding the cache; empty turns the cache off"
+    required: false
+    default: ""
+  rw-role:
+    description: "Role for runs that may write the cache"
+    required: false
+    default: ""
+  ro-role:
+    description: "Role for runs that only read the cache"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Cache credentials (read and write)
+      id: rw
+      if: ${{ inputs.bucket != '' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      continue-on-error: true
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.rw-role }}
+        aws-region: us-east-1
+        role-duration-seconds: 7200
+        role-session-name: ci-sccache
+
+    - name: Cache credentials (read only)
+      id: ro
+      if: ${{ inputs.bucket != '' && steps.rw.outcome != 'success' }}
+      continue-on-error: true
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.ro-role }}
+        aws-region: us-east-1
+        role-duration-seconds: 7200
+        role-session-name: ci-sccache
+
+    - name: Install sccache
+      if: ${{ steps.rw.outcome == 'success' || steps.ro.outcome == 'success' }}
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      with:
+        version: v0.19.0
+
+    - name: Use sccache
+      if: ${{ steps.rw.outcome == 'success' || steps.ro.outcome == 'success' }}
+      shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        MODE: ${{ steps.rw.outcome == 'success' && 'READ_WRITE' || 'READ_ONLY' }}
+      run: |
+        {
+          echo "RUSTC_WRAPPER=sccache"
+          echo "CARGO_INCREMENTAL=0"
+          echo "SCCACHE_BUCKET=$BUCKET"
+          echo "SCCACHE_REGION=us-east-1"
+          echo "SCCACHE_S3_KEY_PREFIX=v1"
+          echo "SCCACHE_S3_RW_MODE=$MODE"
+          echo "SCCACHE_BASEDIRS=$GITHUB_WORKSPACE"
+          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+          echo "SCCACHE_IDLE_TIMEOUT=0"
+        } >> "$GITHUB_ENV"
+        echo "compiler cache: $MODE"
