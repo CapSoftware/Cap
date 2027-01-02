@@ -128,7 +128,24 @@ impl AACEncoder {
             }
         }
 
-        Self::init(input_config, output)
+        Self::init_with_codec(
+            "aac",
+            Self::ffmpeg_export_options(),
+            Self::OUTPUT_BITRATE,
+            Priming::Keep,
+            input_config,
+            output,
+        )
+    }
+
+    /// FFmpeg's encoder tries every stereo band both as left/right and as
+    /// mid/side to pick the cheaper one, which is most of its encode time on
+    /// the near-mono voice audio exports usually carry. At the export's
+    /// 320 kbps the saving is a few kbps, so exports code left/right directly.
+    fn ffmpeg_export_options() -> ffmpeg::Dictionary<'static> {
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("aac_ms", "0");
+        options
     }
 
     fn init_with_codec(
@@ -278,6 +295,207 @@ impl AudioEncoder for AACEncoder {
 mod tests {
     use super::*;
     use ffmpeg::ChannelLayout;
+
+    const BENCH_RATE: u32 = 48_000;
+
+    /// Interleaved 48 kHz stereo samples of any file FFmpeg can read.
+    fn decode_stereo(path: &std::path::Path) -> Vec<f32> {
+        let mut input = format::input(path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+        let index = stream.index();
+        let mut decoder = context::Context::from_parameters(stream.parameters())
+            .unwrap()
+            .decoder()
+            .audio()
+            .unwrap();
+        // Built from the decoded frames, not the decoder context: the context
+        // can be wrong about the rate or layout until the first frame (AAC
+        // with implicit SBR), and the frames can change mid-stream.
+        let mut resampler = None;
+        let mut samples = Vec::new();
+        let mut decoded = frame::Audio::empty();
+        for (stream, packet) in input.packets() {
+            if stream.index() == index {
+                decoder.send_packet(&packet).unwrap();
+                while decoder.receive_frame(&mut decoded).is_ok() {
+                    resample_frame(&mut resampler, &mut decoded, &mut samples);
+                }
+            }
+        }
+        decoder.send_eof().unwrap();
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            resample_frame(&mut resampler, &mut decoded, &mut samples);
+        }
+        // The resampler still holds the end of the audio.
+        if let Some(resampler) = resampler.as_mut() {
+            resample_into(resampler, None, &mut samples);
+        }
+        samples
+    }
+
+    /// Resamples one decoded frame, first rebuilding the resampler if the
+    /// frame's format, layout or rate differ from the one it was built for.
+    fn resample_frame(
+        resampler: &mut Option<ffmpeg::software::resampling::Context>,
+        decoded: &mut frame::Audio,
+        samples: &mut Vec<f32>,
+    ) {
+        if decoded.channel_layout().is_empty() {
+            decoded.set_channel_layout(ChannelLayout::default(i32::from(decoded.channels())));
+        }
+        let source = (decoded.format(), decoded.channel_layout(), decoded.rate());
+        let changed = resampler.as_ref().is_none_or(|resampler| {
+            let input = resampler.input();
+            (input.format, input.channel_layout, input.rate) != source
+        });
+        if changed {
+            if let Some(previous) = resampler.as_mut() {
+                resample_into(previous, None, samples);
+            }
+            *resampler = Some(
+                ffmpeg::software::resampler(
+                    source,
+                    (Sample::F32(Type::Packed), ChannelLayout::STEREO, BENCH_RATE),
+                )
+                .unwrap(),
+            );
+        }
+        resample_into(resampler.as_mut().unwrap(), Some(decoded), samples);
+    }
+
+    /// Appends the resampler's output for `input` to `samples`, or with no
+    /// `input`, the audio the resampler still holds.
+    fn resample_into(
+        resampler: &mut ffmpeg::software::resampling::Context,
+        input: Option<&frame::Audio>,
+        samples: &mut Vec<f32>,
+    ) {
+        loop {
+            // libswresample fills an output frame only up to its sample
+            // count, so each call gets a fresh frame with room for the audio
+            // it holds plus the new input at the output rate.
+            let held = resampler.delay().map_or(0, |delay| delay.output as usize);
+            let incoming = input.map_or(0, |frame| {
+                frame.samples() * BENCH_RATE as usize / resampler.input().rate as usize
+            });
+            let mut resampled = frame::Audio::new(
+                Sample::F32(Type::Packed),
+                held + incoming + 64,
+                ChannelLayout::STEREO,
+            );
+            match input {
+                Some(frame) => resampler.run(frame, &mut resampled),
+                None => resampler.flush(&mut resampled),
+            }
+            .unwrap();
+            // Interleaved stereo: `plane` would count samples per channel.
+            let bytes = &resampled.data(0)[..resampled.samples() * 2 * 4];
+            samples.extend(
+                bytes
+                    .chunks_exact(4)
+                    .map(|sample| f32::from_ne_bytes(sample.try_into().unwrap())),
+            );
+            if input.is_some() || resampled.samples() == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Signal-to-noise ratio of `decoded` against `source`, at the alignment
+    /// that matches best (the encoder's priming shifts the decoded audio).
+    /// `None` when the clip is too short to compare or the source is silent.
+    fn snr_db(source: &[f32], decoded: &[f32]) -> Option<f64> {
+        const MAX_OFFSET: usize = 4096;
+        // Every offset is scored over the same samples, so none can win by
+        // leaving fewer of them to compare.
+        let len = source.len().min(decoded.len().saturating_sub(MAX_OFFSET));
+        let signal = source[..len]
+            .iter()
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum::<f64>();
+        if signal == 0. {
+            return None;
+        }
+        (0..MAX_OFFSET)
+            .step_by(2)
+            .map(|offset| {
+                let noise = source[..len]
+                    .iter()
+                    .zip(&decoded[offset..offset + len])
+                    .map(|(a, b)| (f64::from(*b) - f64::from(*a)).powi(2))
+                    .sum::<f64>();
+                10. * (signal / noise.max(f64::MIN_POSITIVE)).log10()
+            })
+            .reduce(f64::max)
+    }
+
+    /// `CAP_AAC_BENCH_WAV=voice.wav cargo test -p cap-enc-ffmpeg --release audio::aac::tests::benchmark_export_aac -- --ignored --exact --nocapture`
+    ///
+    /// Encodes the file with FFmpeg's AAC at the export bitrate, with and
+    /// without the mid/side search the export turns off.
+    #[test]
+    #[ignore = "benchmark: encodes the audio named by CAP_AAC_BENCH_WAV"]
+    fn benchmark_export_aac() {
+        ffmpeg::init().unwrap();
+        let source =
+            std::env::var("CAP_AAC_BENCH_WAV").expect("CAP_AAC_BENCH_WAV must name an audio file");
+        let samples = decode_stereo(std::path::Path::new(&source));
+        let seconds = samples.len() as f64 / 2. / f64::from(BENCH_RATE);
+        let directory = tempfile::tempdir().unwrap();
+
+        println!("| encoder options | encode | realtime | bitrate | SNR |");
+        println!("| --- | ---: | ---: | ---: | ---: |");
+        for (name, options) in [
+            (
+                "FFmpeg defaults (mid/side search)",
+                ffmpeg::Dictionary::new(),
+            ),
+            ("export (aac_ms=0)", AACEncoder::ffmpeg_export_options()),
+        ] {
+            let path = directory.path().join("bench.mp4");
+            let mut output = format::output(&path).unwrap();
+            let mut encoder = AACEncoder::init_with_codec(
+                "aac",
+                options,
+                AACEncoder::OUTPUT_BITRATE,
+                Priming::Keep,
+                AudioInfo::new_raw(Sample::F32(Type::Packed), BENCH_RATE, 2),
+                &mut output,
+            )
+            .unwrap();
+            output.write_header().unwrap();
+
+            let started = std::time::Instant::now();
+            for (index, chunk) in samples.chunks(1024 * 2).enumerate() {
+                let mut audio = frame::Audio::new(
+                    Sample::F32(Type::Packed),
+                    chunk.len() / 2,
+                    ChannelLayout::STEREO,
+                );
+                audio.set_rate(BENCH_RATE);
+                audio.set_pts(Some(index as i64 * 1024));
+                for (bytes, sample) in audio.data_mut(0).chunks_exact_mut(4).zip(chunk) {
+                    bytes.copy_from_slice(&sample.to_ne_bytes());
+                }
+                encoder
+                    .send_frame(audio, Duration::MAX, &mut output)
+                    .unwrap();
+            }
+            encoder.flush(&mut output).unwrap();
+            let elapsed = started.elapsed().as_secs_f64();
+            output.write_trailer().unwrap();
+            drop(output);
+
+            let bytes = std::fs::metadata(&path).unwrap().len() as f64;
+            let snr = snr_db(&samples, &decode_stereo(&path))
+                .map_or_else(|| "n/a".to_string(), |snr| format!("{snr:.2} dB"));
+            println!(
+                "| {name} | {elapsed:.2} s | {:.0}x | {:.0} kbps | {snr} |",
+                seconds / elapsed,
+                bytes * 8. / seconds / 1000.,
+            );
+        }
+    }
 
     #[test]
     fn sample_rate_selection_preserves_supported_rates_and_clamps_outliers() {
