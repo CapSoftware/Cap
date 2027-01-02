@@ -302,6 +302,11 @@ impl Hints {
         self.frame += 1;
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn frames_begun(&self) -> u64 {
+        self.frame
+    }
+
     /// An invisible child of the control that records where it was painted
     /// and what its hint says. The control lays it out over itself.
     pub fn anchor(&self, id: &'static str, hint: Hint) -> impl IntoElement {
