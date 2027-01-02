@@ -49,6 +49,20 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
 	const editStartRef = useRef(cap.name);
+	const savingTitleRef = useRef<string | null>(null);
+	const dateStartRef = useRef(dateValue);
+	const titleInputRef = useRef<HTMLTextAreaElement>(null);
+	const dateInputRef = useRef<HTMLInputElement>(null);
+
+	useEffect(() => {
+		if (!isEditing) return;
+		titleInputRef.current?.focus();
+		titleInputRef.current?.select();
+	}, [isEditing]);
+
+	useEffect(() => {
+		if (isDateEditing) dateInputRef.current?.focus();
+	}, [isDateEditing]);
 
 	const setEditing = (value: boolean) => {
 		if (value && !editingRef.current) {
@@ -73,14 +87,17 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	const handleTitleBlur = async () => {
 		const next = title.trim();
 		const untouched =
-			next === editStartRef.current.trim() &&
-			savedTitle !== editStartRef.current;
+			title === editStartRef.current ||
+			(next === editStartRef.current.trim() &&
+				savedTitle !== editStartRef.current);
 		if (!next || next === savedTitle || untouched) {
 			setDraft(savedTitle);
 			setEditing(false);
 			return;
 		}
+		if (next === savingTitleRef.current) return;
 
+		savingTitleRef.current = next;
 		try {
 			await editTitle(cap.id, next);
 			setSavedTitle(next);
@@ -95,6 +112,8 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			toast.error(
 				getClientErrorMessage(error, "Could not update the video title."),
 			);
+		} finally {
+			if (savingTitleRef.current === next) savingTitleRef.current = null;
 		}
 	};
 
@@ -102,6 +121,8 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		if (userId === cap.ownerId) {
 			if (!isDateEditing) {
 				loadMoment().catch(() => {});
+				dateStartRef.current = formatDateTime(effectiveDate);
+				setDateValue(dateStartRef.current);
 				setIsDateEditing(true);
 			}
 		} else {
@@ -110,8 +131,15 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	};
 
 	const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+		// Safari ends the composition before it reports its Enter, as key code 229.
+		if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 		if (e.key === "Enter") {
 			e.preventDefault();
+			// Without focus, Backspace would delete the selected Caps.
+			if (!e.repeat) void handleTitleBlur();
+		} else if (e.key === "Escape") {
+			setDraft(savedTitle);
+			setEditing(false);
 		}
 	};
 
@@ -120,6 +148,11 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	};
 
 	const handleDateBlur = async () => {
+		if (dateValue === dateStartRef.current) {
+			setIsDateEditing(false);
+			return;
+		}
+
 		let moment: Awaited<ReturnType<typeof loadMoment>>;
 		try {
 			moment = await loadMoment();
@@ -209,6 +242,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			<div className="min-h-5">
 				{isEditing && !sharedCapCard ? (
 					<textarea
+						ref={titleInputRef}
 						rows={1}
 						value={title}
 						onChange={(e) => setDraft(e.target.value)}
@@ -241,6 +275,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 				)}
 				{isDateEditing && !sharedCapCard ? (
 					<input
+						ref={dateInputRef}
 						type="text"
 						value={dateValue}
 						onChange={handleDateChange}

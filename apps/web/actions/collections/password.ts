@@ -42,8 +42,14 @@ export async function verifyCollectionPassword(
 		// collections whose password was since removed) — return without logging
 		// so console.error stays reserved for genuine failures.
 		const passwordHash = await getPublicCollectionPasswordHash(collectionId);
+		// Space passwords are saved trimmed, so a pasted one with stray
+		// spaces is checked trimmed too.
+		const trimmed = password.trim();
 		const valid = passwordHash
-			? await verifyPlainPassword(passwordHash, password)
+			? (await verifyPlainPassword(passwordHash, password)) ||
+				(trimmed !== password &&
+					trimmed !== "" &&
+					(await verifyPlainPassword(passwordHash, trimmed)))
 			: false;
 		if (!passwordHash || !valid) {
 			return { success: false, error: "Failed to verify password" };

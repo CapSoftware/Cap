@@ -141,11 +141,6 @@ fn handle_encode_result(
             frames_lost = fallback.frames_lost,
             "Video encoder replaced mid-recording"
         );
-        if fallback.frames_lost > 0 {
-            health_tx.emit(PipelineHealthEvent::EncoderTailLost {
-                encoder: fallback.failed_encoder,
-            });
-        }
         health_tx.emit(PipelineHealthEvent::EncoderRebuilt {
             backend: fallback.replacement,
             attempt: 1,
@@ -176,7 +171,7 @@ fn record_encode(
     }
     if let Some(accounting) = accounting {
         accounting.record_encoded(repeat, encoded, Some(encoder.packets_written()));
-        accounting.record_writer_lost(encoder.packets_lost());
+        accounting.record_writer_lost(encoder.packets_lost() + encoder.frames_lost());
     }
 }
 

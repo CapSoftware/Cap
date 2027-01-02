@@ -115,6 +115,108 @@ describe("verification email delivery messages", () => {
 	);
 });
 
+describe("verification page back link", () => {
+	it.each([
+		[undefined, "/login"],
+		["/invite/abc", "/login?next=%2Finvite%2Fabc"],
+		[["/invite/abc", "/dashboard"], "/login?next=%2Finvite%2Fabc"],
+	])("keeps next %s when going back to sign in", async (next, href) => {
+		await render(
+			createElement(VerifyOTPForm, {
+				email: "person@example.com",
+				emailDeliveryConfigured: true,
+				next: next as string | undefined,
+			}),
+		);
+		const back = Array.from(document.querySelectorAll("a")).find(
+			(link) => link.textContent?.trim() === "Back",
+		);
+		expect(back?.getAttribute("href")).toBe(href);
+	});
+});
+
+describe("verification code errors", () => {
+	it("retains a code when verification is temporarily limited", async () => {
+		const check = vi.fn(async () => new Response(null, { status: 429 }));
+		vi.stubGlobal("fetch", check);
+		await render(createElement(VerifyOTPForm, { email: "person@example.com" }));
+		const first = document.querySelector<HTMLInputElement>("input");
+		if (!first) throw new Error("Missing code input");
+		const reported = Promise.withResolvers<void>();
+		mocks.toast.error.mockImplementationOnce(() => reported.resolve());
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(first, "123456");
+			first.dispatchEvent(new Event("input", { bubbles: true }));
+			await reported.promise;
+		});
+		expect(check).toHaveBeenCalledTimes(1);
+		expect(check).toHaveBeenCalledWith(
+			expect.stringContaining("/api/auth/callback/email"),
+			{ headers: { accept: "application/json" } },
+		);
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			expect.stringContaining("same code"),
+		);
+		expect(
+			Array.from(
+				document.querySelectorAll("input"),
+				(input) => input.value,
+			).join(""),
+		).toBe("123456");
+		expect(first.disabled).toBe(false);
+	});
+
+	it("shows the longer wait after a limited resend", async () => {
+		mocks.signIn.mockResolvedValueOnce({
+			ok: false,
+			error: "EmailRateLimited",
+			status: 429,
+		});
+		await render(createElement(VerifyOTPForm, { email: "person@example.com" }));
+		await clickButton("Didn't receive the code? Resend");
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			expect.stringContaining("10 minutes"),
+		);
+		expect(mocks.toast.success).not.toHaveBeenCalled();
+	});
+
+	it("puts the cursor back in the first box after a wrong code", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => ({ json: async () => ({}) })),
+		);
+		await render(
+			createElement(VerifyOTPForm, {
+				email: "person@example.com",
+				emailDeliveryConfigured: true,
+			}),
+		);
+		const first = document.querySelector<HTMLInputElement>("input");
+		if (!first) throw new Error("Missing code input");
+		const refocused = Promise.withResolvers<void>();
+		await act(async () => {
+			first.blur();
+			first.addEventListener("focus", () => refocused.resolve(), {
+				once: true,
+			});
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(first, "123456");
+			first.dispatchEvent(new Event("input", { bubbles: true }));
+			await refocused.promise;
+		});
+
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			"Invalid code. Please try again.",
+		);
+		expect(document.activeElement).toBe(first);
+	});
+});
+
 describe("invitation email delivery messages", () => {
 	it.each([false, true])(
 		"does not claim skipped emails were sent when delivery failures are %s",
@@ -253,6 +355,36 @@ describe("invitation email delivery messages", () => {
 			{ sendEmailNotifications: false },
 		);
 	};
+
+	it.each([50, 51])(
+		"sends at most 50 invites at once (%i people)",
+		async (count) => {
+			const emails = Array.from(
+				{ length: count },
+				(_, index) => `person${index}@example.com`,
+			);
+			mocks.invites.mockResolvedValue({
+				success: true,
+				failedEmails: [],
+				skippedEmails: [],
+				pendingEmails: [],
+				addedEmails: [],
+				sentEmails: emails,
+			});
+			await inviteByEmail(emails.join(", "));
+			if (count > 50) {
+				expect(mocks.invites).not.toHaveBeenCalled();
+				expect(mocks.toast.error).toHaveBeenCalledWith(
+					"Cannot send more than 50 invites at once",
+				);
+				expect(mocks.close).not.toHaveBeenCalledWith(false);
+				expect(document.body.textContent).toContain(emails[count - 1]);
+			} else {
+				expect(mocks.invites).toHaveBeenCalledOnce();
+				expect(mocks.toast.error).not.toHaveBeenCalled();
+			}
+		},
+	);
 
 	it("reports people added without email even when the dialog is closed meanwhile", async () => {
 		const adding =

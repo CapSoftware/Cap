@@ -236,6 +236,54 @@ describe("Stripe webhook - payment recovery", () => {
 		expect(recovery.recordFailedPayment).not.toHaveBeenCalled();
 	});
 
+	it.each([true, false])(
+		"handles a failed renewal once the account can be looked up (recovery %s)",
+		async (recoveryEnabled) => {
+			vi.useFakeTimers();
+			env.CAP_PAYMENT_RECOVERY = recoveryEnabled;
+			mockStripe.webhooks.constructEvent.mockReturnValue({
+				type: "invoice.payment_failed",
+				data: { object: failedInvoice("subscription_cycle") },
+			});
+			mockDbChain.limit.mockRejectedValue(new Error("connection lost"));
+
+			const pending = POST(makeWebhookRequest());
+			await vi.runAllTimersAsync();
+			const failed = await pending;
+			vi.useRealTimers();
+
+			expect(failed.status).toBe(400);
+			expect(recovery.recordFailedPayment).not.toHaveBeenCalled();
+			expect(sendEmail).not.toHaveBeenCalled();
+
+			mockDbChain.limit.mockResolvedValue([
+				{ id: "user-1", email: "owner@example.com" },
+			]);
+			expect((await POST(makeWebhookRequest())).status).toBe(200);
+			expect(recovery.recordFailedPayment).toHaveBeenCalledTimes(
+				recoveryEnabled ? 1 : 0,
+			);
+			expect(sendEmail).toHaveBeenCalledTimes(recoveryEnabled ? 0 : 1);
+		},
+	);
+
+	it("acknowledges a failed renewal for a customer without an account", async () => {
+		vi.useFakeTimers();
+		mockStripe.webhooks.constructEvent.mockReturnValue({
+			type: "invoice.payment_failed",
+			data: { object: failedInvoice("subscription_cycle") },
+		});
+		mockDbChain.limit.mockResolvedValue([]);
+
+		const pending = POST(makeWebhookRequest());
+		await vi.runAllTimersAsync();
+		const response = await pending;
+		vi.useRealTimers();
+
+		expect(response.status).toBe(200);
+		expect(recovery.recordFailedPayment).not.toHaveBeenCalled();
+	});
+
 	it("stops the sequence when the invoice is paid", async () => {
 		mockStripe.webhooks.constructEvent.mockReturnValue({
 			type: "invoice.paid",

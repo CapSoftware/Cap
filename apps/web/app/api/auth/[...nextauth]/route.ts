@@ -71,7 +71,6 @@ async function readSignInBody(request: NextRequest) {
 				json: payload.json === "true",
 				callbackUrl:
 					typeof payload.callbackUrl === "string" ? payload.callbackUrl : null,
-				email: typeof payload.email === "string" ? payload.email : null,
 			};
 		}
 		if (contentType?.includes("application/x-www-form-urlencoded")) {
@@ -79,7 +78,6 @@ async function readSignInBody(request: NextRequest) {
 			return {
 				json: body.get("json") === "true",
 				callbackUrl: body.get("callbackUrl"),
-				email: body.get("email"),
 			};
 		}
 	} catch {
@@ -126,17 +124,6 @@ async function emailCodeLimitResponse(
 	nextauth: string[],
 ) {
 	if (nextauth[1] !== "email") return null;
-	if (nextauth[0] === "signin" && request.method === "POST") {
-		const body = await readSignInBody(request);
-		const email = normalizeSignInEmail(body?.email);
-		if (!email || !(await isEmailCodeSendLimited(email, request.headers))) {
-			return null;
-		}
-		const url = authErrorUrl("EmailSignin");
-		return body?.json
-			? NextResponse.json({ url }, { status: 429 })
-			: NextResponse.redirect(url, 302);
-	}
 	if (nextauth[0] === "callback") {
 		const query = request.nextUrl.searchParams;
 		const rawEmail = query.get("email");
@@ -150,6 +137,9 @@ async function emailCodeLimitResponse(
 			!(await isEmailCodeVerifyLimited(email, request.headers))
 		) {
 			return null;
+		}
+		if (request.headers.get("accept") === "application/json") {
+			return NextResponse.json({ error: "EmailRateLimited" }, { status: 429 });
 		}
 		return NextResponse.redirect(authErrorUrl("Verification"), 302);
 	}
@@ -260,6 +250,27 @@ async function handler(
 			),
 		);
 		return response;
+	}
+	if (
+		request.method === "POST" &&
+		nextauth[0] === "signin" &&
+		nextauth[1] === "email"
+	) {
+		let limited = false;
+		const response: Response = await NextAuth(
+			request,
+			context,
+			authOptions(undefined, {
+				...newAccountHooks(request, nextauth),
+				onEmailVerificationRequest: async (email) => {
+					limited = await isEmailCodeSendLimited(email, request.headers);
+					return limited ? authErrorUrl("EmailRateLimited") : true;
+				},
+			}),
+		);
+		return limited && response.status === 200
+			? new Response(response.body, { status: 429, headers: response.headers })
+			: response;
 	}
 	if (nextauth[1] !== "workos") {
 		return NextAuth(

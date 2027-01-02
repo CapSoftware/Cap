@@ -48,6 +48,7 @@ struct FrameDropTracker {
     frames_in_window: u32,
     total_drops: u64,
     total_frames: u64,
+    lost_in_encoder: u64,
     last_check: std::time::Instant,
     health_tx: SharedHealthSender,
     source: &'static str,
@@ -60,6 +61,7 @@ impl FrameDropTracker {
             frames_in_window: 0,
             total_drops: 0,
             total_frames: 0,
+            lost_in_encoder: 0,
             last_check: std::time::Instant::now(),
             health_tx,
             source,
@@ -76,6 +78,13 @@ impl FrameDropTracker {
         self.drops_in_window += 1;
         self.total_drops += 1;
         self.check_drop_rate();
+    }
+
+    fn record_lost_in_encoder(&mut self, total: u64) {
+        for _ in self.lost_in_encoder..total {
+            self.record_drop();
+        }
+        self.lost_in_encoder = total;
     }
 
     fn check_drop_rate(&mut self) {
@@ -133,6 +142,9 @@ fn report_encode_result(
     } else {
         encode_drops.borrow_mut().record_frame();
     }
+    encode_drops
+        .borrow_mut()
+        .record_lost_in_encoder(encoder.frames_lost());
     if let Some(fallback) = encoder.take_encoder_fallback() {
         warn!(
             track,
@@ -142,11 +154,6 @@ fn report_encode_result(
             frames_lost = fallback.frames_lost,
             "Video encoder replaced mid-recording"
         );
-        if fallback.frames_lost > 0 {
-            health_tx.emit(PipelineHealthEvent::EncoderTailLost {
-                encoder: fallback.failed_encoder,
-            });
-        }
         health_tx.emit(PipelineHealthEvent::EncoderRebuilt {
             backend: fallback.replacement,
             attempt: 1,
