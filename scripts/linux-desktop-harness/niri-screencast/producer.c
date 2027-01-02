@@ -7,6 +7,7 @@
 // consumer can check what it read.
 //
 // Prints "node <id>" once the stream is ready, then runs until killed.
+// Usage: producer [green level of its frames, default 64]
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,7 @@ struct data {
 	struct spa_source *timer;
 	int fixated;
 	uint32_t frame;
+	uint8_t green;
 	int announced;
 };
 
@@ -153,7 +155,7 @@ static void on_process(void *userdata) {
 		uint8_t level = (uint8_t)(16 + (data->frame * 8) % 224);
 		for (int i = 0; i < STRIDE * HEIGHT; i += 4) {
 			pixels[i] = level;
-			pixels[i + 1] = 0x40;
+			pixels[i + 1] = data->green;
 			pixels[i + 2] = 0x80;
 			pixels[i + 3] = 0xff;
 		}
@@ -177,7 +179,7 @@ static const struct pw_stream_events events = {
 };
 
 int main(int argc, char **argv) {
-	struct data data = {0};
+	struct data data = {.green = argc > 1 ? (uint8_t)atoi(argv[1]) : 0x40};
 	pw_init(&argc, &argv);
 	data.loop = pw_main_loop_new(NULL);
 	data.stream = pw_stream_new_simple(pw_main_loop_get_loop(data.loop), "fake-niri-screencast",
