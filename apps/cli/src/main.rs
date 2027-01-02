@@ -531,7 +531,7 @@ fn main() {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
-            if error.use_stderr() && args_request_json(std::env::args().skip(1)) {
+            if error.use_stderr() && args_request_json(std::env::args_os().skip(1)) {
                 let _ = write_json(&usage_error_json(&error.render().to_string()));
             }
             error.exit();
@@ -633,9 +633,7 @@ fn main() {
             #[cfg(windows)]
             if let Err(failure) = &result {
                 record::terminate_if_studio_still_finishing(|| {
-                    if json_mode && !JSON_WRITTEN.load(Ordering::SeqCst) {
-                        failure.emit_json();
-                    }
+                    failure.emit_json_if_requested(json_mode);
                     eprintln!("error: {}", failure.describe());
                 });
             }
@@ -674,9 +672,7 @@ fn main() {
     match outcome {
         Ok(Ok(())) => {}
         Ok(Err(failure)) => {
-            if json_mode && !JSON_WRITTEN.load(Ordering::SeqCst) {
-                failure.emit_json();
-            }
+            failure.emit_json_if_requested(json_mode);
             eprintln!("error: {}", failure.describe());
             exit_process(exit_after_success, record::failure_exit_code());
         }
@@ -712,10 +708,18 @@ impl CliFailure {
         }
     }
 
-    fn emit_json(&self) {
+    fn emit_json_if_requested(&self, global_json: bool) {
+        if JSON_WRITTEN.load(Ordering::SeqCst) {
+            return;
+        }
         match self {
-            Self::Message(message) => caps::AgentApiError::from(message.clone()).emit_json(),
-            Self::Api(error) => error.emit_json(),
+            Self::Message(message) if global_json => {
+                caps::AgentApiError::from(message.clone()).emit_json()
+            }
+            Self::Api(error) if global_json || args_request_json(std::env::args_os().skip(1)) => {
+                error.emit_json()
+            }
+            _ => {}
         }
     }
 }
@@ -1030,9 +1034,10 @@ pub fn mark_json_written() {
     JSON_WRITTEN.store(true, Ordering::SeqCst);
 }
 
-fn args_request_json(args: impl Iterator<Item = String>) -> bool {
+fn args_request_json(args: impl Iterator<Item = impl AsRef<std::ffi::OsStr>>) -> bool {
     let mut format_value_next = false;
     for arg in args {
+        let arg = arg.as_ref();
         if arg == "--" {
             return false;
         }
@@ -1365,7 +1370,7 @@ mod tests {
 
     #[test]
     fn json_is_detected_from_the_raw_arguments() {
-        let detect = |args: &[&str]| args_request_json(args.iter().map(|arg| arg.to_string()));
+        let detect = |args: &[&str]| args_request_json(args.iter());
         assert!(detect(&["developers", "list", "--json"]));
         assert!(detect(&["--json", "developers", "list"]));
         assert!(detect(&["developers", "list", "--format", "json"]));

@@ -193,11 +193,16 @@ pub async fn export_tracks(
             "The frame rate must be greater than zero".into(),
         ));
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TrackExportError::Cancelled);
+    }
     let prepared = prepare(
         &project_path,
         config,
         &tracks,
+        settings.fps,
         settings.force_ffmpeg_decoder,
+        &cancel,
     )
     .await?;
     if cancel.load(Ordering::Relaxed) {
@@ -213,7 +218,7 @@ pub async fn export_tracks(
     std::fs::create_dir_all(&output_dir)
         .map_err(|error| format!("Could not create {}: {error}", output_dir.display()))?;
 
-    let total_frames = total_frames(prepared.duration, settings.fps);
+    let total_frames = prepared.total_frames;
     let total = progress_total(&tracks, total_frames);
     let mut reporter = ProgressReporter {
         done: 0,
@@ -380,7 +385,7 @@ struct Prepared {
     project: ProjectConfiguration,
     recordings: Arc<ProjectRecordingsMeta>,
     segments: Vec<SegmentMedia>,
-    duration: f64,
+    total_frames: u32,
 }
 
 pub(crate) struct PreparedTimeline {
@@ -468,7 +473,9 @@ async fn prepare(
     project_path: &Path,
     config: Option<ProjectConfiguration>,
     tracks: &[TrackKind],
+    fps: u32,
     force_ffmpeg_decoder: bool,
+    cancel: &AtomicBool,
 ) -> Result<Prepared, TrackExportError> {
     let timeline = prepare_timeline(project_path, config)?;
     let available = available_tracks(&timeline.recordings, &timeline.project);
@@ -481,6 +488,16 @@ async fn prepare(
         recordings,
         duration,
     } = timeline.measured()?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TrackExportError::Cancelled);
+    }
+    let total_frames = total_frames(duration, fps);
+    let needs_audio = tracks.iter().any(|kind| !kind.is_video());
+    if needs_audio {
+        let samples =
+            u64::from(total_frames) * u64::from(AudioRenderer::SAMPLE_RATE) / u64::from(fps);
+        wav_data_bytes(samples)?;
+    }
     let studio_meta = recording_meta
         .studio_meta()
         .ok_or(TrackExportError::NotStudio)?;
@@ -489,7 +506,6 @@ async fn prepare(
     // read back; the FFmpeg decoders give CPU frames on every platform.
     let force_ffmpeg_decoder = force_ffmpeg_decoder || !cfg!(target_os = "macos");
     cap_editor::release_playback_audio_caches();
-    let needs_audio = tracks.iter().any(|kind| !kind.is_video());
     let segments = if needs_audio {
         cap_editor::create_segments(&recording_meta, studio_meta, force_ffmpeg_decoder).await
     } else {
@@ -511,7 +527,7 @@ async fn prepare(
         project,
         recordings,
         segments,
-        duration,
+        total_frames,
     })
 }
 
@@ -1185,11 +1201,7 @@ impl WavWriter {
     }
 
     fn finish(mut self) -> Result<(), String> {
-        let data_bytes = self.frames * u64::from(WAV_CHANNELS * WAV_BYTES_PER_SAMPLE);
-        let data_bytes = u32::try_from(data_bytes)
-            .ok()
-            .filter(|bytes| u64::from(*bytes) + WAV_HEADER_BYTES <= u64::from(u32::MAX))
-            .ok_or("This audio track is too long for a WAV file")?;
+        let data_bytes = wav_data_bytes(self.frames)?;
         self.file.flush().map_err(io_error)?;
         self.file.seek(SeekFrom::Start(0)).map_err(io_error)?;
         self.header(data_bytes)?;
@@ -1199,6 +1211,14 @@ impl WavWriter {
             .map_err(|error| io_error(error.into_error()))?;
         file.sync_all().map_err(io_error)
     }
+}
+
+fn wav_data_bytes(frames: u64) -> Result<u32, String> {
+    let bytes = frames * u64::from(WAV_CHANNELS * WAV_BYTES_PER_SAMPLE);
+    u32::try_from(bytes)
+        .ok()
+        .filter(|bytes| u64::from(*bytes) + WAV_HEADER_BYTES <= u64::from(u32::MAX))
+        .ok_or_else(|| "This audio track is too long for a WAV file".into())
 }
 
 fn io_error(error: std::io::Error) -> String {

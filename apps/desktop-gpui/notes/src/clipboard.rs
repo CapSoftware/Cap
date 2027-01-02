@@ -30,12 +30,16 @@ fn slice_block(block: &Block, range: Range<usize>) -> Block {
     copy
 }
 
+fn search_case(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c })
+}
+
 fn fold(text: &str) -> (String, Vec<usize>) {
     let mut folded = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len() + 1);
     for (index, c) in text.char_indices() {
         let start = folded.len();
-        folded.extend(c.to_lowercase());
+        folded.extend(search_case(c));
         map.extend(std::iter::repeat_n(index, folded.len() - start));
     }
     map.push(text.len());
@@ -115,13 +119,10 @@ impl Editor {
     }
 
     pub fn paste_markdown(&mut self, markdown: &str) -> Change {
-        if let Some(url) = single_url(markdown)
-            && !self.selection.is_collapsed()
-        {
-            return self.set_link(Some(url.to_string()));
-        }
         let (start, end) = self.ordered();
-        if self.block(start.block).kind.is_code() && start.block == end.block {
+        if (self.block(start.block).kind.is_code() && start.block == end.block)
+            || (start != end && single_url(markdown).is_some())
+        {
             return self.paste_plain(markdown);
         }
         let parsed = Document::from_markdown(markdown);
@@ -142,16 +143,31 @@ impl Editor {
     }
 
     pub fn paste_plain(&mut self, text: &str) -> Change {
-        if let Some(url) = single_url(text)
-            && !self.selection.is_collapsed()
+        let (start, mut end) = self.ordered();
+        if start != end
+            && let Some(url) = single_url(text)
         {
-            return self.set_link(Some(url.to_string()));
+            let ranges = self.selected_ranges();
+            if ranges
+                .iter()
+                .any(|(block, range)| !range.is_empty() && self.block(*block).kind.takes_marks())
+            {
+                return self.set_link(Some(url.to_string()));
+            }
+            if end.block > start.block
+                && end.offset == 0
+                && ranges.iter().any(|(block, range)| {
+                    !range.is_empty() && !self.block(*block).kind.takes_marks()
+                })
+            {
+                let previous = end.block - 1;
+                end = Pos::new(previous, self.block(previous).len());
+            }
         }
         let text = normalize_newlines(text);
         if text.is_empty() {
             return self.delete_selection();
         }
-        let (start, end) = self.ordered();
         self.begin();
         let at = self.delete_between(start, end);
         let pending = self.pending.take();
@@ -168,7 +184,7 @@ impl Editor {
         let folded_query = if case_sensitive {
             query.to_string()
         } else {
-            query.to_lowercase()
+            query.chars().flat_map(search_case).collect()
         };
         let mut matches = Vec::new();
         for (index, block) in self.doc.blocks.iter().enumerate() {

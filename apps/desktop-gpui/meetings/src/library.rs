@@ -942,9 +942,7 @@ impl Library {
             score,
             sort_time: meta.sort_time(),
         };
-        if wanted(TITLE_SCORE)
-            && let Some(range) = find_ci(&meta.title, needle)
-        {
+        if let Some(range) = find_ci(&meta.title, needle) {
             let score = if range.0 == 0 {
                 BEST_SCORE
             } else {

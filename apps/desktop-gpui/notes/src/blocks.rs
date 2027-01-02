@@ -276,8 +276,9 @@ impl Editor {
         let first_line = block.text[..start.offset].rfind('\n').map_or(0, |i| i + 1);
         let mut line_starts: Vec<usize> = vec![first_line];
         for (i, c) in block.text[first_line..end.offset].char_indices() {
-            if c == '\n' {
-                line_starts.push(first_line + i + 1);
+            let next_line = first_line + i + 1;
+            if c == '\n' && next_line < end.offset {
+                line_starts.push(next_line);
             }
         }
         let mut text = block.text.clone();
