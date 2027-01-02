@@ -165,3 +165,130 @@ it.runIf(hasTestDatabase)(
 		});
 	},
 );
+
+it.runIf(hasTestDatabase)(
+	"releases, reassigns, and preserves manager-sponsored Pro seats across multiple members when deleting an organization",
+	async () => {
+		await withTestDatabase(async (db) => {
+			database = db;
+			const owner = User.UserId.make(nanoId());
+			const otherPaidOwner = User.UserId.make(nanoId());
+			const sponsoredOwner = User.UserId.make(nanoId());
+			const clearedUser = User.UserId.make(nanoId());
+			const reassignedUser = User.UserId.make(nanoId());
+			const sponsoredUser = User.UserId.make(nanoId());
+			const target = Organisation.OrganisationId.make(nanoId());
+			const otherPaidOrg = Organisation.OrganisationId.make(nanoId());
+			const sponsoredOrg = Organisation.OrganisationId.make(nanoId());
+
+			await db.insert(Db.users).values([
+				{
+					id: owner,
+					email: `${owner}@example.com`,
+					stripeSubscriptionId: "sub_deleted",
+					activeOrganizationId: target,
+					defaultOrgId: target,
+				},
+				{
+					id: otherPaidOwner,
+					email: `${otherPaidOwner}@example.com`,
+					stripeSubscriptionId: "sub_other_paid",
+					activeOrganizationId: otherPaidOrg,
+					defaultOrgId: otherPaidOrg,
+				},
+				{
+					id: sponsoredOwner,
+					email: `${sponsoredOwner}@example.com`,
+					activeOrganizationId: sponsoredOrg,
+					defaultOrgId: sponsoredOrg,
+				},
+				{
+					id: clearedUser,
+					email: `${clearedUser}@example.com`,
+					thirdPartyStripeSubscriptionId: "sub_deleted",
+					activeOrganizationId: target,
+					defaultOrgId: target,
+				},
+				{
+					id: reassignedUser,
+					email: `${reassignedUser}@example.com`,
+					thirdPartyStripeSubscriptionId: "sub_deleted",
+					activeOrganizationId: target,
+					defaultOrgId: target,
+				},
+				{
+					id: sponsoredUser,
+					email: `${sponsoredUser}@example.com`,
+					thirdPartyStripeSubscriptionId: "sub_manager",
+					activeOrganizationId: target,
+					defaultOrgId: target,
+				},
+			]);
+
+			await db.insert(Db.organizations).values([
+				{ id: target, ownerId: owner, name: "Target" },
+				{ id: otherPaidOrg, ownerId: otherPaidOwner, name: "Other Paid" },
+				{ id: sponsoredOrg, ownerId: sponsoredOwner, name: "Sponsored" },
+			]);
+
+			await db.insert(Db.organizationMembers).values([
+				{
+					id: nanoId(),
+					organizationId: target,
+					userId: clearedUser,
+					role: "member",
+					hasProSeat: true,
+				},
+				{
+					id: nanoId(),
+					organizationId: target,
+					userId: reassignedUser,
+					role: "member",
+					hasProSeat: true,
+				},
+				{
+					id: nanoId(),
+					organizationId: target,
+					userId: sponsoredUser,
+					role: "member",
+					hasProSeat: true,
+				},
+				{
+					id: nanoId(),
+					organizationId: otherPaidOrg,
+					userId: reassignedUser,
+					role: "member",
+					hasProSeat: true,
+				},
+				{
+					id: nanoId(),
+					organizationId: sponsoredOrg,
+					userId: sponsoredUser,
+					role: "member",
+					hasProSeat: true,
+				},
+			]);
+
+			expect(await deleteOrganization(target, owner)).toMatchObject({
+				_tag: "Right",
+			});
+
+			const rows = await db
+				.select({
+					id: Db.users.id,
+					thirdPartyStripeSubscriptionId:
+						Db.users.thirdPartyStripeSubscriptionId,
+				})
+				.from(Db.users)
+				.where(
+					inArray(Db.users.id, [clearedUser, reassignedUser, sponsoredUser]),
+				);
+			const byId = new Map(
+				rows.map((row) => [row.id, row.thirdPartyStripeSubscriptionId]),
+			);
+			expect(byId.get(clearedUser)).toBeNull();
+			expect(byId.get(reassignedUser)).toBe("sub_other_paid");
+			expect(byId.get(sponsoredUser)).toBe("sub_manager");
+		});
+	},
+);

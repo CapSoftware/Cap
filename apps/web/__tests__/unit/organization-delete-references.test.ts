@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	begin: vi.fn(),
 	listObjects: vi.fn(),
 	selectRows: [] as unknown[][],
+	selectLog: [] as { locked: boolean }[],
 	updates: [] as { values: Record<string, unknown>; condition: SQL }[],
 }));
 
@@ -21,15 +22,21 @@ vi.mock("../../../../packages/web-backend/src/Database", async () => {
 	const { Effect } = await import("effect");
 	const { DatabaseError } = await import("@cap/web-domain");
 	function select() {
+		const entry = { locked: false };
+		mocks.selectLog.push(entry);
 		const query = Object.assign(
 			Promise.resolve(mocks.selectRows.shift() ?? []),
 			{
 				from: () => query,
+				innerJoin: () => query,
 				leftJoin: () => query,
 				where: () => query,
 				orderBy: () => query,
 				limit: () => query,
-				for: () => query,
+				for: () => {
+					entry.locked = true;
+					return query;
+				},
 			},
 		);
 		return query;
@@ -153,6 +160,7 @@ describe("organization deletion references", () => {
 	beforeEach(() => {
 		mocks.begin.mockReset();
 		mocks.listObjects.mockClear();
+		mocks.selectLog = [];
 		mocks.updates = [];
 	});
 
@@ -230,5 +238,78 @@ describe("organization deletion references", () => {
 				Object.values(values).every((value) => value === ""),
 			),
 		).toBe(true);
+	});
+
+	it("locks all Pro-seated user rows before the transaction's first plain read", async () => {
+		mocks.selectRows = [
+			[{ id: deletedOrgId, ownerId: "owner" }],
+			[],
+			[
+				{ userId: "user-b", hasProSeat: true },
+				{ userId: "user-a", hasProSeat: true },
+				{ userId: "user-c", hasProSeat: true },
+			],
+			[{ id: "user-a" }, { id: "user-b" }, { id: "user-c" }],
+			[
+				{ userId: "user-b", stripeSubscriptionId: "sub_other" },
+				{ userId: "user-c", stripeSubscriptionId: null },
+			],
+			[],
+			[],
+			[],
+			[],
+			[],
+			[],
+		];
+
+		await Effect.runPromise(
+			Effect.flatMap(Organisations, (organizations) =>
+				organizations.softDelete(deletedOrgId),
+			).pipe(
+				Effect.provide(
+					Organisations.Default.pipe(
+						Layer.provide(
+							Layer.mergeAll(
+								Database.Default,
+								ImageUploads.Default,
+								OrganisationsPolicy.Default,
+								S3Buckets.Default,
+								Tinybird.Default,
+							),
+						),
+					),
+				),
+				Effect.provideService(CurrentUser, {
+					id: User.UserId.make("owner"),
+					email: "owner@example.com",
+					activeOrganizationId: deletedOrgId,
+					iconUrlOrKey: Option.none(),
+				}),
+			),
+		);
+
+		// First 2 selects happen outside the transaction (org lookup + video lookup).
+		const txSelects = mocks.selectLog.slice(2);
+		const firstPlainIndex = txSelects.findIndex((entry) => !entry.locked);
+		const lastLockedIndex = txSelects.findLastIndex((entry) => entry.locked);
+		expect(firstPlainIndex).toBeGreaterThan(0);
+		expect(lastLockedIndex).toBeLessThan(firstPlainIndex);
+
+		const proUpdates = mocks.updates.filter(
+			({ values }) => "thirdPartyStripeSubscriptionId" in values,
+		);
+		expect(proUpdates).toHaveLength(2);
+		const cleared = proUpdates.find(
+			({ values }) => values.thirdPartyStripeSubscriptionId === null,
+		);
+		const reassigned = proUpdates.find(
+			({ values }) => values.thirdPartyStripeSubscriptionId === "sub_other",
+		);
+		expect(
+			cleared && new MySqlDialect().sqlToQuery(cleared.condition).params,
+		).toEqual(["user-a"]);
+		expect(
+			reassigned && new MySqlDialect().sqlToQuery(reassigned.condition).params,
+		).toEqual(["user-b"]);
 	});
 });
