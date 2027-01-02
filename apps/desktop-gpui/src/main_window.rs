@@ -1611,6 +1611,74 @@ impl<T> LinkStartSlot<T> {
     }
 }
 
+enum MicrophoneCheck {
+    Start(recording::StartConfig),
+    Warn(recording::StartConfig),
+}
+
+pub(crate) enum MicrophoneProbe {
+    Unchecked,
+    Available(String),
+    ConfirmedWithout,
+}
+
+fn matching_microphone_preview(
+    selected: Option<&str>,
+    preview: Option<&str>,
+    ready: Option<feeds::InputReady>,
+) -> Option<feeds::InputReady> {
+    if selected.is_none() || selected != preview {
+        return None;
+    }
+    ready.filter(|ready| !ready.peek().is_some_and(Result::is_err))
+}
+
+pub(crate) fn refresh_recording_microphone(config: &mut recording::StartConfig, feeds: &Feeds) {
+    // Prompts can reopen an exclusive mic, and Settings can park it again during Wayland preflight.
+    if feeds.mic_input_released() {
+        config.mic_feed = None;
+        config.input_readiness.microphone = None;
+    } else if let Some(ready) = matching_microphone_preview(
+        config.microphone.as_deref(),
+        feeds.microphone.as_deref(),
+        feeds.input_readiness().microphone,
+    ) && let Some(actor) = feeds.mic_actor()
+    {
+        config.mic_feed = Some(actor);
+        config.input_readiness.microphone = Some(ready);
+    }
+}
+
+fn check_microphone(
+    mut config: recording::StartConfig,
+    microphones: &[MicrophoneOption],
+    probe: MicrophoneProbe,
+    turned_off: bool,
+) -> MicrophoneCheck {
+    match probe {
+        MicrophoneProbe::ConfirmedWithout => {
+            config.microphone = None;
+            config.mic_feed = None;
+            config.input_readiness.microphone = None;
+        }
+        MicrophoneProbe::Available(name) if config.microphone.as_ref() == Some(&name) => {
+            config.input_readiness.microphone = matching_microphone_preview(
+                config.microphone.as_deref(),
+                Some(&name),
+                config.input_readiness.microphone.take(),
+            );
+            if config.input_readiness.microphone.is_none() {
+                config.mic_feed = None;
+            }
+        }
+        _ if should_confirm_microphone(config.microphone.as_deref(), microphones, turned_off) => {
+            return MicrophoneCheck::Warn(config);
+        }
+        _ => {}
+    }
+    MicrophoneCheck::Start(config)
+}
+
 pub struct MainWindow {
     pub(crate) theme: Theme,
     mode: Mode,
@@ -3525,17 +3593,24 @@ impl MainWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_recording_as(target, excluded_windows, None, cx);
+        self.start_recording_as(
+            target,
+            excluded_windows,
+            None,
+            MicrophoneProbe::Unchecked,
+            cx,
+        );
     }
 
-    pub fn start_recording_in_mode(
+    pub(crate) fn start_recording_in_mode(
         &mut self,
         target: ScreenCaptureTarget,
         mode: Mode,
+        probe: MicrophoneProbe,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_recording_as(target, Vec::new(), Some(mode), cx);
+        self.start_recording_as(target, Vec::new(), Some(mode), probe, cx);
     }
 
     fn start_recording_as(
@@ -3543,6 +3618,7 @@ impl MainWindow {
         target: ScreenCaptureTarget,
         excluded_windows: Vec<scap_targets::WindowId>,
         requested: Option<Mode>,
+        probe: MicrophoneProbe,
         cx: &mut Context<Self>,
     ) {
         if self.session.read(cx).phase != Phase::Idle || self.checking_storage {
@@ -3645,54 +3721,78 @@ impl MainWindow {
             tracing::warn!("saving the last recording target failed");
         }
 
-        self.start_recording_config(config, cx);
+        if let Some(permit) = self.prepare_recording_start(cx) {
+            self.start_after_microphone_check(config, permit, probe, cx);
+        }
     }
 
-    pub(crate) fn start_recording_config(
+    fn report_devices_not_ready(&self, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            session.error = Some(tr::main::error::devices_not_ready().into());
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn can_prompt_for_microphone(&self, cx: &mut Context<Self>) -> bool {
+        if self.session.read(cx).phase != Phase::Idle
+            || app_windows::clean_capture_owned(cx)
+            || self.checking_storage
+            || self.deep_link_start.is_some()
+        {
+            return false;
+        }
+        if self.device_format_pending.is_some() {
+            self.report_devices_not_ready(cx);
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn prepare_recording_start(
         &mut self,
-        config: recording::StartConfig,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<RecordingStartPermit> {
         if self.enumerating
             || self.device_format_pending.is_some()
             || self.pending_device_restore.camera_id.is_some()
             || self.pending_device_restore.microphone_name.is_some()
         {
-            self.session.update(cx, |session, cx| {
-                session.error = Some(tr::main::error::devices_not_ready().into());
-                cx.notify();
-            });
-            return;
+            self.report_devices_not_ready(cx);
+            return None;
         }
-        let Ok(permit) = self.prepare_deep_link_start(cx) else {
-            return;
-        };
-        self.start_after_microphone_check(config, permit, cx);
+        self.prepare_deep_link_start(cx).ok()
     }
 
     fn start_after_microphone_check(
         &mut self,
         config: recording::StartConfig,
         permit: RecordingStartPermit,
+        probe: MicrophoneProbe,
         cx: &mut Context<Self>,
     ) {
-        if should_confirm_microphone(
-            config.microphone.as_deref(),
+        match check_microphone(
+            config,
             &self.devices.microphones,
+            probe,
             crate::store::recording_microphone_off(),
-        ) && crate::store::GeneralSettings::load().confirm_without_microphone
-        {
-            self.microphone_warning = Some(MicrophoneWarning {
-                config,
-                permit,
-                dont_show_again: false,
-                error: None,
-            });
-            cx.defer(app_windows::show_main_window);
-            cx.notify();
-            return;
+        ) {
+            MicrophoneCheck::Warn(config)
+                if crate::store::GeneralSettings::load().confirm_without_microphone =>
+            {
+                self.microphone_warning = Some(MicrophoneWarning {
+                    config,
+                    permit,
+                    dont_show_again: false,
+                    error: None,
+                });
+                cx.defer(app_windows::show_main_window);
+                cx.notify();
+            }
+            MicrophoneCheck::Start(config) | MicrophoneCheck::Warn(config) => {
+                self.check_upload_before_start(config, permit, cx);
+            }
         }
-        self.check_upload_before_start(config, permit, cx);
     }
 
     pub(crate) fn prepare_deep_link_start(
@@ -3755,7 +3855,9 @@ impl MainWindow {
             return;
         }
         match link_start_devices(self.enumerating, self.device_format_pending.is_some()) {
-            LinkStartDevices::Ready => self.start_after_microphone_check(config, permit, cx),
+            LinkStartDevices::Ready => {
+                self.start_after_microphone_check(config, permit, MicrophoneProbe::Unchecked, cx)
+            }
             LinkStartDevices::Wait => self.queue_link_start(config, permit, cx),
             LinkStartDevices::NotReady => self.refuse_link_start(&permit, cx),
         }
@@ -3795,12 +3897,8 @@ impl MainWindow {
 
     fn refuse_link_start(&mut self, permit: &RecordingStartPermit, cx: &mut Context<Self>) {
         self.finish_recording_start(permit);
-        self.session.update(cx, |session, cx| {
-            session.error = Some(tr::main::error::devices_not_ready().into());
-            cx.notify();
-        });
+        self.report_devices_not_ready(cx);
         cx.defer(app_windows::show_main_window);
-        cx.notify();
     }
 
     fn recording_start_is_current(
@@ -3871,6 +3969,20 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         use crate::settings_window::instant_resolution_label;
+        if config.target.is_audio_only() && config.microphone.is_none() && !config.system_audio {
+            self.finish_recording_start(&permit);
+            self.session.update(cx, |session, cx| {
+                session.error = Some(tr::main::error::audio_only_needs_audio().into());
+                cx.notify();
+            });
+            if self.session.read(cx).editor_recording_target().is_some() {
+                cx.defer(app_windows::abort_editor_recording_flow);
+            } else {
+                cx.defer(app_windows::restore_arranged_windows_if_idle);
+            }
+            cx.notify();
+            return;
+        }
         let suggestion = config.instant_resolution_check().and_then(|check| {
             Some((
                 instant_resolution_label(check.prompt.resolution)?,
@@ -11091,6 +11203,169 @@ mod remembered_device_tests {
             Some("Remembered microphone")
         );
         assert!(take_pending_recording_inputs(&mut pending, false, false).is_none());
+    }
+
+    fn start_config(microphone: Option<&str>) -> recording::StartConfig {
+        recording::StartConfig {
+            mode: recording::RecordingMode::Studio,
+            instant_account: None,
+            instant_resolution_choice: None,
+            target: ScreenCaptureTarget::Display {
+                id: "1".parse().unwrap(),
+            },
+            microphone: microphone.map(str::to_string),
+            camera: None,
+            device_settings: crate::store::RecordingDeviceSettings::default(),
+            input_readiness: crate::feeds::InputReadiness::default(),
+            system_audio: false,
+            excluded_windows: Vec::new(),
+            camera_feed: None,
+            mic_feed: None,
+            mic_meter: None,
+            camera_picture: None,
+            #[cfg(target_os = "linux")]
+            linux_instant_picture: None,
+            #[cfg(target_os = "linux")]
+            linux_instant_camera: None,
+            start_gate: None,
+        }
+    }
+
+    #[test]
+    fn a_successful_shortcut_probe_only_applies_to_its_selection_and_start() {
+        let probe = || MicrophoneProbe::Available("Desk".into());
+        let MicrophoneCheck::Start(config) =
+            check_microphone(start_config(Some("Desk")), &[], probe(), false)
+        else {
+            panic!("the live microphone was missing from the launch snapshot");
+        };
+        assert_eq!(config.microphone.as_deref(), Some("Desk"));
+        assert!(matches!(
+            check_microphone(config, &[], MicrophoneProbe::Unchecked, false),
+            MicrophoneCheck::Warn(_)
+        ));
+        assert!(matches!(
+            check_microphone(start_config(Some("Other")), &[], probe(), false),
+            MicrophoneCheck::Warn(_)
+        ));
+    }
+
+    #[test]
+    fn a_reconnected_microphone_uses_a_recording_feed_after_preview_failure() {
+        use futures_util::FutureExt as _;
+        let mut config = start_config(Some("Desk"));
+        let failed: crate::feeds::InputReady =
+            std::future::ready(Err("unplugged".into())).boxed().shared();
+        assert!(matches!(failed.clone().now_or_never(), Some(Err(_))));
+        config.input_readiness.microphone = Some(failed);
+        let MicrophoneCheck::Start(config) = check_microphone(
+            config,
+            &[],
+            MicrophoneProbe::Available("Desk".into()),
+            false,
+        ) else {
+            panic!("the shortcut already found the reconnected microphone");
+        };
+        assert_eq!(config.microphone.as_deref(), Some("Desk"));
+        assert!(config.input_readiness.microphone.is_none());
+        assert!(config.mic_feed.is_none());
+    }
+
+    #[test]
+    fn a_start_prompt_can_only_reuse_the_selected_microphone_preview() {
+        use futures_util::FutureExt as _;
+
+        let pending: feeds::InputReady = std::future::pending().boxed().shared();
+        let preview =
+            |selected| matching_microphone_preview(selected, Some("Desk"), Some(pending.clone()));
+        assert!(preview(Some("Desk")).unwrap().ptr_eq(&pending));
+        assert!(preview(Some("Other")).is_none());
+        assert!(preview(None).is_none());
+
+        let ready: feeds::InputReady = std::future::ready(Ok(Default::default())).boxed().shared();
+        assert!(matches!(ready.clone().now_or_never(), Some(Ok(_))));
+        assert!(matching_microphone_preview(Some("Desk"), Some("Desk"), Some(ready)).is_some());
+        assert!(matching_microphone_preview(Some("Desk"), Some("Desk"), None).is_none());
+    }
+
+    #[test]
+    fn a_shortcut_keeps_the_pending_microphone_setup() {
+        use futures_util::FutureExt as _;
+        let mut config = start_config(Some("Desk"));
+        config.input_readiness.microphone = Some(std::future::pending().boxed().shared());
+        let MicrophoneCheck::Start(config) = check_microphone(
+            config,
+            &[],
+            MicrophoneProbe::Available("Desk".into()),
+            false,
+        ) else {
+            panic!("the live probe should allow the selected microphone");
+        };
+        assert!(config.input_readiness.microphone.is_some());
+    }
+
+    #[gpui::test]
+    fn parking_a_preview_during_preflight_discards_its_pending_setup(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures_util::FutureExt as _;
+
+        cx.update(|cx| {
+            let feeds = Feeds::init(cx);
+            let mut config = start_config(Some("Desk"));
+            config.input_readiness.microphone = Some(std::future::pending().boxed().shared());
+            feeds.update(cx, |feeds, cx| {
+                feeds.microphone = config.microphone.clone();
+                feeds.release_inputs(cx);
+            });
+
+            refresh_recording_microphone(&mut config, feeds.read(cx));
+            assert_eq!(config.microphone.as_deref(), Some("Desk"));
+            assert!(config.input_readiness.microphone.is_none());
+            assert!(config.mic_feed.is_none());
+        });
+    }
+
+    #[test]
+    fn a_start_confirmed_without_microphone_does_not_warn_again() {
+        use futures_util::FutureExt as _;
+        let microphones = [MicrophoneOption {
+            name: "Desk".into(),
+            sample_rate: Some(48000),
+            channels: Some(1),
+        }];
+        for microphone in [None, Some("Unplugged")] {
+            assert!(matches!(
+                check_microphone(
+                    start_config(microphone),
+                    &microphones,
+                    MicrophoneProbe::Unchecked,
+                    false
+                ),
+                MicrophoneCheck::Warn(_)
+            ));
+            let mut config = start_config(microphone);
+            config.input_readiness.microphone = Some(std::future::pending().boxed().shared());
+            let MicrophoneCheck::Start(config) = check_microphone(
+                config,
+                &microphones,
+                MicrophoneProbe::ConfirmedWithout,
+                false,
+            ) else {
+                panic!("a confirmed start without {microphone:?} warned again");
+            };
+            assert!(config.microphone.is_none());
+            assert!(config.input_readiness.microphone.is_none());
+        }
+        let MicrophoneCheck::Start(config) = check_microphone(
+            start_config(Some("Desk")),
+            &microphones,
+            MicrophoneProbe::Unchecked,
+            false,
+        ) else {
+            panic!("a connected microphone warned");
+        };
+        assert_eq!(config.microphone.as_deref(), Some("Desk"));
     }
 }
 

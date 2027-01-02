@@ -7491,6 +7491,10 @@ fn begin_recording_after_preflight(config: StartConfig, cx: &mut App) {
     // the frame on any start that never got a bar.
     put_main_window_away_for_recording(cx);
 
+    crate::main_window::refresh_recording_microphone(
+        &mut config,
+        crate::feeds::Feeds::global(cx).read(cx),
+    );
     let config = StartConfig {
         excluded_windows: excluded,
         ..config
