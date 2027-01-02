@@ -3712,7 +3712,8 @@ fn any_display_contains(x: f64, y: f64, capture_scale: f64) -> bool {
 /// the preferred monitor when the point is still on a monitor of that name,
 /// else the global `cameraWindowPosition` on the preferred monitor; with no
 /// monitor name, the global position validated against its recorded display
-/// (or any screen).
+/// (or any screen). Entries from earlier names come last, because a name
+/// changes with an update or when a monitor of the same model is unplugged.
 fn saved_position(preferred: &scap_targets::Display, capture_scale: f64) -> Option<(f64, f64)> {
     let settings = store::store_section(store::GENERAL_SETTINGS);
     let parse = |value: &Value| serde_json::from_value::<StoredWindowPosition>(value.clone()).ok();
@@ -3727,6 +3728,19 @@ fn saved_position(preferred: &scap_targets::Display, capture_scale: f64) -> Opti
             .filter(|pos| position_on_monitor_name(&name, pos.x, pos.y, capture_scale))
             .or_else(|| {
                 global.filter(|pos| position_on_monitor_name(&name, pos.x, pos.y, capture_scale))
+            })
+            .or_else(|| {
+                let map = settings
+                    .get("cameraWindowPositionsByMonitorName")?
+                    .as_object()?;
+                std::iter::once(&name)
+                    .chain(&preferred.previous_name())
+                    .flat_map(|earlier| {
+                        map.iter()
+                            .filter(move |(saved, _)| scap_targets::same_model(saved, earlier))
+                    })
+                    .filter_map(|(_, value)| parse(value))
+                    .find(|pos| position_on_monitor_name(&name, pos.x, pos.y, capture_scale))
             }),
         None => global.filter(|pos| match &pos.display_id {
             Some(id) => scap_targets::Display::from_id(id)

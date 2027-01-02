@@ -733,6 +733,21 @@ pub fn list_displays() -> Vec<(CaptureDisplay, Display)> {
         .collect()
 }
 
+/// Links can still use a name that a display had earlier. If several displays had it, any choice
+/// could record the wrong screen, so there is no result.
+pub fn find_display(name: &str) -> Option<CaptureDisplay> {
+    let displays = list_displays();
+    let now = displays.iter().find(|(display, _)| display.name == name);
+    let mut earlier = displays.iter().filter(|(display, target)| {
+        scap_targets::same_model(&display.name, name)
+            || target
+                .previous_name()
+                .is_some_and(|previous| scap_targets::same_model(&previous, name))
+    });
+    let only_earlier = earlier.next().filter(|_| earlier.next().is_none());
+    now.or(only_earlier).map(|(display, _)| display.clone())
+}
+
 // NSFloatingWindowLevel is 3; Stay On Top moves Simulator windows to this level.
 #[cfg(target_os = "macos")]
 const MACOS_FLOATING_WINDOW_LEVEL: i32 = 3;
@@ -841,6 +856,32 @@ fn list_windows_inner(_include_accessory_panels: bool) -> Vec<(CaptureWindow, Wi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn displays_are_found_by_their_name_or_by_a_previous_one_that_only_they_had() {
+        let displays = list_displays();
+        let found = |name: &str| find_display(name).map(|display| display.id);
+        for (display, target) in &displays {
+            assert_eq!(found(&display.name), Some(display.id.clone()));
+            let Some(previous) = target.previous_name() else {
+                continue;
+            };
+            if displays.iter().any(|(other, _)| other.name == previous) {
+                continue;
+            }
+            let had_it = displays
+                .iter()
+                .filter(|(_, other)| other.previous_name().as_ref() == Some(&previous))
+                .count();
+            assert_eq!(
+                found(&previous),
+                (had_it == 1).then(|| display.id.clone()),
+                "{previous}"
+            );
+        }
+        assert_eq!(found("No such monitor"), None);
+    }
 
     #[test]
     fn capture_rate_follows_the_display_up_to_the_studio_ceiling() {

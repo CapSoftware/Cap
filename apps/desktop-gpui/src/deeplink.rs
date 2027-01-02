@@ -810,13 +810,14 @@ impl DeepLinkAction {
             } => {
                 // The name -> target resolution, verbatim from
                 // `deeplink_actions.rs:200-231`.
-                let target_label = capture_mode_label(&capture_mode);
+                let mut target_label = capture_mode_label(&capture_mode);
                 let capture_target: ScreenCaptureTarget = match capture_mode {
-                    CaptureMode::Screen(name) => cap_recording::screen_capture::list_displays()
-                        .into_iter()
-                        .find(|(s, _)| s.name == name)
-                        .map(|(s, _)| ScreenCaptureTarget::Display { id: s.id })
-                        .ok_or(format!("No screen with name \"{}\"", name))?,
+                    CaptureMode::Screen(name) => {
+                        let screen = cap_recording::screen_capture::find_display(&name)
+                            .ok_or(format!("No screen with name \"{}\"", name))?;
+                        target_label = screen.name;
+                        ScreenCaptureTarget::Display { id: screen.id }
+                    }
                     CaptureMode::Window(name) => cap_recording::screen_capture::list_windows()
                         .into_iter()
                         .find(|(w, _)| w.name == name)
@@ -827,13 +828,11 @@ impl DeepLinkAction {
                         if area.width <= 0.0 || area.height <= 0.0 {
                             return Err("Area width and height must be positive".to_string());
                         }
-                        let screen = cap_recording::screen_capture::list_displays()
-                            .into_iter()
-                            .find(|(display, _)| display.name == area.screen)
-                            .map(|(display, _)| display.id)
+                        let screen = cap_recording::screen_capture::find_display(&area.screen)
                             .ok_or(format!("No screen with name \"{}\"", area.screen))?;
+                        target_label = screen.name;
                         ScreenCaptureTarget::Area {
-                            screen,
+                            screen: screen.id,
                             bounds: scap_targets::bounds::LogicalBounds::new(
                                 scap_targets::bounds::LogicalPosition::new(area.x, area.y),
                                 scap_targets::bounds::LogicalSize::new(area.width, area.height),

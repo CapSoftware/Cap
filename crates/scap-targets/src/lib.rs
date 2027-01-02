@@ -5,7 +5,7 @@ use bounds::*;
 pub use platform::{DisplayIdImpl, DisplayImpl, WindowIdImpl, WindowImpl};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::str::FromStr;
+use std::{num::NonZeroU32, str::FromStr};
 
 use crate::bounds::{LogicalPosition, LogicalSize};
 
@@ -41,6 +41,19 @@ impl Display {
         self.0.name()
     }
 
+    /// The name older versions of Cap gave this display. Saved links and settings can still use it.
+    pub fn previous_name(&self) -> Option<String> {
+        #[cfg(target_os = "windows")]
+        {
+            self.0.previous_name()
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            None
+        }
+    }
+
     pub fn physical_size(&self) -> Option<PhysicalSize> {
         self.0.physical_size()
     }
@@ -64,6 +77,16 @@ impl Display {
             None
         }
     }
+}
+
+pub fn same_model(a: &str, b: &str) -> bool {
+    fn without_number(name: &str) -> &str {
+        name.strip_suffix(')')
+            .and_then(|name| name.rsplit_once(" ("))
+            .filter(|(_, number)| number.parse::<NonZeroU32>().is_ok())
+            .map_or(name, |(model, _)| model)
+    }
+    without_number(a) == without_number(b)
 }
 
 /// Geometry of the camera housing ("notch") on a built-in MacBook display, as
@@ -269,6 +292,15 @@ impl FromStr for WindowId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_of_one_model_match_with_and_without_their_number() {
+        assert!(same_model("DELL U2720Q (2)", "DELL U2720Q"));
+        assert!(same_model("DELL U2720Q", "DELL U2720Q (1)"));
+        for other in ["DELL U2720Q (0)", "DELL U2720Q (HDMI)", "DELL U2720QM"] {
+            assert!(!same_model("DELL U2720Q", other), "{other}");
+        }
+    }
 
     #[test]
     fn notch_geometry_is_within_the_display() {
