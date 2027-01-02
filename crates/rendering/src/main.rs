@@ -209,8 +209,9 @@ async fn main() -> Result<()> {
     });
 
     let mut received = None;
-    while let Some((frame, frame_number)) = rx.recv().await {
-        if frame_number >= target_frame {
+    while let Some((frame, _)) = rx.recv().await {
+        if frame.frame_number >= target_frame {
+            let frame_number = frame.frame_number;
             received = Some((frame, frame_number));
             break;
         }
