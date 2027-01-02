@@ -128,7 +128,7 @@ impl Frames {
         let len = (SAMPLE_RATE * frame_ms / 1000) as usize;
         let frames = |ms: u32| (ms / frame_ms) as usize;
         let max_segment = frames(config.max_segment_ms).max(10);
-        let cut_window = frames(config.cut_window_ms).max(1);
+        let cut_window = frames(config.cut_window_ms).clamp(1, max_segment / 2);
         let cut_search = frames(config.cut_search_ms).clamp(cut_window, max_segment / 2);
         Self {
             len,

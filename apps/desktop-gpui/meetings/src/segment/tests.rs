@@ -375,3 +375,26 @@ fn microphone_segments_are_cut_at_18_seconds() {
     assert!(long(&default) > 18_000 && long(&default) <= 25_000, "longest default segment {} ms", long(&default));
     assert_exact(&signal, &mic);
 }
+
+#[test]
+fn oversized_cut_windows_still_split_continuous_speech() {
+    let mut signal = bed(3000, -70.0, 15);
+    add_speech(&mut signal, 500, 2500, -20.0, None);
+    let config = SegmenterConfig {
+        max_segment_ms: 800,
+        cut_search_ms: 200,
+        cut_window_ms: u32::MAX,
+        ..Default::default()
+    };
+    let expected = run_with(
+        SegmenterConfig {
+            cut_window_ms: 400,
+            ..config.clone()
+        },
+        &signal,
+    );
+    let actual = run_with(config, &signal);
+    assert!(actual.len() > 1);
+    assert_eq!(actual, expected);
+    assert_exact(&signal, &actual);
+}
