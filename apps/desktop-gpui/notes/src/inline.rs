@@ -655,7 +655,7 @@ fn trim_ws(s: &str) -> &str {
 pub(crate) fn exportable_spans(text: &str, spans: &[Span]) -> Vec<Span> {
     let mut out: Vec<Span> = spans
         .iter()
-        .filter(|span| !matches!(span.mark, Mark::Unknown { .. }))
+        .filter(|span| !matches!(span.mark, Mark::Speaker { .. } | Mark::Unknown { .. }))
         .cloned()
         .collect();
     normalize_spans(text, &mut out);

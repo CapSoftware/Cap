@@ -1202,7 +1202,7 @@ impl Pane {
                 .document()
                 .blocks
                 .iter()
-                .any(|b| !cap_notes::token_ranges(&b.text, &token).is_empty());
+                .any(|b| !b.speaker_ranges(&token).is_empty());
             if names_it {
                 self.rename_echo += 1;
                 self.enhanced

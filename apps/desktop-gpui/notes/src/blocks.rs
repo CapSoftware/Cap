@@ -238,7 +238,7 @@ impl Editor {
         }
         if deeper {
             self.begin();
-            let at = self.delete_between(start, end);
+            let at = self.remove_for_insert(start, end);
             let marks = self.block(at.block).insertion_marks(at.offset);
             let caret = self.insert_inline(at, "\t", &marks);
             self.selection = Selection::caret(caret);
@@ -328,7 +328,7 @@ impl Editor {
     pub fn insert_rule(&mut self) -> Change {
         self.begin();
         let (start, end) = self.ordered();
-        let at = self.delete_between(start, end);
+        let at = self.remove_for_insert(start, end);
         let block = self.block(at.block).clone();
         let mut rule = self.new_block(BlockKind::Rule, 0);
         if block.text.is_empty() && !block.kind.is_code() && !block.kind.is_rule() {

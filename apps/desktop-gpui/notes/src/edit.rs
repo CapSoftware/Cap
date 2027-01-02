@@ -44,7 +44,15 @@ impl Editor {
         block
     }
 
-    pub(crate) fn delete_between(&mut self, start: Pos, end: Pos) -> Pos {
+    fn delete_between(&mut self, start: Pos, end: Pos) -> Pos {
+        self.remove_between(start, end, true)
+    }
+
+    pub(crate) fn remove_for_insert(&mut self, start: Pos, end: Pos) -> Pos {
+        self.remove_between(start, end, false)
+    }
+
+    fn remove_between(&mut self, start: Pos, end: Pos, join: bool) -> Pos {
         let start = self.clamp_pos(start);
         let end = self.clamp_pos(end);
         let (start, end) = (start.min(end), start.max(end));
@@ -53,7 +61,10 @@ impl Editor {
         }
         if start.block == end.block {
             let mut block = self.block(start.block).clone();
-            block.delete_text(start.offset..end.offset);
+            block.replace_marked_text(start.offset..end.offset, "", &MarkSet::new());
+            if join {
+                block.invalidate_speaker_join(start.offset);
+            }
             self.replace_block(start.block, block);
             return start;
         }
@@ -81,13 +92,15 @@ impl Editor {
             self.splice(range, vec![head, tail]);
         } else {
             head.append(&tail_text, &tail_spans);
+            if join {
+                head.invalidate_speaker_join(start.offset);
+            }
             self.splice(range, vec![head]);
         }
         start
     }
 
     pub(crate) fn insert_inline(&mut self, at: Pos, text: &str, marks: &MarkSet) -> Pos {
-        let at = self.clamp_pos(at);
         let mut block = self.block(at.block).clone();
         if block.kind.is_rule() {
             let mut paragraph = self.empty_paragraph();
@@ -102,7 +115,6 @@ impl Editor {
     }
 
     pub(crate) fn insert_lines(&mut self, at: Pos, text: &str, marks: &MarkSet) -> Pos {
-        let at = self.clamp_pos(at);
         let target = self.block(at.block).clone();
         if target.kind.is_code() || !text.contains('\n') {
             return self.insert_inline(at, text, marks);
@@ -144,7 +156,6 @@ impl Editor {
         mut fragment: Vec<Block>,
         shift_lists: bool,
     ) -> Pos {
-        let at = self.clamp_pos(at);
         if fragment.is_empty() {
             return at;
         }
@@ -187,6 +198,7 @@ impl Editor {
                     }
                 }
                 left.append(&first.text, &first.spans);
+                left.invalidate_speaker_join(at.offset);
                 out.push(left);
             } else {
                 if !left.text.is_empty() {
@@ -200,6 +212,7 @@ impl Editor {
         let mut caret = Pos::new(at.block + last_index, out[last_index].len());
         if textual(&out[last_index]) {
             out[last_index].append(&tail_text, &tail_spans);
+            out[last_index].invalidate_speaker_join(caret.offset);
         } else {
             let last_is_rule = out[last_index].kind.is_rule();
             if !tail_text.is_empty() || last_is_rule {
@@ -246,7 +259,7 @@ impl Editor {
         let at = if collapsed {
             start
         } else {
-            self.delete_between(start, end)
+            self.remove_for_insert(start, end)
         };
         let explicit = self.pending.is_some();
         let marks = self.typed_marks(at);
@@ -323,9 +336,7 @@ impl Editor {
             RuleEdit::Replace { range, with } => {
                 let marks = block.marks_at(range.start);
                 let removed = range.len();
-                let start = range.start;
-                block.delete_text(range);
-                block.insert_text_at(start, &with, &marks);
+                block.replace_text(range, &with, &marks);
                 self.replace_block(caret.block, block);
                 let offset = caret.offset.saturating_sub(removed) + with.len();
                 self.selection = Selection::caret(Pos::new(caret.block, offset));
@@ -343,7 +354,7 @@ impl Editor {
         self.begin();
         let (start, end) = self.ordered();
         let collapsed = start == end;
-        let at = self.delete_between(start, end);
+        let at = self.remove_for_insert(start, end);
         let block = self.block(at.block).clone();
         let markdown = self.rules.markdown;
         if block.kind.is_code() {

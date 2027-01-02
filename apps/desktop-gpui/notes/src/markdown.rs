@@ -603,7 +603,7 @@ fn inline_html(out: &mut String, block: &Block) {
                     format!("<span data-mention=\"{}\">", escape_html(id)),
                     "</span>",
                 ),
-                Mark::Unknown { .. } => continue,
+                Mark::Speaker { .. } | Mark::Unknown { .. } => continue,
             };
             out.push_str(&open);
             close.push(end);

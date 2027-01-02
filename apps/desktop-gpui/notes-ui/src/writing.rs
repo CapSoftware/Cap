@@ -309,31 +309,17 @@ fn ink_lines(place: &Place, t: f32, shown: f32, ink: Hsla, out: &mut Scene) {
     }
 }
 
-/// Where `name` appears in `text` as whole words (not inside a longer
-/// word), byte ranges.
-pub(crate) fn name_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
-    let mut out = Vec::new();
-    if name.trim().is_empty() {
-        return out;
-    }
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let mut from = 0;
-    while let Some(i) = text[from..].find(name) {
-        let start = from + i;
-        let end = start + name.len();
-        let before = text[..start].chars().next_back();
-        let after = text[end..].chars().next();
-        if !word(before) && !word(after) {
-            out.push(start..end);
-        }
-        from = end;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn name_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+        cap_notes::Block {
+            text: text.to_owned(),
+            ..Default::default()
+        }
+        .speaker_ranges(name)
+    }
 
     fn place() -> Place {
         Place {
@@ -356,6 +342,21 @@ mod tests {
             vec![0..8]
         );
         assert!(name_ranges("anything", "").is_empty());
+    }
+
+    #[test]
+    fn speaker_pills_only_cover_renameable_names() {
+        for (text, name) in [
+            ("Jose\u{301} and Jose", "Jose"),
+            ("👩‍💻 and 👩", "👩"),
+            ("\u{600}١Jose and Jose", "Jose"),
+            ("team@Ana.com and @Ana", "@Ana"),
+            ("C++17 and C++", "C++"),
+        ] {
+            let start = text.len() - name.len();
+            assert_eq!(name_ranges(text, name), vec![start..text.len()]);
+        }
+        assert!(name_ranges("a   b", " ").is_empty());
     }
 
     #[test]

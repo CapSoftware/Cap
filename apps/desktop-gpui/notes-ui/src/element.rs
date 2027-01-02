@@ -936,7 +936,7 @@ impl Element for NotesElement {
                 let lh = layout.metrics.line_height;
                 let mut found = Vec::new();
                 for (name, color) in &this.people {
-                    for range in crate::writing::name_ranges(&block.text, name) {
+                    for range in block.speaker_ranges(name) {
                         let virt = layout.to_virtual(range.start)..layout.to_virtual(range.end);
                         for (x0, y0, x1, _) in layout.range_rects(virt) {
                             let bounds = rect(
