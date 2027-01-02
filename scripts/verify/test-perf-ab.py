@@ -117,10 +117,13 @@ class WorkloadGroupTests(unittest.TestCase):
         grouped = [name for names in PERF.GROUPS.values() for name in names]
         self.assertEqual(sorted(grouped), sorted(w[0] for w in PERF.WORKLOADS))
 
-    def test_the_workflow_measures_every_group(self):
-        workflow = (SCRIPT.parents[2] / ".github/workflows/perf-budget.yml").read_text()
-        for group in PERF.GROUPS:
-            self.assertIn(f"- {group}\n", workflow)
+    def test_the_planner_knows_every_group(self):
+        planner = subprocess.run(
+            [sys.executable, str(SCRIPT.parent / "plan.py"), "perf", "--all"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        groups = json.loads(planner.splitlines()[0].removeprefix("groups="))
+        self.assertEqual(sorted(groups), sorted(PERF.GROUPS))
 
 
 if __name__ == "__main__":
