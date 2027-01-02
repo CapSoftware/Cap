@@ -156,6 +156,13 @@ screenshots = "截图"
 shortcuts = "快捷键"
 transcription = "词典"
 
+[settings.nav.group]
+account_support = "账户与支持"
+advanced = "高级"
+library = "资料库"
+preferences = "偏好设置"
+workflows = "工作流"
+
 [settings.general.language]
 description = "选择 Cap 的显示语言。"
 label = "应用语言"

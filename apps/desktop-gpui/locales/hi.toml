@@ -156,6 +156,13 @@ screenshots = "स्क्रीनशॉट"
 shortcuts = "शॉर्टकट"
 transcription = "शब्दकोश"
 
+[settings.nav.group]
+account_support = "खाता और सपोर्ट"
+advanced = "एडवांस्ड"
+library = "लाइब्रेरी"
+preferences = "प्राथमिकताएँ"
+workflows = "वर्कफ़्लो"
+
 [settings.general.language]
 description = "वह भाषा चुनें जिसमें Cap दिखाई दे।"
 label = "ऐप की भाषा"

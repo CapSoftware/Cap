@@ -205,8 +205,9 @@ Everything below is real, not mocked.
   window is excluded from the capture.
 - **The settings window.** 782×775, resizable down to 780×560, on the
   `"settings"` material (radius 26) with the real traffic lights repositioned
-  to (22, 22). The sidebar lists all twelve pages; **General** is built in
-  full and writes to the same tauri-plugin-store file the shipping app uses.
+  to (22, 22). The sidebar lists all fifteen pages under five group labels;
+  **General** is built in full and writes to the same tauri-plugin-store file
+  the shipping app uses.
   See below.
 - **The mode select window.** The real 580×340 `mode-select` route — three
   cards, fixed size, opaque `bg-gray-1`, native traffic lights where AppKit
@@ -992,10 +993,14 @@ gpui expresses that as `TitlebarOptions { appears_transparent: true,
 traffic_light_position: Some(point(px(22.), px(22.))) }`, and the min size as
 `window_min_size` — no `setContentMinSize:` helper was needed.
 
-The sidebar carries all twelve entries of `settingsItems`, in order, none of
-them gated: General, Shortcuts (route `hotkeys`), CLI, Recordings,
-Screenshots, Automations, Transcription, Integrations, License, Experimental,
-Feedback, Changelog. **General** and **Recordings** are built.
+The sidebar carries fifteen pages, none of them gated, under five group labels
+that the flat `settingsItems` list does not have: Preferences (General,
+Recording quality, Shortcuts (route `hotkeys`), Image editor), Library
+(Recordings, Screenshots), Workflows (Notes (route `meetings`), Automations,
+Dictionary (route `transcription`), Integrations), Advanced (MCP & CLI,
+Experimental) and Account & support (Plan & license, Feedback, Changelog). The
+rows give up height before the list scrolls, so every page is visible at the
+default window size. **General** and **Recordings** are built.
 
 ### Meeting webhooks
 

@@ -158,6 +158,15 @@ screenshots = { text = "Screenshots", max_px = 171, size = 13 }
 shortcuts = { text = "Shortcuts", max_px = 171, size = 13 }
 transcription = { text = "Dictionary", context = "Settings sidebar item for the one list of names and terms Cap spells right." }
 
+[settings.nav.group]
+# A group label gets the sidebar's 227px less the 10px padding and its own 6px
+# inset on each side.
+account_support = { text = "Account & support", context = "Settings sidebar group label above Plan & license, Feedback and Changelog.", max_px = 195, size = 11 }
+advanced = { text = "Advanced", context = "Settings sidebar group label above MCP & CLI and Experimental.", max_px = 195, size = 11 }
+library = { text = "Library", context = "Settings sidebar group label above Recordings and Screenshots.", max_px = 195, size = 11 }
+preferences = { text = "Preferences", context = "Settings sidebar group label above General, Recording quality, Shortcuts and Image editor.", max_px = 195, size = 11 }
+workflows = { text = "Workflows", context = "Settings sidebar group label above Notes, Automations, Dictionary and Integrations.", max_px = 195, size = 11 }
+
 [settings.general.language]
 description = "Choose the language Cap is shown in."
 label = "App language"
