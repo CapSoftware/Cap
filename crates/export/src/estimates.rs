@@ -77,6 +77,44 @@ struct CachedEstimate {
 static CACHE: LazyLock<Mutex<VecDeque<CachedEstimate>>> = LazyLock::new(Mutex::default);
 static SAMPLING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
+fn cached_estimate(cache: &Mutex<VecDeque<CachedEstimate>>, key: u64) -> Option<ExportEstimates> {
+    cache
+        .lock()
+        .ok()?
+        .iter()
+        .find(|cached| cached.key == key && cached.created.elapsed() < Duration::from_secs(300))
+        .map(|cached| cached.estimate.clone())
+}
+
+enum SamplingSlot<'a> {
+    Cached(ExportEstimates),
+    Permit(tokio::sync::SemaphorePermit<'a>),
+}
+
+async fn sampling_slot<'a>(
+    sampling: &'a tokio::sync::Semaphore,
+    cache: &Mutex<VecDeque<CachedEstimate>>,
+    key: u64,
+    cancelled: impl Fn() -> bool,
+) -> Result<SamplingSlot<'a>, String> {
+    let permit = loop {
+        if cancelled() {
+            return Err("Export estimate cancelled".into());
+        }
+        tokio::select! {
+            permit = sampling.acquire() => break permit.map_err(|error| error.to_string())?,
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    };
+    if cancelled() {
+        return Err("Export estimate cancelled".into());
+    }
+    Ok(match cached_estimate(cache, key) {
+        Some(estimate) => SamplingSlot::Cached(estimate),
+        None => SamplingSlot::Permit(permit),
+    })
+}
+
 struct PreviewGuard<'a>(&'a AtomicBool);
 
 impl Drop for PreviewGuard<'_> {
@@ -198,12 +236,8 @@ async fn estimate(
     }
     let total_frames = (duration * f64::from(settings.fps())).ceil() as u32;
     let key = estimate_key(&editor.project_path, &mut project, &settings, turbo)?;
-    if let Ok(cache) = CACHE.lock()
-        && let Some(cached) = cache
-            .iter()
-            .find(|cached| cached.key == key && cached.created.elapsed() < Duration::from_secs(300))
-    {
-        return Ok(cached.estimate.clone());
+    if let Some(estimate) = cached_estimate(&CACHE, key) {
+        return Ok(estimate);
     }
     let studio_meta = editor
         .meta()
@@ -214,18 +248,14 @@ async fn estimate(
     } else {
         0.0
     };
-    let _sampling = loop {
-        if cancel.load(Ordering::Acquire) || editor.export_active.load(Ordering::Acquire) {
-            return Err("Export estimate cancelled".into());
-        }
-        tokio::select! {
-            permit = SAMPLING.acquire() => break permit.map_err(|error| error.to_string())?,
-            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-        }
+    let _sampling = match sampling_slot(&SAMPLING, &CACHE, key, || {
+        cancel.load(Ordering::Acquire) || editor.export_active.load(Ordering::Acquire)
+    })
+    .await?
+    {
+        SamplingSlot::Cached(estimate) => return Ok(estimate),
+        SamplingSlot::Permit(permit) => permit,
     };
-    if editor.export_active.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
-        return Err("Export estimate cancelled".into());
-    }
     editor
         .export_preview_active
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -923,6 +953,52 @@ fn estimate_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_estimate_reuses_final_cache_entry_without_sampling() {
+        let sampler = tokio::sync::Semaphore::new(1);
+        let cache = Mutex::new(VecDeque::new());
+        let leader = sampler.acquire().await.unwrap();
+        let cancelled = AtomicBool::new(false);
+        let mut waiter = std::pin::pin!(sampling_slot(&sampler, &cache, 42, || false));
+        let mut cancelled_waiter = std::pin::pin!(sampling_slot(&sampler, &cache, 42, || {
+            cancelled.load(Ordering::Acquire)
+        }));
+        assert!(futures::poll!(&mut waiter).is_pending());
+        assert!(futures::poll!(&mut cancelled_waiter).is_pending());
+        cache.lock().unwrap().push_back(CachedEstimate {
+            key: 42,
+            created: Instant::now(),
+            estimate: ExportEstimates {
+                duration_seconds: 12.0,
+                estimated_time_seconds: 3.0,
+                estimated_size_mb: 4.0,
+                time_range_seconds: [2.0, 4.0],
+                size_range_mb: [3.0, 5.0],
+            },
+        });
+        cancelled.store(true, Ordering::Release);
+        drop(leader);
+        assert!(matches!(
+            waiter.await.unwrap(),
+            SamplingSlot::Cached(ExportEstimates {
+                duration_seconds: 12.0,
+                ..
+            })
+        ));
+        assert!(
+            matches!(cancelled_waiter.await, Err(message) if message == "Export estimate cancelled")
+        );
+        assert!(matches!(
+            sampling_slot(&sampler, &cache, 7, || false).await.unwrap(),
+            SamplingSlot::Permit(_)
+        ));
+        assert_eq!(sampler.available_permits(), 1);
+        let checked = std::cell::Cell::new(false);
+        let result = sampling_slot(&sampler, &cache, 42, || checked.replace(true)).await;
+        assert!(matches!(result, Err(message) if message == "Export estimate cancelled"));
+        assert_eq!(sampler.available_permits(), 1);
+    }
 
     #[test]
     fn audio_estimate_uses_the_export_aac_bitrate() {
