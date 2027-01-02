@@ -176,7 +176,7 @@ describe("Cap selection keyboard shortcuts", () => {
 		},
 	);
 
-	it.each(["dialog", "alertdialog"])(
+	it.each(["dialog", "alertdialog", "menu"])(
 		"ignores Delete and Backspace on a button inside a %s",
 		(role) => {
 			const dialog = document.createElement("div");
