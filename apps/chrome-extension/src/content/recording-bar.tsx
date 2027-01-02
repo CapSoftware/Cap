@@ -49,7 +49,12 @@ import type {
 } from "../shared/types";
 import { BlurOverlay } from "./blur-overlay";
 import { DrawingOverlay } from "./drawing-overlay";
-import { getStartupCountdown, remainingCountdown } from "./startup-messages";
+import {
+	createCountdownClock,
+	getStartupCountdown,
+	remainingCountdown,
+	scheduleCountdown,
+} from "./startup-messages";
 
 const EDGE_PADDING = 16;
 const BOTTOM_OFFSET = 28;
@@ -146,7 +151,7 @@ export function RecordingBarOverlay({
 	const positionRef = useRef<{ x: number; y: number } | null>(null);
 	const positionModeRef = useRef<"active" | "ready" | null>(null);
 	const recorderPanelOpenRef = useRef(false);
-	const countdownIntervalRef = useRef<number | null>(null);
+	const cancelCountdownRef = useRef<(() => void) | null>(null);
 	const hoverTimeoutRef = useRef<number | null>(null);
 
 	useEffect(() => {
@@ -157,10 +162,20 @@ export function RecordingBarOverlay({
 		positionRef.current = position;
 	}, [position]);
 
+	const clearCountdownTimer = useCallback(() => {
+		cancelCountdownRef.current?.();
+		cancelCountdownRef.current = null;
+	}, []);
+
 	const applyResponse = useCallback(
 		(nextStatus: RecordingStatus | undefined, nextPlan?: RecordingPlan) => {
 			if (nextPlan) setPlan(nextPlan);
-			setStatus(toBarStatus(nextStatus));
+			const nextBarStatus = toBarStatus(nextStatus);
+			setStatus(nextBarStatus);
+			if (nextBarStatus) {
+				clearCountdownTimer();
+				setCountdownValue(null);
+			}
 			if (nextStatus) {
 				setStarting(nextStatus.phase === "creating");
 				if (nextStatus.phase === "error") setStartError(nextStatus.message);
@@ -168,7 +183,7 @@ export function RecordingBarOverlay({
 			}
 			setNow(Date.now());
 		},
-		[],
+		[clearCountdownTimer],
 	);
 
 	const applySharedState = useCallback(
@@ -284,13 +299,6 @@ export function RecordingBarOverlay({
 	}, [applySharedState]);
 
 	useEffect(() => {
-		const clearCountdownTimer = () => {
-			if (countdownIntervalRef.current !== null) {
-				window.clearInterval(countdownIntervalRef.current);
-				countdownIntervalRef.current = null;
-			}
-		};
-
 		const handleMessage = (message: unknown) => {
 			if (isRecordingStatusBroadcast(message)) {
 				applyResponse(message.status);
@@ -299,21 +307,13 @@ export function RecordingBarOverlay({
 			}
 			if (isOverlayMessage(message)) {
 				if (message.type === "overlay-countdown") {
-					const remaining = remainingCountdown(message);
-					if (!remaining) return false;
+					const clock = createCountdownClock(message);
+					if (!remainingCountdown(clock)) return false;
 					clearCountdownTimer();
-					setCountdownValue(remaining.seconds);
-					let cur = remaining.seconds;
-					const perNum = remaining.durationMs / remaining.seconds;
-					countdownIntervalRef.current = window.setInterval(() => {
-						cur -= 1;
-						if (cur <= 0) {
-							clearCountdownTimer();
-							setCountdownValue(null);
-							return;
-						}
-						setCountdownValue(cur);
-					}, perNum);
+					cancelCountdownRef.current = scheduleCountdown(
+						clock,
+						setCountdownValue,
+					);
 					return false;
 				}
 				if (message.type === "overlay-hide") {
@@ -334,7 +334,7 @@ export function RecordingBarOverlay({
 			clearCountdownTimer();
 			chrome.runtime.onMessage.removeListener(handleMessage);
 		};
-	}, [applyResponse, refresh]);
+	}, [applyResponse, clearCountdownTimer, refresh]);
 
 	const active = status !== null || countdownValue !== null;
 	const ready = signedIn && !active && recorderPanelOpen && !readyDismissed;
