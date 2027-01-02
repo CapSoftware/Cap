@@ -135,6 +135,7 @@ const OrganizationCapSettings = ({
 	const [showLanguageMenu, setShowLanguageMenu] = useState(false);
 
 	const lastSavedSettings = useRef<OrganizationSettings>(initialSettings);
+	const sentSettings = useRef<OrganizationSettings | null>(null);
 	const languageMenuRef = useRef<HTMLDivElement>(null);
 
 	const debouncedUpdateSettings = useDebounce(settings, 1000);
@@ -143,8 +144,20 @@ const OrganizationCapSettings = ({
 
 	useEffect(() => {
 		const next = mergeSettings(organizationSettings);
-		setSettings(next);
+		const saved = lastSavedSettings.current;
 		lastSavedSettings.current = next;
+		if (sentSettings.current) return;
+		setSettings((current) => {
+			const merged = { ...next };
+			for (const key of Object.keys(current) as Array<
+				keyof OrganizationSettings
+			>) {
+				if (current[key] !== saved[key]) {
+					Object.assign(merged, { [key]: current[key] });
+				}
+			}
+			return merged;
+		});
 	}, [organizationSettings]);
 
 	useEffect(() => {
@@ -167,13 +180,12 @@ const OrganizationCapSettings = ({
 			debouncedUpdateSettings !== lastSavedSettings.current
 		) {
 			const handleUpdate = async () => {
+				const baseline = sentSettings.current ?? lastSavedSettings.current;
 				const changedKeys: Array<keyof OrganizationSettings> = [];
 				for (const key of Object.keys(debouncedUpdateSettings) as Array<
 					keyof OrganizationSettings
 				>) {
-					if (
-						debouncedUpdateSettings[key] !== lastSavedSettings.current?.[key]
-					) {
+					if (debouncedUpdateSettings[key] !== baseline[key]) {
 						changedKeys.push(key);
 					}
 				}
@@ -182,6 +194,7 @@ const OrganizationCapSettings = ({
 					return;
 				}
 
+				sentSettings.current = debouncedUpdateSettings;
 				try {
 					await updateOrganizationSettings(
 						debouncedUpdateSettings,
@@ -230,7 +243,20 @@ const OrganizationCapSettings = ({
 				} catch (error) {
 					console.error("Error updating organization settings:", error);
 					toast.error("Failed to update settings");
-					setSettings(mergeSettings(organizationSettings));
+					const server = lastSavedSettings.current;
+					setSettings((current) => {
+						const reverted = { ...current };
+						for (const key of changedKeys) {
+							if (current[key] === debouncedUpdateSettings[key]) {
+								Object.assign(reverted, { [key]: server[key] });
+							}
+						}
+						return reverted;
+					});
+				} finally {
+					if (sentSettings.current === debouncedUpdateSettings) {
+						sentSettings.current = null;
+					}
 				}
 			};
 
