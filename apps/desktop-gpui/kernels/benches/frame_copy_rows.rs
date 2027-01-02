@@ -5,6 +5,7 @@ type CopyRows = fn(&[u8], usize, usize, usize, bool) -> Option<Vec<u8>>;
 
 fn main() {
     println!("workload,sample,before_ns,after_ns");
+    bench_camera_upload();
     for (name, width, height, bytes_per_pixel, stride_align, mirrored) in [
         (
             "camera-720p-mirrored",
@@ -55,6 +56,63 @@ fn main() {
     }
 }
 
+fn bench_camera_upload() {
+    let dims = (640, 360);
+    let stride = dims.0 * 4;
+    let src: Vec<_> = (0..stride * dims.1)
+        .map(|i| (i * 31 + i / 7) as u8)
+        .collect();
+    for (name, mirror, swap) in [
+        ("blur-bgra", false, false),
+        ("blur-bgra-mirrored", true, false),
+        ("blur-rgba", false, true),
+        ("blur-rgba-mirrored", true, true),
+    ] {
+        let mut old_staging = Vec::new();
+        let mut new_staging = Vec::new();
+        let mut before = vec![0; src.len()];
+        let mut after = vec![0; src.len()];
+        for sample in 0..35 {
+            let mut old = || {
+                let start = Instant::now();
+                let packed =
+                    candidate::copy_rows(black_box(&src), stride, stride, dims.1, mirror).unwrap();
+                if swap {
+                    candidate::swap_red_blue_into(&packed, &mut old_staging);
+                    before.copy_from_slice(&old_staging);
+                } else {
+                    before.copy_from_slice(&packed);
+                }
+                start.elapsed().as_nanos()
+            };
+            let mut new = || {
+                let start = Instant::now();
+                let pixels = candidate::camera_upload_pixels(
+                    black_box(&src),
+                    dims,
+                    stride,
+                    mirror,
+                    swap,
+                    &mut new_staging,
+                )
+                .unwrap();
+                after.copy_from_slice(pixels);
+                start.elapsed().as_nanos()
+            };
+            let (old_ns, new_ns) = if sample % 2 == 0 {
+                (old(), new())
+            } else {
+                let new_ns = new();
+                (old(), new_ns)
+            };
+            assert_eq!(before, after);
+            if sample >= 5 {
+                println!("{name},{},{old_ns},{new_ns}", sample - 5);
+            }
+        }
+    }
+}
+
 // Inlined from main so before/after share one build and the same inputs.
 mod baseline {
     pub fn copy_rows(
@@ -71,7 +129,11 @@ mod baseline {
         for (row, output) in pixels.chunks_exact_mut(row_bytes.max(1)).enumerate() {
             let input = &data[row * stride..row * stride + row_bytes];
             if mirrored {
-                for (target, source) in output.chunks_exact_mut(4).zip(input.chunks_exact(4).rev())
+                for (target, source) in output
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(input.as_chunks::<4>().0.iter().rev())
                 {
                     target.copy_from_slice(source);
                 }
