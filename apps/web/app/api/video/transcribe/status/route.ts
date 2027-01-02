@@ -1,9 +1,6 @@
-import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { videos } from "@cap/database/schema";
-import { provideOptionalAuth, VideosPolicy } from "@cap/web-backend";
+import { provideOptionalAuth, Videos } from "@cap/web-backend";
 import { Policy, Video } from "@cap/web-domain";
-import { eq } from "drizzle-orm";
 import { Cause, Effect, Exit, Option, Schema } from "effect";
 import type { NextRequest } from "next/server";
 import * as EffectRuntime from "@/lib/server";
@@ -28,11 +25,8 @@ export async function GET(request: NextRequest) {
 		}
 
 		const exit = await Effect.gen(function* () {
-			const videosPolicy = yield* VideosPolicy;
-
-			return yield* Effect.promise(() =>
-				db().select().from(videos).where(eq(videos.id, videoId)),
-			).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
+			const videosService = yield* Videos;
+			return yield* videosService.getByIdForViewing(videoId);
 		}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 		if (Exit.isFailure(exit)) {
@@ -53,17 +47,17 @@ export async function GET(request: NextRequest) {
 			);
 		}
 
-		const video = exit.value;
-
-		if (video.length === 0 || !video[0]) {
+		if (Option.isNone(exit.value)) {
 			return Response.json(
 				{ error: true, message: "Video does not exist" },
 				{ status: 404 },
 			);
 		}
 
+		const [video] = exit.value.value;
+
 		return Response.json(
-			{ transcriptionStatus: video[0].transcriptionStatus },
+			{ transcriptionStatus: Option.getOrNull(video.transcriptionStatus) },
 			{ status: 200 },
 		);
 	} catch (error) {

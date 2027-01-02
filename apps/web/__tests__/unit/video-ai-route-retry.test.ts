@@ -38,22 +38,39 @@ vi.mock("@cap/web-backend", async () => {
 	const { Context } = await import("effect");
 	return {
 		provideOptionalAuth: <T>(effect: T) => effect,
-		VideosPolicy: Context.GenericTag("VideosPolicy"),
+		Videos: Context.GenericTag("Videos"),
 	};
 });
 vi.mock("@/lib/server", async () => {
-	const { Effect } = await import("effect");
-	const { VideosPolicy } = (await import("@cap/web-backend")) as unknown as {
-		VideosPolicy: import("effect").Context.Tag<
+	const { Effect, Option } = await import("effect");
+	const { Videos } = (await import("@cap/web-backend")) as unknown as {
+		Videos: import("effect").Context.Tag<
 			unknown,
-			{ canView: () => import("effect").Effect.Effect<void> }
+			{
+				getByIdForViewing: () => import("effect").Effect.Effect<
+					import("effect").Option.Option<readonly [Record<string, unknown>]>
+				>;
+			}
 		>;
 	};
 	return {
 		runPromiseExit: <A, E>(effect: import("effect").Effect.Effect<A, E>) =>
 			Effect.runPromiseExit(
-				Effect.provideService(effect, VideosPolicy, {
-					canView: () => Effect.void,
+				Effect.provideService(effect, Videos, {
+					getByIdForViewing: () =>
+						Effect.succeed(
+							mocks.video
+								? Option.some([
+										{
+											...mocks.video,
+											metadata: Option.fromNullable(mocks.video.metadata),
+											transcriptionStatus: Option.fromNullable(
+												mocks.video.transcriptionStatus,
+											),
+										},
+									] as const)
+								: Option.none(),
+						),
 				}),
 			),
 	};
