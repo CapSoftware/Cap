@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_starts"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:baselineAligned="false"
+    android:orientation="horizontal">
+
+    <LinearLayout
+        android:id="@+id/widget_instant"
+        style="@style/Widget.Cap.Start"
+        android:background="@drawable/widget_filled">
+
+        <TextView
+            android:id="@+id/widget_instant_label"
+            style="@style/Widget.Cap.Label.Start"
+            android:text="@string/surface_mode_instant"
+            android:textColor="@color/widget_on_primary" />
+
+        <TextView
+            android:id="@+id/widget_instant_detail"
+            style="@style/Widget.Cap.Detail"
+            android:layout_marginTop="1dp"
+            android:text="@string/widget_instant_detail"
+            android:textColor="@color/widget_on_primary_secondary" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_studio"
+        style="@style/Widget.Cap.Start"
+        android:layout_marginStart="8dp">
+
+        <TextView
+            android:id="@+id/widget_studio_label"
+            style="@style/Widget.Cap.Label.Start"
+            android:text="@string/surface_mode_studio" />
+
+        <TextView
+            android:id="@+id/widget_studio_detail"
+            style="@style/Widget.Cap.Detail"
+            android:layout_marginTop="1dp"
+            android:text="@string/widget_studio_detail" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_screenshot"
+        style="@style/Widget.Cap.Start"
+        android:layout_marginStart="8dp">
+
+        <TextView
+            android:id="@+id/widget_screenshot_label"
+            style="@style/Widget.Cap.Label.Start"
+            android:text="@string/surface_mode_screenshot" />
+
+        <TextView
+            android:id="@+id/widget_screenshot_detail"
+            style="@style/Widget.Cap.Detail"
+            android:layout_marginTop="1dp"
+            android:text="@string/widget_screenshot_detail" />
+    </LinearLayout>
+</LinearLayout>

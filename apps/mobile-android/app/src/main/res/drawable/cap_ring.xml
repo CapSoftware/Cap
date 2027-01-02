@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:name="ring"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="484.84"
+    android:viewportHeight="484.84">
+  <path
+      android:fillColor="#4785FF"
+      android:fillType="evenOdd"
+      android:pathData="M0,242.42a242.42,242.42 0,1 1,484.84 0a242.42,242.42 0,1 1,-484.84 0zM56.42,242.42a186,186 0,1 0,372 0a186,186 0,1 0,-372 0z" />
+  <path
+      android:fillColor="#ADC9FF"
+      android:fillType="evenOdd"
+      android:pathData="M45.45,242.42a196.97,196.97 0,1 1,393.94 0a196.97,196.97 0,1 1,-393.94 0zM90.9,242.42a151.52,151.52 0,1 0,303.04 0a151.52,151.52 0,1 0,-303.04 0z" />
+</vector>

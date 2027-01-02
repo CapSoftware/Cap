@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_tool_captions">Captions</string>
+    <string name="captions_on_device">Written on this phone. Nothing is sent.</string>
+    <string name="captions_move_up">Move captions up</string>
+    <string name="captions_move_down">Move captions down</string>
+    <string name="captions_off">Off</string>
+    <string name="captions_edit_words">Edit words</string>
+    <string name="captions_writing">Writing your captions, %1$d%%</string>
+    <string name="captions_hearing">Listening to your recording</string>
+    <string name="captions_no_speech">No words were heard in this recording.</string>
+    <string name="captions_first_time">Needs to download %1$s, once</string>
+    <string name="captions_fetching">Getting ready, %1$d%% of %2$s</string>
+    <string name="captions_stop">Stop</string>
+    <string name="captions_sample_first">Like</string>
+    <string name="captions_sample_second">this</string>
+    <string name="captions_style_plain">Plain</string>
+    <string name="captions_style_block">Block</string>
+    <string name="captions_style_word_by_word">Word by word</string>
+    <string name="captions_notification_title">Transcribing your recording</string>
+    <string name="notification_channel_transcription">Captions</string>
+    <string name="notification_channel_exports">Exports</string>
+    <string name="captions_cancel">Cancel</string>
+    <string name="captions_try_again">Try again</string>
+    <string name="captions_model_waiting">Waiting for Wi-Fi</string>
+    <string name="captions_model_use_mobile_data">Use mobile data</string>
+    <string name="captions_model_failed">The model couldn’t be downloaded.</string>
+    <string name="captions_model_damaged">The speech model was damaged, so it was deleted. Download it again to transcribe.</string>
+    <string name="captions_model_failed_check">The download didn’t match the expected file and was deleted.</string>
+    <string name="captions_time_unknown">The time left isn’t known yet.</string>
+    <string name="captions_time_under_minute">Less than a minute left</string>
+    <string name="captions_time_finishing">Finishing up</string>
+    <plurals name="captions_time_minutes">
+        <item quantity="one">About %d minute left</item>
+        <item quantity="other">About %d minutes left</item>
+    </plurals>
+    <string name="captions_failed">Transcription didn’t finish.</string>
+    <string name="captions_failed_last_time">Transcription stopped unexpectedly last time.</string>
+    <string name="captions_no_audio">This recording has no audio.</string>
+    <string name="captions_unsupported">On-device transcription isn’t supported on this device. Cap still transcribes your video after you upload it.</string>
+    <string name="settings_captions_model_ready">Ready</string>
+    <string name="settings_captions_model_failed">Failed</string>
+    <string name="settings_captions_cancel">Cancel download</string>
+    <string name="settings_captions_starting">Starting download…</string>
+    <string name="settings_captions_storage">Couldn\'t save the model. Check your storage and try again.</string>
+    <string name="settings_captions_delete">Delete model</string>
+    <string name="settings_captions_mobile_data">Use mobile data</string>
+    <string name="settings_captions_mobile_data_detail">For model downloads. Otherwise Cap waits for Wi-Fi.</string>
+</resources>

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_stop_whole"
+    android:gravity="center"
+    android:orientation="vertical">
+
+    <ImageView
+        android:id="@+id/widget_stop"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="6dp"
+        android:contentDescription="@null"
+        android:src="@drawable/widget_stop_square" />
+
+    <Chronometer
+        android:id="@+id/widget_chronometer"
+        style="@style/Widget.Cap.Label"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:textColor="@color/widget_action" />
+
+    <TextView
+        android:id="@+id/widget_clock"
+        style="@style/Widget.Cap.Label"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:textColor="@color/widget_action" />
+
+    <TextView
+        android:id="@+id/widget_counting"
+        style="@style/Widget.Cap.Label"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:maxLines="2"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:textColor="@color/widget_action"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_seconds"
+        style="@style/Widget.Cap.Label"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:textColor="@color/widget_action"
+        android:textSize="22sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_cancel"
+        style="@style/Widget.Cap.Label"
+        android:gravity="center"
+        android:text="@string/action_cancel"
+        android:textColor="@color/widget_action"
+        android:visibility="gone" />
+</LinearLayout>

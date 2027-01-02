@@ -1,0 +1,140 @@
+package so.cap.mobile.designsystem
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun CapTopBar(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    navigation: @Composable () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier.fillMaxWidth().defaultMinSize(minHeight = 64.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        navigation()
+        if (title == null) {
+            Spacer(Modifier.weight(1f))
+        } else {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f).padding(horizontal = 6.dp).semantics { heading() },
+                style = CapType.panelHeading,
+            )
+        }
+        actions()
+    }
+}
+
+@Composable
+fun CapHairline(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(CapTheme.hairline).background(CapTheme.colors.hairline))
+}
+
+@Composable
+fun CapHairlineRow(
+    modifier: Modifier = Modifier,
+    minHeight: Dp = 60.dp,
+    topHairline: Boolean = true,
+    bottomHairline: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.SpaceBetween,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Column(modifier) {
+        if (topHairline) CapHairline()
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .defaultMinSize(minHeight = minHeight)
+                    .padding(contentPadding),
+            horizontalArrangement = horizontalArrangement,
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+        if (bottomHairline) CapHairline()
+    }
+}
+
+@Composable
+fun CapRadioRow(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    bottomHairline: Boolean = true,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = if (subtitle == null) CapTheme.touchTarget else 76.dp)
+                .selectable(selected = selected, onClick = onClick, role = Role.RadioButton),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color =
+                    if (selected || subtitle != null) MaterialTheme.colorScheme.onSurface
+                    else CapTheme.colors.onCanvasSecondary,
+                style = CapType.control,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    color = CapTheme.colors.onCanvasSecondary,
+                    style = CapType.secondary,
+                )
+            }
+        }
+        if (selected) {
+            Icon(
+                painter = painterResource(CapIcons.Check),
+                contentDescription = null,
+                modifier = Modifier.size(if (subtitle == null) 20.dp else 22.dp),
+                tint = CapTheme.colors.link,
+            )
+        }
+    }
+    if (bottomHairline) CapHairline()
+}
+
+@Composable
+fun CapScopeSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    trailing: @Composable () -> Unit = {},
+) {
+    CapTabs(options, selectedIndex, onSelected, modifier, trailing)
+}

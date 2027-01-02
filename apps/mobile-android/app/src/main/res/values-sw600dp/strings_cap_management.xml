@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cap_action_save_to_phone">Save to device</string>
+    <string name="cap_saved_to_phone">Saved to your device</string>
+</resources>

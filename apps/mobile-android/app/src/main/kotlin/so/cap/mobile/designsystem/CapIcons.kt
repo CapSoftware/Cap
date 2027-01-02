@@ -1,0 +1,144 @@
+package so.cap.mobile.designsystem
+
+import androidx.annotation.DrawableRes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.times
+import so.cap.mobile.R
+
+/** An icon beside text grows with it, up to a point, so the pair still reads as one. */
+@Composable fun capIconSize(size: Dp): Dp = size * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
+
+object CapIcons {
+    @DrawableRes val Add: Int = R.drawable.ic_add
+    @DrawableRes val Appearance: Int = R.drawable.ic_appearance
+    @DrawableRes val Arrow: Int = R.drawable.ic_arrow
+    @DrawableRes val ArrowDown: Int = R.drawable.ic_arrow_down
+    @DrawableRes val ArrowUp: Int = R.drawable.ic_arrow_up
+    @DrawableRes val Back: Int = R.drawable.ic_back
+    @DrawableRes val Back10: Int = R.drawable.ic_back_10
+    @DrawableRes val Background: Int = R.drawable.ic_background
+    @DrawableRes val Bell: Int = R.drawable.ic_bell
+    @DrawableRes val Block: Int = R.drawable.ic_block
+    @DrawableRes val Blur: Int = R.drawable.ic_blur
+    @DrawableRes val Camera: Int = R.drawable.ic_camera
+    @DrawableRes val CameraBubble: Int = R.drawable.ic_camera_bubble
+    @DrawableRes val CameraOff: Int = R.drawable.ic_camera_off
+    @DrawableRes val Captions: Int = R.drawable.ic_captions
+    @DrawableRes val CaptionsOff: Int = R.drawable.ic_captions_off
+    @DrawableRes val Card: Int = R.drawable.ic_card
+    @DrawableRes val Chart: Int = R.drawable.ic_chart
+    @DrawableRes val Check: Int = R.drawable.ic_check
+    @DrawableRes val CheckCircle: Int = R.drawable.ic_check_circle
+    @DrawableRes val ChevronDown: Int = R.drawable.ic_chevron_down
+    @DrawableRes val ChevronLeft: Int = R.drawable.ic_chevron_left
+    @DrawableRes val ChevronRight: Int = R.drawable.ic_chevron_right
+    @DrawableRes val ChevronUp: Int = R.drawable.ic_chevron_up
+    @DrawableRes val Circle: Int = R.drawable.ic_circle
+    @DrawableRes val Cleanup: Int = R.drawable.ic_cleanup
+    @DrawableRes val Clock: Int = R.drawable.ic_clock
+    @DrawableRes val Close: Int = R.drawable.ic_close
+    @DrawableRes val Comment: Int = R.drawable.ic_comment
+    @DrawableRes val Copy: Int = R.drawable.ic_copy
+    @DrawableRes val Crop: Int = R.drawable.ic_crop
+    @DrawableRes val Cursor: Int = R.drawable.ic_cursor
+    @DrawableRes val Cut: Int = R.drawable.ic_cut
+    @DrawableRes val CutEnd: Int = R.drawable.ic_cut_end
+    @DrawableRes val CutStart: Int = R.drawable.ic_cut_start
+    @DrawableRes val Delete: Int = R.drawable.ic_delete
+    @DrawableRes val Document: Int = R.drawable.ic_document
+    @DrawableRes val Download: Int = R.drawable.ic_download
+    @DrawableRes val Edit: Int = R.drawable.ic_edit
+    @DrawableRes val Error: Int = R.drawable.ic_error
+    @DrawableRes val ExitFullscreen: Int = R.drawable.ic_exit_fullscreen
+    @DrawableRes val External: Int = R.drawable.ic_external
+    @DrawableRes val Eye: Int = R.drawable.ic_eye
+    @DrawableRes val EyeOff: Int = R.drawable.ic_eye_off
+    @DrawableRes val Film: Int = R.drawable.ic_film
+    @DrawableRes val Flag: Int = R.drawable.ic_flag
+    @DrawableRes val FlipCamera: Int = R.drawable.ic_flip_camera
+    @DrawableRes val Folder: Int = R.drawable.ic_folder
+    @DrawableRes val FolderAdd: Int = R.drawable.ic_folder_add
+    @DrawableRes val Forward: Int = R.drawable.ic_forward
+    @DrawableRes val Forward10: Int = R.drawable.ic_forward_10
+    @DrawableRes val Frame: Int = R.drawable.ic_frame
+    @DrawableRes val Fullscreen: Int = R.drawable.ic_fullscreen
+    @DrawableRes val Globe: Int = R.drawable.ic_globe
+    @DrawableRes val Grid: Int = R.drawable.ic_grid
+    @DrawableRes val Grip: Int = R.drawable.ic_grip
+    @DrawableRes val Help: Int = R.drawable.ic_help
+    @DrawableRes val Highlight: Int = R.drawable.ic_highlight
+    @DrawableRes val History: Int = R.drawable.ic_history
+    @DrawableRes val Image: Int = R.drawable.ic_image
+    @DrawableRes val ImageAdd: Int = R.drawable.ic_image_add
+    @DrawableRes val Import: Int = R.drawable.ic_import
+    @DrawableRes val Info: Int = R.drawable.ic_info
+    @DrawableRes val Instant: Int = R.drawable.ic_instant
+    @DrawableRes val Key: Int = R.drawable.ic_key
+    @DrawableRes val Library: Int = R.drawable.ic_library
+    @DrawableRes val Line: Int = R.drawable.ic_line
+    @DrawableRes val Link: Int = R.drawable.ic_link
+    @DrawableRes val List: Int = R.drawable.ic_list
+    @DrawableRes val Lock: Int = R.drawable.ic_lock
+    @DrawableRes val LongScreenshot: Int = R.drawable.ic_long_screenshot
+    @DrawableRes val Mail: Int = R.drawable.ic_mail
+    @DrawableRes val Mic: Int = R.drawable.ic_mic
+    @DrawableRes val MicOff: Int = R.drawable.ic_mic_off
+    @DrawableRes val More: Int = R.drawable.ic_more
+    @DrawableRes val Mute: Int = R.drawable.ic_mute
+    @DrawableRes val Offline: Int = R.drawable.ic_offline
+    @DrawableRes val OneApp: Int = R.drawable.ic_one_app
+    @DrawableRes val Organization: Int = R.drawable.ic_organization
+    @DrawableRes val Overlay: Int = R.drawable.ic_overlay
+    @DrawableRes val Paste: Int = R.drawable.ic_paste
+    @DrawableRes val Pause: Int = R.drawable.ic_pause
+    @DrawableRes val Pen: Int = R.drawable.ic_pen
+    @DrawableRes val People: Int = R.drawable.ic_people
+    @DrawableRes val Person: Int = R.drawable.ic_person
+    @DrawableRes val Phone: Int = R.drawable.ic_phone
+    @DrawableRes val PhotoCamera: Int = R.drawable.ic_photo_camera
+    @DrawableRes val PictureInPicture: Int = R.drawable.ic_picture_in_picture
+    @DrawableRes val Pixelate: Int = R.drawable.ic_pixelate
+    @DrawableRes val Play: Int = R.drawable.ic_play
+    @DrawableRes val PlayOff: Int = R.drawable.ic_play_off
+    @DrawableRes val Reaction: Int = R.drawable.ic_reaction
+    @DrawableRes val Record: Int = R.drawable.ic_record
+    @DrawableRes val Redo: Int = R.drawable.ic_redo
+    @DrawableRes val Reframe: Int = R.drawable.ic_reframe
+    @DrawableRes val Remove: Int = R.drawable.ic_remove
+    @DrawableRes val Reorder: Int = R.drawable.ic_reorder
+    @DrawableRes val Replay: Int = R.drawable.ic_replay
+    @DrawableRes val Reply: Int = R.drawable.ic_reply
+    @DrawableRes val Screenshot: Int = R.drawable.ic_screenshot
+    @DrawableRes val Search: Int = R.drawable.ic_search
+    @DrawableRes val Settings: Int = R.drawable.ic_settings
+    @DrawableRes val Share: Int = R.drawable.ic_share
+    @DrawableRes val Shield: Int = R.drawable.ic_shield
+    @DrawableRes val SignOut: Int = R.drawable.ic_sign_out
+    @DrawableRes val Sort: Int = R.drawable.ic_sort
+    @DrawableRes val Speed: Int = R.drawable.ic_speed
+    @DrawableRes val Split: Int = R.drawable.ic_split
+    @DrawableRes val Spotlight: Int = R.drawable.ic_spotlight
+    @DrawableRes val Square: Int = R.drawable.ic_square
+    @DrawableRes val Step: Int = R.drawable.ic_step
+    @DrawableRes val StepBack: Int = R.drawable.ic_step_back
+    @DrawableRes val StepForward: Int = R.drawable.ic_step_forward
+    @DrawableRes val Stop: Int = R.drawable.ic_stop
+    @DrawableRes val Studio: Int = R.drawable.ic_studio
+    @DrawableRes val Style: Int = R.drawable.ic_style
+    @DrawableRes val Text: Int = R.drawable.ic_text
+    @DrawableRes val Thirds: Int = R.drawable.ic_thirds
+    @DrawableRes val Timer: Int = R.drawable.ic_timer
+    @DrawableRes val Transcript: Int = R.drawable.ic_transcript
+    @DrawableRes val Trim: Int = R.drawable.ic_trim
+    @DrawableRes val Undo: Int = R.drawable.ic_undo
+    @DrawableRes val Unlock: Int = R.drawable.ic_unlock
+    @DrawableRes val Upload: Int = R.drawable.ic_upload
+    @DrawableRes val Upright: Int = R.drawable.ic_upright
+    @DrawableRes val Volume: Int = R.drawable.ic_volume
+    @DrawableRes val Warning: Int = R.drawable.ic_warning
+    @DrawableRes val Waveform: Int = R.drawable.ic_waveform
+    @DrawableRes val Words: Int = R.drawable.ic_words
+    @DrawableRes val Zoom: Int = R.drawable.ic_zoom
+}

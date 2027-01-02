@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tile_settings_title">Cap tile</string>
+    <string name="tile_settings_description">Choose what starts when you tap it.</string>
+    <string name="tile_settings_instant">Uploads as you record</string>
+    <string name="tile_settings_studio">Edit before you share</string>
+    <string name="tile_settings_screenshot">One frame of your screen</string>
+</resources>
