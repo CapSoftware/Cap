@@ -73,8 +73,23 @@ impl ExporterBase {
         let (rendered, still) = tokio::join!(render, receive);
         rendered?;
         let frame = still.ok_or_else(|| ExportError::Other("No frame at that time".to_string()))?;
-        rgba_image(&frame)
+        into_rgba_image(frame)
     }
+}
+
+fn into_rgba_image(mut frame: RenderedFrame) -> Result<RgbaImage, ExportError> {
+    let (width, height) = (frame.width, frame.height);
+    if width != 0
+        && height != 0
+        && width.checked_mul(4) == Some(frame.padded_bytes_per_row)
+        && let Some(len) = (frame.padded_bytes_per_row as usize).checked_mul(height as usize)
+        && frame.data.len() == len
+        && let Some(pixels) = std::sync::Arc::get_mut(&mut frame.data)
+    {
+        return RgbaImage::from_raw(width, height, std::mem::take(pixels))
+            .ok_or_else(|| ExportError::Other("The rendered frame has the wrong size".into()));
+    }
+    rgba_image(&frame)
 }
 
 pub fn rgba_image(frame: &RenderedFrame) -> Result<RgbaImage, ExportError> {
@@ -151,6 +166,28 @@ mod tests {
         let short = vec![1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8];
         let image = rgba_image(&frame(1, 2, 8, short)).unwrap();
         assert_eq!(image.as_raw(), &vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn an_owned_packed_still_reuses_its_readback() {
+        let input = frame(2, 2, 8, (0..16).collect());
+        let ptr = input.data.as_ptr();
+        let image = into_rgba_image(input).unwrap();
+        assert_eq!(image.as_raw().as_ptr(), ptr);
+        assert_eq!(image.as_raw(), &(0..16).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn shared_or_padded_stills_keep_exact_pixels() {
+        let shared = frame(2, 2, 8, (0..16).collect());
+        let owner = Arc::clone(&shared.data);
+        let image = into_rgba_image(shared).unwrap();
+        assert_eq!(image.as_raw(), owner.as_ref());
+        let padded = frame(1, 2, 8, (0..12).collect());
+        assert_eq!(
+            into_rgba_image(padded).unwrap().as_raw(),
+            &[0, 1, 2, 3, 8, 9, 10, 11]
+        );
     }
 
     #[test]
