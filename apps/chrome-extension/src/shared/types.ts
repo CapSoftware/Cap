@@ -432,6 +432,7 @@ export type ServiceWorkerRequest =
 	| {
 			target: "service-worker";
 			type: "settings-updated" | "save-preferences" | "save-options";
+			optionsBase?: ExtensionSettings;
 			settings: ExtensionSettings;
 	  }
 	| {

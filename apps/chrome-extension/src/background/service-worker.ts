@@ -9,6 +9,7 @@ import {
 	isRecordingStatusBroadcast,
 	isServiceWorkerRequest,
 } from "../shared/messages";
+import { mergeOptionsDraft } from "../shared/options-draft";
 import { rememberRecordingMode } from "../shared/preferences";
 import {
 	isRecorderHostPage,
@@ -1257,10 +1258,24 @@ const bindStoredAuth = async () => {
 	return bound;
 };
 
-const savePreferences = (settings: ExtensionSettings) =>
+const savePreferences = (
+	settings: ExtensionSettings,
+	optionsBase?: ExtensionSettings,
+) =>
 	queueAuthWrite(async () => {
-		const next = { ...settings, apiBaseUrl: await loadSavedServer() };
+		const latest = optionsBase ? await loadSettings() : undefined;
+		const next =
+			optionsBase && latest
+				? mergeOptionsDraft(latest, optionsBase, settings)
+				: { ...settings };
+		next.apiBaseUrl = await loadSavedServer();
 		await saveSettings(next);
+		if (
+			latest &&
+			!isWebcamPreviewEnabled(latest) &&
+			isWebcamPreviewEnabled(next)
+		)
+			await allowWebcamPreview();
 		return next;
 	});
 
@@ -2278,14 +2293,19 @@ const handleRequest = async (
 			sender.url &&
 			new URL(sender.url).pathname === "/options.html";
 		let signOutWarning: string | undefined;
+		let resetDismissal = !message.optionsBase;
 		const settings = fromOptions
 			? await queueAuthWrite(async () => {
+					const latest = await loadSettings();
 					const next = {
-						...message.settings,
+						...(message.optionsBase
+							? mergeOptionsDraft(latest, message.optionsBase, message.settings)
+							: message.settings),
 						apiBaseUrl: effectiveApiBaseUrl(message.settings.apiBaseUrl),
 					};
+					resetDismissal = !isWebcamPreviewEnabled(latest);
 					const origin = serverOrigin(next.apiBaseUrl);
-					const saved = (await loadSettings()).apiBaseUrl;
+					const saved = latest.apiBaseUrl;
 					let previousOrigin: string | null = null;
 					try {
 						previousOrigin = serverOrigin(saved);
@@ -2321,9 +2341,9 @@ const handleRequest = async (
 					await saveSettings(next);
 					return next;
 				})
-			: await savePreferences(message.settings);
+			: await savePreferences(message.settings, message.optionsBase);
 		if (isWebcamPreviewEnabled(settings)) {
-			await allowWebcamPreview();
+			if (resetDismissal) await allowWebcamPreview();
 			await showOverlayInActiveTab(
 				settings,
 				isRecordingPreviewStatus(recordingStatus),
