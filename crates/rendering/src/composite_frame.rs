@@ -303,6 +303,7 @@ mod plain_pipeline_gate_tests {
             opacity: _,
             border_enabled: _,
             border_width: _,
+            opaque_canvas_edges: _,
             _padding1: _,
             border_color: _,
             corner_radii: _,
@@ -770,7 +771,8 @@ pub struct CompositeVideoFrameUniforms {
     /// 1 blurs along each pixel's full frame-to-frame path with equal taps
     /// and trails the shadow with the card; 0 keeps the fixed 21-tap kernels.
     pub motion_blur_kernel: f32,
-    pub _padding1: [f32; 2],
+    pub opaque_canvas_edges: f32,
+    pub _padding1: f32,
     pub border_color: [f32; 4],
     /// Per-corner multipliers on `rounding_px` (top-left, top-right,
     /// bottom-left, bottom-right). All 1s = uniform rounding; the display
@@ -814,7 +816,8 @@ impl Default for CompositeVideoFrameUniforms {
             border_width: 5.0,
             preserve_source_alpha: 0.0,
             motion_blur_kernel: 0.0,
-            _padding1: [0.0; 2],
+            opaque_canvas_edges: 0.0,
+            _padding1: 0.0,
             border_color: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [1.0; 4],
             color_adjust_a: [0.0; 4],
