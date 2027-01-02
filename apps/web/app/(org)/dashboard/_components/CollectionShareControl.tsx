@@ -23,6 +23,11 @@ import { CollectionShareDialog } from "./CollectionShareDialog";
 type PublicPageSettings = PublicCollection.PublicPageSettings;
 type PublicPageSettingsUpdate = PublicCollection.PublicPageSettingsUpdate;
 
+interface Update {
+	public?: boolean;
+	settings?: PublicPageSettingsUpdate;
+}
+
 interface CollectionShareControlProps {
 	kind: "folder" | "space";
 	collectionId: string;
@@ -47,20 +52,25 @@ export const CollectionShareControl = ({
 	const displayUrl = url.replace(/^https?:\/\//, "");
 
 	const [pub, setPub] = useState(isPublic);
-	const [draft, setDraft] = useState(() =>
+	const [saved, setSaved] = useState(() =>
 		PublicCollection.resolvePublicPageSettings(settings),
+	);
+	const [unsaved, setUnsaved] = useState<PublicPageSettingsUpdate[]>([]);
+	const shownSettings: Required<PublicPageSettings> = Object.assign(
+		{},
+		saved,
+		...unsaved,
 	);
 	const [open, setOpen] = useState(false);
 
 	useEffect(() => setPub(isPublic), [isPublic]);
 	useEffect(
-		() => setDraft(PublicCollection.resolvePublicPageSettings(settings)),
+		() => setSaved(PublicCollection.resolvePublicPageSettings(settings)),
 		[settings],
 	);
 
 	const onError = (error: unknown) => {
 		setPub(isPublic);
-		setDraft(PublicCollection.resolvePublicPageSettings(settings));
 		toast.error(
 			getClientErrorMessage(
 				error,
@@ -68,13 +78,19 @@ export const CollectionShareControl = ({
 			),
 		);
 	};
-	const onSuccess = () => router.refresh();
+	const onSuccess = (_data: unknown, { settings: patch }: Update) => {
+		setSaved((prev) => ({ ...prev, ...patch }));
+		router.refresh();
+	};
+	const onSettled = (
+		_data: unknown,
+		_error: unknown,
+		{ settings: patch }: Update,
+	) => setUnsaved((prev) => prev.filter((other) => other !== patch));
+	const scope = { id: `collection-share-${collectionId}` };
 
 	const folderMutation = useEffectMutation({
-		mutationFn: (data: {
-			public?: boolean;
-			settings?: PublicPageSettingsUpdate;
-		}) =>
+		mutationFn: (data: Update) =>
 			rpc.FolderUpdate({
 				id: collectionId as Folder.FolderId,
 				public: data.public,
@@ -82,13 +98,12 @@ export const CollectionShareControl = ({
 			}),
 		onSuccess,
 		onError,
+		onSettled,
+		scope,
 	});
 
 	const spaceMutation = useMutation({
-		mutationFn: async (data: {
-			public?: boolean;
-			settings?: PublicPageSettingsUpdate;
-		}) => {
+		mutationFn: async (data: Update) => {
 			const result = await setSpaceCollectionVisibility({
 				spaceId: collectionId,
 				public: data.public,
@@ -98,12 +113,11 @@ export const CollectionShareControl = ({
 		},
 		onSuccess,
 		onError,
+		onSettled,
+		scope,
 	});
 
-	const persist = (data: {
-		public?: boolean;
-		settings?: PublicPageSettingsUpdate;
-	}) =>
+	const persist = (data: Update) =>
 		kind === "folder"
 			? folderMutation.mutate(data)
 			: spaceMutation.mutate(data);
@@ -127,6 +141,7 @@ export const CollectionShareControl = ({
 			toast.error(
 				getClientErrorMessage(error, "Could not update the collection logo."),
 			),
+		scope,
 	});
 
 	const isPending =
@@ -149,11 +164,11 @@ export const CollectionShareControl = ({
 		persist({ public: false });
 	};
 
-	// Optimistically merge into the local draft but persist only the patch —
+	// Show the patch right away but persist only the patch —
 	// the server merges it into the stored settings, so a concurrent logo
 	// upload (or another in-flight patch) is never overwritten.
 	const updateSettings = (patch: PublicPageSettingsUpdate) => {
-		setDraft((prev) => ({ ...prev, ...patch }));
+		setUnsaved((prev) => [...prev, patch]);
 		persist({ settings: patch });
 	};
 
@@ -168,7 +183,7 @@ export const CollectionShareControl = ({
 			isPublic={pub}
 			isPro={isPro}
 			isPending={isPending}
-			settings={draft}
+			settings={shownSettings}
 			onTogglePublic={handleTogglePublic}
 			onUpdateSettings={updateSettings}
 			onUploadLogo={(file) => logoMutation.mutate(file)}
