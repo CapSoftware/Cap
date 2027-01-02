@@ -4,6 +4,8 @@
 //! a caption lasts while it is drawn or fading out, and where two captions
 //! overlap only the one on screen is kept.
 
+use std::fmt::Write;
+
 use cap_project::caption_words::caption_display_segment;
 use cap_project::{CaptionTrackSegment, MAX_CAPTION_WORD_DURATION, ProjectConfiguration};
 
@@ -203,20 +205,32 @@ pub(crate) fn cues(project: &ProjectConfiguration) -> Vec<Cue> {
     cues
 }
 
-fn timestamp(ms: u64, separator: char) -> String {
-    format!(
+fn write_timestamp(out: &mut String, ms: u64, separator: char) {
+    write!(
+        out,
         "{:02}:{:02}:{:02}{separator}{:03}",
         ms / 3_600_000,
         ms / 60_000 % 60,
         ms / 1000 % 60,
         ms % 1000
     )
+    .unwrap();
 }
 
-fn escape_vtt(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn write_vtt_text(out: &mut String, text: &str) {
+    let mut start = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        let entity = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            _ => continue,
+        };
+        out.push_str(&text[start..index]);
+        out.push_str(entity);
+        start = index + 1;
+    }
+    out.push_str(&text[start..]);
 }
 
 pub(crate) fn format(cues: &[Cue], format: CaptionFormat) -> String {
@@ -228,16 +242,16 @@ pub(crate) fn format(cues: &[Cue], format: CaptionFormat) -> String {
         if index > 0 || format == CaptionFormat::Vtt {
             out.push('\n');
         }
-        let text = match format {
-            CaptionFormat::Srt => cue.text.clone(),
-            CaptionFormat::Vtt => escape_vtt(&cue.text),
-        };
-        out.push_str(&format!(
-            "{}\n{} --> {}\n{text}\n",
-            index + 1,
-            timestamp(cue.start_ms, separator),
-            timestamp(cue.end_ms, separator)
-        ));
+        writeln!(out, "{}", index + 1).unwrap();
+        write_timestamp(&mut out, cue.start_ms, separator);
+        out.push_str(" --> ");
+        write_timestamp(&mut out, cue.end_ms, separator);
+        out.push('\n');
+        match format {
+            CaptionFormat::Srt => out.push_str(&cue.text),
+            CaptionFormat::Vtt => write_vtt_text(&mut out, &cue.text),
+        }
+        out.push('\n');
     }
     out
 }
@@ -245,6 +259,24 @@ pub(crate) fn format(cues: &[Cue], format: CaptionFormat) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escapes_adjacent_entities_only_in_webvtt() {
+        let cue = Cue {
+            start_ms: 3_599_999,
+            end_ms: 3_600_001,
+            text: "é<>&\n字幕&".into(),
+        };
+        let cues = &[cue];
+        assert_eq!(
+            format(cues, CaptionFormat::Srt),
+            "1\n00:59:59,999 --> 01:00:00,001\né<>&\n字幕&\n"
+        );
+        assert_eq!(
+            format(cues, CaptionFormat::Vtt),
+            "WEBVTT\n\n1\n00:59:59.999 --> 01:00:00.001\né&lt;&gt;&amp;\n字幕&amp;\n"
+        );
+    }
 
     fn project(timeline: serde_json::Value, settings: serde_json::Value) -> ProjectConfiguration {
         serde_json::from_value(serde_json::json!({
