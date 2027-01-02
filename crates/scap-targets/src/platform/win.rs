@@ -3,11 +3,10 @@ use image::{
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
 use std::{
-    cell::OnceCell,
     collections::HashMap,
     ffi::OsString,
     mem,
-    os::windows::ffi::OsStringExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -28,18 +27,15 @@ use windows::{
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{
-                BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap,
-                CreateCompatibleDC, CreateSolidBrush, DEVMODEW, DIB_RGB_COLORS,
-                DISPLAY_DEVICE_STATE_FLAGS, DISPLAY_DEVICEW, DeleteDC, DeleteObject,
+                BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+                DEVMODEW, DIB_RGB_COLORS, DISPLAY_DEVICE_STATE_FLAGS, DISPLAY_DEVICEW, DeleteDC,
                 ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplayMonitors,
-                EnumDisplaySettingsW, FillRect, GetDC, GetDIBits, GetMonitorInfoW, GetObjectA,
-                HBRUSH, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-                MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
+                EnumDisplaySettingsW, GdiFlush, GetMonitorInfoW, GetObjectW, HBITMAP, HDC,
+                HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
+                MonitorFromPoint, MonitorFromWindow, SelectObject,
             },
         },
-        Storage::FileSystem::{
-            FILE_FLAGS_AND_ATTRIBUTES, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
-        },
+        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
         System::{
             Threading::{
                 GetCurrentProcessId, OpenProcess, PROCESS_NAME_FORMAT,
@@ -52,22 +48,20 @@ use windows::{
                 GetDpiForMonitor, GetDpiForWindow, GetProcessDpiAwareness, MDT_EFFECTIVE_DPI,
                 PROCESS_PER_MONITOR_DPI_AWARE,
             },
-            Shell::{
-                ExtractIconExW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
-                SHGetFileInfoW,
-            },
+            Shell::ExtractIconExW,
             WindowsAndMessaging::{
-                DI_FLAGS, DestroyIcon, DrawIconEx, EnumWindows, GCLP_HICON, GW_HWNDNEXT,
+                DI_MASK, DI_NORMAL, DrawIconEx, EnumWindows, GCLP_HICON, GCLP_HICONSM, GW_HWNDNEXT,
                 GWL_EXSTYLE, GWL_STYLE, GetClassLongPtrW, GetClassNameW, GetClientRect,
                 GetCursorPos, GetIconInfo, GetLayeredWindowAttributes, GetWindow,
                 GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-                GetWindowTextW, GetWindowThreadProcessId, HICON, ICONINFO, IsIconic, IsWindow,
-                IsWindowVisible, PrivateExtractIconsW, SendMessageW, WM_GETICON, WS_CHILD,
-                WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
+                GetWindowTextW, GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, ICONINFO,
+                IsIconic, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+                SendMessageTimeoutW, WM_GETICON, WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
             },
         },
     },
-    core::{BOOL, PCWSTR, PWSTR},
+    core::{BOOL, Owned, PCWSTR, PWSTR, w},
 };
 
 use crate::bounds::{
@@ -401,19 +395,18 @@ fn get_cursor_position() -> Option<PhysicalPosition> {
 
 #[derive(Default)]
 pub struct WindowListCache {
-    processes: HashMap<u32, ProcessMetadata>,
+    process_paths: HashMap<u32, Option<PathBuf>>,
+    file_descriptions: HashMap<PathBuf, Option<String>>,
     executable_icons: HashMap<PathBuf, Option<Vec<u8>>>,
-}
-
-struct ProcessMetadata {
-    path: Option<PathBuf>,
-    owner_name: OnceCell<Option<String>>,
+    window_icons: HashMap<isize, Option<Vec<u8>>>,
 }
 
 impl WindowListCache {
     pub fn list(&mut self) -> Vec<crate::Window> {
-        self.processes.clear();
+        self.process_paths.clear();
+        self.file_descriptions.clear();
         self.executable_icons.clear();
+        self.window_icons.clear();
         WindowImpl::list_with_cache(self)
             .into_iter()
             .map(crate::Window)
@@ -433,28 +426,43 @@ impl WindowListCache {
     }
 
     pub fn app_icon(&mut self, window: &crate::Window) -> Option<Vec<u8>> {
+        self.app_icon_with_timeout(window).0
+    }
+
+    pub fn app_icon_with_timeout(&mut self, window: &crate::Window) -> (Option<Vec<u8>>, bool) {
         window.raw_handle().app_icon_with_cache(self)
     }
 
-    fn process(&mut self, pid: u32) -> &ProcessMetadata {
-        self.processes
+    pub fn retry_icon(&mut self, window: &crate::Window) -> Option<Vec<u8>> {
+        let handle = window.raw_handle();
+        let icon = match handle.request_icon(ICON_SMALL, 100) {
+            WindowIconReply::Icon(icon) => icon,
+            WindowIconReply::Empty => match handle.request_icon(ICON_BIG, 50) {
+                WindowIconReply::Icon(icon) => icon,
+                _ => return None,
+            },
+            WindowIconReply::TimedOut => return None,
+        };
+        let bytes = hicon_to_png_bytes(icon)?;
+        self.window_icons
+            .insert(handle.0.0 as isize, Some(bytes.clone()));
+        Some(bytes)
+    }
+
+    fn process_path(&mut self, pid: u32) -> Option<&Path> {
+        self.process_paths
             .entry(pid)
-            .or_insert_with(|| ProcessMetadata {
-                path: unsafe { pid_to_exe_path(pid) }.ok(),
-                owner_name: OnceCell::new(),
-            })
+            .or_insert_with(|| unsafe { pid_to_exe_path(pid) }.ok())
+            .as_deref()
     }
 
     fn window_owner_name(&mut self, window: &WindowImpl) -> Option<String> {
-        let process = self.process(window.process_id());
-        let path = process.path.as_ref()?;
-        process
-            .owner_name
-            .get_or_init(|| {
-                let path = path.to_string_lossy();
-                WindowImpl::get_file_description(&path).or_else(|| {
-                    Path::new(path.as_ref())
-                        .file_stem()
+        let path = self.process_path(window.process_id())?.to_owned();
+        self.file_descriptions
+            .entry(path)
+            .or_insert_with_key(|path| {
+                WindowImpl::get_file_description(path).or_else(|| {
+                    path.file_stem()
                         .map(|stem| stem.to_string_lossy().into_owned())
                 })
             })
@@ -655,9 +663,13 @@ impl WindowImpl {
         pid
     }
 
-    fn get_file_description(file_path: &str) -> Option<String> {
+    fn get_file_description(file_path: &Path) -> Option<String> {
         unsafe {
-            let wide_path: Vec<u16> = file_path.encode_utf16().chain(std::iter::once(0)).collect();
+            let wide_path: Vec<u16> = file_path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
 
             let size = GetFileVersionInfoSizeW(PCWSTR(wide_path.as_ptr()), None);
             if size == 0 {
@@ -679,13 +691,9 @@ impl WindowImpl {
             let mut len = 0u32;
             let mut value_ptr: *mut u16 = std::ptr::null_mut();
 
-            let query = "\\StringFileInfo\\040904B0\\FileDescription\0"
-                .encode_utf16()
-                .collect::<Vec<u16>>();
-
             if VerQueryValueW(
                 buffer.as_ptr() as *const _,
-                PCWSTR(query.as_ptr()),
+                w!("\\StringFileInfo\\040904B0\\FileDescription"),
                 &mut value_ptr as *mut _ as *mut *mut _,
                 &mut len,
             )
@@ -702,407 +710,80 @@ impl WindowImpl {
     }
 
     pub fn app_icon(&self) -> Option<Vec<u8>> {
-        self.app_icon_with_cache(&mut WindowListCache::default())
+        unsafe { pid_to_exe_path(self.process_id()) }
+            .ok()
+            .as_deref()
+            .and_then(extract_executable_icons_high_res)
+            .or_else(|| self.window_icon().0)
     }
 
-    fn app_icon_with_cache(&self, cache: &mut WindowListCache) -> Option<Vec<u8>> {
-        let exe_path = cache.process(self.process_id()).path.clone();
-        if let Some(path) = &exe_path {
-            let icon = cache
+    fn app_icon_with_cache(&self, cache: &mut WindowListCache) -> (Option<Vec<u8>>, bool) {
+        let hwnd = self.0.0 as isize;
+        if let Some(icon) = cache.window_icons.get(&hwnd) {
+            return (icon.clone(), false);
+        }
+
+        let path = cache.process_path(self.process_id()).map(Path::to_owned);
+        let icon = path.and_then(|path| {
+            cache
                 .executable_icons
-                .entry(path.clone())
-                .or_insert_with(|| {
-                    let path = path.to_string_lossy();
-                    self.extract_shell_icon_high_res(&path, 512)
-                        .or_else(|| self.extract_executable_icons_high_res(&path))
-                });
-            if let Some(icon) = icon {
-                return Some(icon.clone());
+                .entry(path)
+                .or_insert_with_key(|path| extract_executable_icons_high_res(path))
+                .clone()
+        });
+        let (icon, timed_out) = icon.map_or_else(|| self.window_icon(), |icon| (Some(icon), false));
+        if !timed_out {
+            cache.window_icons.insert(hwnd, icon.clone());
+        }
+        (icon, timed_out)
+    }
+
+    fn window_icon(&self) -> (Option<Vec<u8>>, bool) {
+        let mut timed_out = false;
+        for kind in [ICON_BIG, ICON_SMALL] {
+            match self.request_icon(kind, 50) {
+                WindowIconReply::Icon(icon) => {
+                    if let Some(png) = hicon_to_png_bytes(icon) {
+                        return (Some(png), false);
+                    }
+                }
+                WindowIconReply::Empty => {}
+                WindowIconReply::TimedOut => {
+                    timed_out = true;
+                    break;
+                }
             }
         }
+        let icon = [GCLP_HICON, GCLP_HICONSM]
+            .into_iter()
+            .map(|index| HICON(unsafe { GetClassLongPtrW(self.0, index) } as _))
+            .filter(|icon| !icon.is_invalid())
+            .find_map(hicon_to_png_bytes);
+        let retry = icon.is_none() && timed_out;
+        (icon, retry)
+    }
 
-        unsafe {
-            const GOOD_SIZE_THRESHOLD: i32 = 256;
-
-            // Method 3: Try to get the window's large icon
-            let large_icon = SendMessageW(
+    fn request_icon(&self, kind: u32, timeout_ms: u32) -> WindowIconReply {
+        let mut result = 0;
+        let sent = unsafe {
+            SendMessageTimeoutW(
                 self.0,
                 WM_GETICON,
-                Some(WPARAM(1usize)),
-                Some(LPARAM(0isize)),
-            ); // ICON_BIG = 1
-
-            if large_icon.0 != 0
-                && let Some(result) = self.hicon_to_png_bytes_optimized(HICON(large_icon.0 as _))
-                && result.1 >= GOOD_SIZE_THRESHOLD
-            {
-                return Some(result.0);
-            }
-
-            // Method 4: Try executable file extraction (fallback to original method)
-            if let Some(exe_path) = &exe_path {
-                let wide_path: Vec<u16> = exe_path
-                    .to_string_lossy()
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
-
-                let mut large_icon: HICON = HICON::default();
-                let mut small_icon: HICON = HICON::default();
-
-                let extracted = ExtractIconExW(
-                    PCWSTR(wide_path.as_ptr()),
-                    0, // Only try the first (main) icon
-                    Some(&mut large_icon),
-                    Some(&mut small_icon),
-                    1,
-                );
-
-                if extracted > 0 {
-                    // Try large icon first
-                    if !large_icon.is_invalid() {
-                        if let Some(result) = self.hicon_to_png_bytes_optimized(large_icon) {
-                            let _ = DestroyIcon(large_icon);
-                            if !small_icon.is_invalid() {
-                                let _ = DestroyIcon(small_icon);
-                            }
-                            // Return immediately if we got a good quality icon
-                            if result.1 >= GOOD_SIZE_THRESHOLD {
-                                return Some(result.0);
-                            }
-                        }
-                        let _ = DestroyIcon(large_icon);
-                    }
-
-                    // Try small icon as fallback
-                    if !small_icon.is_invalid() {
-                        if let Some(result) = self.hicon_to_png_bytes_optimized(small_icon) {
-                            let _ = DestroyIcon(small_icon);
-                            return Some(result.0);
-                        }
-                        let _ = DestroyIcon(small_icon);
-                    }
-                }
-            }
-
-            // Method 5: Try small window icon as fallback
-            let small_icon = SendMessageW(
-                self.0,
-                WM_GETICON,
-                Some(WPARAM(0usize)),
-                Some(LPARAM(0isize)),
-            ); // ICON_SMALL = 0
-
-            if small_icon.0 != 0
-                && let Some(result) = self.hicon_to_png_bytes_optimized(HICON(small_icon.0 as _))
-            {
-                return Some(result.0);
-            }
-
-            let class_icon = GetClassLongPtrW(self.0, GCLP_HICON) as isize;
-            if class_icon != 0
-                && let Some(result) = self.hicon_to_png_bytes_optimized(HICON(class_icon as _))
-            {
-                return Some(result.0);
-            }
-
-            None
+                WPARAM(kind as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                timeout_ms,
+                Some(&mut result),
+            )
+        };
+        if sent.0 == 0 {
+            return WindowIconReply::TimedOut;
         }
-    }
-
-    fn extract_shell_icon_high_res(&self, exe_path: &str, target_size: i32) -> Option<Vec<u8>> {
-        unsafe {
-            let wide_path: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
-
-            // Try different shell icon sizes
-            let icon_flags = [
-                SHGFI_ICON | SHGFI_LARGEICON, // Large system icon
-                SHGFI_ICON | SHGFI_SMALLICON, // Small system icon as fallback
-            ];
-
-            for flags in icon_flags {
-                let mut file_info = SHFILEINFOW::default();
-                let result = SHGetFileInfoW(
-                    windows::core::PCWSTR(wide_path.as_ptr()),
-                    FILE_FLAGS_AND_ATTRIBUTES(0),
-                    Some(&mut file_info),
-                    std::mem::size_of::<SHFILEINFOW>() as u32,
-                    flags,
-                );
-
-                if result != 0 && !file_info.hIcon.is_invalid() {
-                    if let Some(result) = self.hicon_to_png_bytes_optimized(file_info.hIcon) {
-                        let _ = DestroyIcon(file_info.hIcon);
-                        if result.1 >= target_size / 2 {
-                            // Accept if at least half target size
-                            return Some(result.0);
-                        }
-                    }
-                    let _ = DestroyIcon(file_info.hIcon);
-                }
-            }
-
-            None
-        }
-    }
-
-    fn extract_executable_icons_high_res(&self, exe_path: &str) -> Option<Vec<u8>> {
-        unsafe {
-            let wide_path: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
-
-            let mut path_buffer = [0u16; 260];
-            let copy_len = wide_path.len().min(path_buffer.len());
-            path_buffer[..copy_len].copy_from_slice(&wide_path[..copy_len]);
-
-            let icon_count = ExtractIconExW(PCWSTR(wide_path.as_ptr()), -1, None, None, 0);
-
-            let total_icons = if icon_count > 0 {
-                icon_count as usize
-            } else {
-                1
-            };
-
-            let max_icons_to_try = total_icons.min(8);
-            let size_candidates: [i32; 12] = [512, 400, 256, 192, 128, 96, 72, 64, 48, 32, 24, 16];
-
-            let mut best_icon: Option<Vec<u8>> = None;
-            let mut best_size: i32 = 0;
-
-            for &size in &size_candidates {
-                for index in 0..max_icons_to_try {
-                    let mut icon_slot = [HICON::default(); 1];
-
-                    let extracted = PrivateExtractIconsW(
-                        &path_buffer,
-                        index as i32,
-                        size,
-                        size,
-                        Some(&mut icon_slot),
-                        None,
-                        0,
-                    );
-
-                    if extracted == 0 {
-                        continue;
-                    }
-
-                    let icon_handle = icon_slot[0];
-                    if icon_handle.is_invalid() {
-                        continue;
-                    }
-
-                    let icon_result = self.hicon_to_png_bytes_optimized(icon_handle);
-                    let _ = DestroyIcon(icon_handle);
-
-                    if let Some((png_data, realized_size)) = icon_result
-                        && realized_size > best_size
-                    {
-                        best_size = realized_size;
-                        best_icon = Some(png_data);
-
-                        if best_size >= 256 {
-                            return best_icon;
-                        }
-                    }
-                }
-            }
-
-            best_icon
-        }
-    }
-
-    fn get_icon_size(&self, icon: HICON) -> Option<(i32, i32)> {
-        unsafe {
-            let mut icon_info = ICONINFO::default();
-            if GetIconInfo(icon, &mut icon_info).is_err() {
-                return None;
-            }
-
-            // Get bitmap info to determine actual size
-            let mut bitmap_info = BITMAP::default();
-            let result = GetObjectA(
-                HGDIOBJ(icon_info.hbmColor.0),
-                mem::size_of::<BITMAP>() as i32,
-                Some(&mut bitmap_info as *mut _ as *mut _),
-            );
-
-            // Clean up bitmap handles
-            let _ = DeleteObject(icon_info.hbmColor.into());
-            let _ = DeleteObject(icon_info.hbmMask.into());
-
-            if result > 0 {
-                Some((bitmap_info.bmWidth, bitmap_info.bmHeight))
-            } else {
-                None
-            }
-        }
-    }
-
-    fn hicon_to_png_bytes_optimized(&self, icon: HICON) -> Option<(Vec<u8>, i32)> {
-        unsafe {
-            let mut icon_info = ICONINFO::default();
-            if GetIconInfo(icon, &mut icon_info).is_err() {
-                return None;
-            }
-
-            let screen_dc = GetDC(Some(HWND::default()));
-            let mem_dc = CreateCompatibleDC(Some(screen_dc));
-
-            let native_size = self.get_icon_size(icon);
-            let target_sizes: Vec<i32> = if let Some((width, height)) = native_size {
-                let native_dim = width.max(height);
-                if native_dim > 0 {
-                    let mut sizes = Vec::with_capacity(10);
-                    sizes.push(native_dim);
-                    for &candidate in &[256, 192, 128, 96, 64, 48, 32, 24, 16] {
-                        if candidate > 0 && candidate < native_dim {
-                            sizes.push(candidate);
-                        }
-                    }
-                    if sizes.is_empty() {
-                        vec![native_dim]
-                    } else {
-                        sizes
-                    }
-                } else {
-                    vec![256, 192, 128, 96, 64, 48, 32, 24, 16]
-                }
-            } else {
-                vec![512, 256, 192, 128, 96, 64, 48, 32, 24, 16]
-            };
-
-            let mut deduped = Vec::new();
-            for size in target_sizes.into_iter() {
-                if !deduped.contains(&size) {
-                    deduped.push(size);
-                }
-            }
-
-            for size in deduped.into_iter().filter(|size| *size > 0) {
-                if let Some((png_data, realized_size)) =
-                    self.try_convert_icon_to_png(icon, size, screen_dc, mem_dc)
-                {
-                    let _ = DeleteDC(mem_dc);
-                    let _ = ReleaseDC(Some(HWND::default()), screen_dc);
-                    let _ = DeleteObject(icon_info.hbmColor.into());
-                    let _ = DeleteObject(icon_info.hbmMask.into());
-
-                    return Some((png_data, realized_size));
-                }
-            }
-
-            let _ = DeleteDC(mem_dc);
-            let _ = ReleaseDC(Some(HWND::default()), screen_dc);
-            let _ = DeleteObject(icon_info.hbmColor.into());
-            let _ = DeleteObject(icon_info.hbmMask.into());
-
-            None
-        }
-    }
-
-    fn try_convert_icon_to_png(
-        &self,
-        icon: HICON,
-        size: i32,
-        screen_dc: HDC,
-        mem_dc: HDC,
-    ) -> Option<(Vec<u8>, i32)> {
-        unsafe {
-            let width = size;
-            let height = size;
-
-            let mut bitmap_info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    biSizeImage: 0,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                },
-                bmiColors: [Default::default(); 1],
-            };
-
-            let bitmap = CreateCompatibleBitmap(screen_dc, width, height);
-            if bitmap.is_invalid() {
-                return None;
-            }
-
-            let old_bitmap = SelectObject(mem_dc, bitmap.into());
-
-            let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0));
-            let rect = RECT {
-                left: 0,
-                top: 0,
-                right: width,
-                bottom: height,
-            };
-            let _ = FillRect(mem_dc, &rect, brush);
-            let _ = DeleteObject(brush.into());
-
-            let draw_result = DrawIconEx(
-                mem_dc,
-                0,
-                0,
-                icon,
-                width,
-                height,
-                0,
-                Some(HBRUSH::default()),
-                DI_FLAGS(0x0003),
-            );
-
-            let mut result: Option<(Vec<u8>, i32)> = None;
-
-            if draw_result.is_ok() {
-                let mut buffer = vec![0u8; (width * height * 4) as usize];
-                let get_bits_result = GetDIBits(
-                    mem_dc,
-                    bitmap,
-                    0,
-                    height as u32,
-                    Some(buffer.as_mut_ptr() as *mut _),
-                    &mut bitmap_info,
-                    DIB_RGB_COLORS,
-                );
-
-                if get_bits_result > 0 {
-                    let has_content = buffer.chunks_exact(4).any(|chunk| chunk[3] != 0);
-
-                    if has_content {
-                        for chunk in buffer.chunks_exact_mut(4) {
-                            chunk.swap(0, 2);
-                        }
-
-                        let mut png_data = Vec::new();
-                        if PngEncoder::new_with_quality(
-                            &mut png_data,
-                            CompressionType::Fast,
-                            FilterType::Sub,
-                        )
-                        .write_image(
-                            &buffer,
-                            width as u32,
-                            height as u32,
-                            image::ColorType::Rgba8,
-                        )
-                        .is_ok()
-                        {
-                            result = Some((png_data, width));
-                        }
-                    }
-                }
-            }
-
-            let _ = SelectObject(mem_dc, old_bitmap);
-            let _ = DeleteObject(bitmap.into());
-
-            result
+        let icon = HICON(result as _);
+        if icon.is_invalid() {
+            WindowIconReply::Empty
+        } else {
+            WindowIconReply::Icon(icon)
         }
     }
 
@@ -1224,23 +905,18 @@ impl WindowImpl {
     pub fn name(&self) -> Option<String> {
         let len = unsafe { GetWindowTextLengthW(self.0) };
 
-        let mut name = vec![0u16; usize::try_from(len).unwrap() + 1];
-        if len >= 1 {
-            let copied = unsafe { GetWindowTextW(self.0, &mut name) };
-            if copied == 0 {
-                return Some(String::new());
-            }
+        if len <= 0 {
+            return Some(String::new());
         }
-
-        String::from_utf16(
-            &name
-                .as_slice()
-                .iter()
-                .take_while(|ch| **ch != 0x0000)
-                .copied()
-                .collect::<Vec<u16>>(),
-        )
-        .ok()
+        let mut name = vec![0u16; len as usize + 1];
+        let copied = unsafe { GetWindowTextW(self.0, &mut name) };
+        if copied <= 0 {
+            return Some(String::new());
+        }
+        let copied = (copied as usize).min(name.len());
+        let name = &name[..copied];
+        let end = name.iter().position(|&ch| ch == 0).unwrap_or(copied);
+        String::from_utf16(&name[..end]).ok()
     }
 
     pub fn is_on_screen(&self) -> bool {
@@ -1267,7 +943,7 @@ impl WindowImpl {
             return false;
         }
 
-        let Some(owner_process_path) = &cache.process(self.process_id()).path else {
+        let Some(owner_process_path) = cache.process_path(self.process_id()) else {
             return false;
         };
 
@@ -1292,7 +968,7 @@ impl WindowImpl {
             return false;
         }
 
-        if let Some(exe_path) = &cache.process(id).path
+        if let Some(exe_path) = cache.process_path(id)
             && is_ignored_executable(exe_path)
         {
             return false;
@@ -1323,6 +999,213 @@ impl WindowImpl {
     }
 }
 
+const MAX_NATIVE_ICON_SIZE: i32 = 256;
+type OwnedIcon = Owned<HICON>;
+
+enum WindowIconReply {
+    Icon(HICON),
+    Empty,
+    TimedOut,
+}
+
+// windows 0.60 binds the filename as &[u16; 260], but user32 accepts a NUL-terminated path.
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn PrivateExtractIconsW(
+        path: PCWSTR,
+        index: i32,
+        width: i32,
+        height: i32,
+        icons: *mut HICON,
+        ids: *mut u32,
+        count: u32,
+        flags: u32,
+    ) -> u32;
+}
+
+fn extract_executable_icons_high_res(path: &Path) -> Option<Vec<u8>> {
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let extract = |index, size| {
+        let mut icon = OwnedIcon::default();
+        let count = unsafe {
+            PrivateExtractIconsW(
+                PCWSTR(wide_path.as_ptr()),
+                index,
+                size,
+                size,
+                &mut *icon,
+                std::ptr::null_mut(),
+                1,
+                0,
+            )
+        };
+        if count != 1 || icon.is_invalid() {
+            return None;
+        }
+        IconBitmap::render(*icon)
+    };
+
+    if let Some(icon) = extract(0, MAX_NATIVE_ICON_SIZE) {
+        return icon.into_png();
+    }
+
+    let count = unsafe { ExtractIconExW(PCWSTR(wide_path.as_ptr()), -1, None, None, 0) };
+    if count == 0 || count == u32::MAX {
+        return None;
+    }
+
+    let mut best: Option<IconBitmap> = None;
+    for size in [MAX_NATIVE_ICON_SIZE, 128, 64, 48, 32, 16] {
+        let first = i32::from(size == MAX_NATIVE_ICON_SIZE);
+        for index in first..count.min(8) as i32 {
+            let Some(icon) = extract(index, size) else {
+                continue;
+            };
+            if icon.width >= 128 {
+                return icon.into_png();
+            }
+            if best.as_ref().is_none_or(|saved| icon.width > saved.width) {
+                best = Some(icon);
+            }
+        }
+        if best.as_ref().is_some_and(|icon| icon.width >= size) {
+            break;
+        }
+    }
+    best?.into_png()
+}
+
+fn hicon_to_png_bytes(icon: HICON) -> Option<Vec<u8>> {
+    IconBitmap::render(icon)?.into_png()
+}
+
+fn icon_layout(icon: HICON) -> Option<(i32, i32, bool)> {
+    let mut info = ICONINFO::default();
+    unsafe { GetIconInfo(icon, &mut info) }.ok()?;
+    let color = unsafe { Owned::new(info.hbmColor) };
+    let mask = unsafe { Owned::new(info.hbmMask) };
+    let monochrome = color.is_invalid();
+    let bitmap = if monochrome { *mask } else { *color };
+    let mut details = BITMAP::default();
+    let copied = unsafe {
+        GetObjectW(
+            bitmap.into(),
+            mem::size_of::<BITMAP>() as i32,
+            Some(std::ptr::from_mut(&mut details).cast()),
+        )
+    };
+    let width = details.bmWidth;
+    let height = if monochrome {
+        details.bmHeight / 2
+    } else {
+        details.bmHeight
+    };
+    (copied != 0 && width > 0 && height > 0).then_some((
+        width.min(MAX_NATIVE_ICON_SIZE),
+        height.min(MAX_NATIVE_ICON_SIZE),
+        monochrome || details.bmBitsPixel < 32,
+    ))
+}
+
+struct IconBitmap {
+    _dib: Owned<HBITMAP>,
+    bits: std::ptr::NonNull<[u8]>,
+    width: i32,
+    height: i32,
+}
+
+impl IconBitmap {
+    fn render(icon: HICON) -> Option<Self> {
+        let (width, height, needs_mask) = icon_layout(icon)?;
+        if let Some(bitmap) = Self::render_surface(icon, width, height, needs_mask) {
+            return Some(bitmap);
+        }
+        (!needs_mask)
+            .then(|| Self::render_surface(icon, width, height, true))
+            .flatten()
+    }
+
+    fn render_surface(icon: HICON, width: i32, height: i32, needs_mask: bool) -> Option<Self> {
+        let dib_height = if needs_mask { height * 2 } else { height };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -dib_height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let dib = unsafe {
+            Owned::new(CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?)
+        };
+        if bits.is_null() {
+            return None;
+        }
+
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return None;
+            }
+            let old = SelectObject(dc, (*dib).into());
+            let drawn = !old.is_invalid()
+                && DrawIconEx(dc, 0, 0, icon, width, height, 0, None, DI_NORMAL).is_ok()
+                && (!needs_mask
+                    || DrawIconEx(dc, 0, height, icon, width, height, 0, None, DI_MASK).is_ok())
+                && GdiFlush().as_bool();
+            if !old.is_invalid() {
+                let _ = SelectObject(dc, old);
+            }
+            let _ = DeleteDC(dc);
+            if !drawn {
+                return None;
+            }
+        }
+
+        // A top-down 32-bit DIB has no row padding. Legacy icons use the lower half for the AND mask.
+        let bits = unsafe {
+            std::slice::from_raw_parts_mut(bits.cast::<u8>(), (width * dib_height * 4) as usize)
+        };
+        let (pixels, mask) = bits.split_at_mut((width * height * 4) as usize);
+        if needs_mask {
+            for (px, mask_px) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                px[3] = !mask_px[0];
+            }
+        }
+        if !pixels.chunks_exact(4).any(|px| px[3] != 0) {
+            return None;
+        }
+        Some(Self {
+            _dib: dib,
+            bits: pixels.into(),
+            width,
+            height,
+        })
+    }
+
+    fn into_png(mut self) -> Option<Vec<u8>> {
+        let (width, height) = (self.width as u32, self.height as u32);
+        let pixels = unsafe { self.bits.as_mut() };
+        for px in pixels.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let mut png = Vec::new();
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
+            .write_image(pixels, width, height, image::ColorType::Rgba8)
+            .ok()?;
+        Some(png)
+    }
+}
+
 fn is_ignored_executable(path: &Path) -> bool {
     path.file_stem()
         .and_then(|name| name.to_str())
@@ -1349,7 +1232,7 @@ fn is_window_valid_for_enumeration(
             return false;
         }
 
-        if let Some(exe_path) = &cache.process(process_id).path
+        if let Some(exe_path) = cache.process_path(process_id)
             && is_ignored_executable(exe_path)
         {
             return false;
@@ -1507,6 +1390,104 @@ unsafe fn pid_to_exe_path(pid: u32) -> Result<PathBuf, windows::core::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode_icon(bytes: &[u8]) -> image::RgbaImage {
+        let image =
+            image::load_from_memory_with_format(bytes, image::ImageFormat::Png).expect("valid PNG");
+        assert_eq!(image.color(), image::ColorType::Rgba8);
+        let rgba = image.into_rgba8();
+        assert!(rgba.pixels().any(|pixel| pixel[3] != 0));
+        rgba
+    }
+
+    #[test]
+    fn extracts_explorer_icon_at_most_256_pixels() {
+        let explorer = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        let icon = extract_executable_icons_high_res(&explorer).expect("Explorer icon");
+        let image = decode_icon(&icon);
+        assert!(image.width() <= 256 && image.height() <= 256);
+    }
+
+    #[test]
+    fn missing_and_long_executable_paths_have_no_icon() {
+        let missing = std::env::temp_dir().join("scap-targets-missing-executable.exe");
+        assert!(extract_executable_icons_high_res(&missing).is_none());
+        let long = missing.join("x".repeat(260)).join("missing.exe");
+        assert!(extract_executable_icons_high_res(&long).is_none());
+    }
+
+    #[test]
+    fn renders_32_bit_icons_in_rgba_order() {
+        use windows::Win32::UI::WindowsAndMessaging::CreateIcon;
+
+        let mask = [0u8; 32];
+        let color = [0x1e_u8, 0x42, 0x73, 0xff].repeat(16 * 16);
+        let icon = unsafe {
+            OwnedIcon::new(CreateIcon(None, 16, 16, 1, 32, mask.as_ptr(), color.as_ptr()).unwrap())
+        };
+        let image = decode_icon(&hicon_to_png_bytes(*icon).expect("render ARGB icon"));
+        assert_eq!(image.dimensions(), (16, 16));
+        assert_eq!(image.get_pixel(0, 0).0, [0x73, 0x42, 0x1e, 0xff]);
+    }
+
+    #[test]
+    fn renders_32_bit_masked_icon_without_alpha() {
+        use windows::Win32::UI::WindowsAndMessaging::CreateIcon;
+
+        let mask = [0xff_u8, 0x00].repeat(16);
+        let color = [0x1e_u8, 0x42, 0x73, 0x00].repeat(16 * 16);
+        let icon = unsafe {
+            OwnedIcon::new(CreateIcon(None, 16, 16, 1, 32, mask.as_ptr(), color.as_ptr()).unwrap())
+        };
+        let image = decode_icon(&hicon_to_png_bytes(*icon).expect("render 32-bit masked icon"));
+        assert_eq!(image.dimensions(), (16, 16));
+        assert_eq!(image.get_pixel(0, 0)[3], 0);
+        assert_eq!(image.get_pixel(15, 0).0, [0x73, 0x42, 0x1e, 0xff]);
+
+        let blank_mask = [0xff_u8; 32];
+        let blank_color = [0u8; 16 * 16 * 4];
+        let blank = unsafe {
+            OwnedIcon::new(
+                CreateIcon(
+                    None,
+                    16,
+                    16,
+                    1,
+                    32,
+                    blank_mask.as_ptr(),
+                    blank_color.as_ptr(),
+                )
+                .unwrap(),
+            )
+        };
+        assert!(hicon_to_png_bytes(*blank).is_none());
+    }
+
+    #[test]
+    fn monochrome_icon_uses_half_the_mask_height() {
+        use windows::Win32::UI::WindowsAndMessaging::CreateIcon;
+
+        let mask = [0xffu8, 0].repeat(16);
+        let xor = [0, 0xffu8].repeat(16);
+        let icon = unsafe {
+            OwnedIcon::new(CreateIcon(None, 16, 16, 1, 1, mask.as_ptr(), xor.as_ptr()).unwrap())
+        };
+        let image = decode_icon(&hicon_to_png_bytes(*icon).expect("render monochrome icon"));
+        assert_eq!(image.dimensions(), (16, 16));
+        assert_eq!(image.get_pixel(0, 0)[3], 0);
+        assert_eq!(image.get_pixel(15, 0).0, [255; 4]);
+    }
+
+    #[test]
+    fn renders_distinct_system_icons_as_rgba() {
+        use windows::Win32::UI::WindowsAndMessaging::{IDI_APPLICATION, IDI_WARNING, LoadIconW};
+
+        let [application, warning] = [IDI_APPLICATION, IDI_WARNING].map(|resource| {
+            let icon = unsafe { LoadIconW(None, resource) }.expect("load shared icon");
+            decode_icon(&hicon_to_png_bytes(icon).expect("render shared icon"))
+        });
+        assert_ne!(application, warning);
+    }
 
     #[test]
     fn panel_follows_the_gdi_source_and_rejects_mirrored_or_unknown_outputs() {
