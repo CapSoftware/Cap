@@ -7,10 +7,10 @@
 //! disk, so nothing in the library is ever deleted from here.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -244,7 +244,22 @@ fn set_skip_remove_confirm(skip: bool) -> bool {
     crate::store::set_store_setting(STORE_SECTION, SKIP_REMOVE_CONFIRM_KEY, Value::Bool(skip))
 }
 
-pub fn set_keep(keep: Keep) -> bool {
+pub fn set_keep(keep: Keep, cx: &mut App) -> bool {
+    if !save_keep(keep) {
+        return false;
+    }
+    if let Some(band) = band_window(cx)
+        && band
+            .update(cx, |view, _, cx| view.change_keep(keep, cx))
+            .is_ok()
+    {
+        return true;
+    }
+    retain_cached_tiles(|_| false);
+    true
+}
+
+fn save_keep(keep: Keep) -> bool {
     crate::store::set_store_setting(STORE_SECTION, KEEP_KEY, Value::from(keep.as_json()))
 }
 
@@ -1599,6 +1614,8 @@ pub struct HistoryView {
     popup: Option<Popup>,
     press: Option<Press>,
     now: f64,
+    window: gpui::AnyWindowHandle,
+    tile_generation: u64,
     /// Only the newest scan's result is applied.
     scan: u64,
 }
@@ -1663,6 +1680,8 @@ impl HistoryView {
             popup: None,
             press: None,
             now: now_millis(),
+            window: window.window_handle(),
+            tile_generation: 0,
             scan: 0,
         };
         view.rescan(cx);
@@ -1735,8 +1754,31 @@ impl HistoryView {
         .detach();
     }
 
+    fn change_keep(&mut self, keep: Keep, cx: &mut Context<Self>) {
+        self.prefs.keep = keep;
+        self.now = now_millis();
+        self.set_preview(false, cx);
+        self.preview_image = None;
+        self.preview_decode = None;
+        self.apply_prefs(cx);
+        self.rescan(cx);
+    }
+
     fn apply_prefs(&mut self, cx: &mut Context<Self>) {
+        if band_window(cx).map(Into::into) != Some(self.window) {
+            return;
+        }
         self.items = visible(self.in_window.clone(), &self.prefs, self.now);
+        self.decoding.clear();
+        self.tile_generation += 1;
+        let visible: HashSet<_> = self
+            .items
+            .iter()
+            .filter_map(|i| i.thumbnail.as_deref())
+            .collect();
+        self.thumbs
+            .retain(|path, _| visible.contains(path.as_path()));
+        retain_cached_tiles(|path| visible.contains(path));
         let len = self.shown().len();
         self.selected = self.selected.min(len.saturating_sub(1));
         self.scroll = self.scroll.min(max_scroll(len, self.row));
@@ -1875,6 +1917,10 @@ impl HistoryView {
                 item.thumbnail = thumbnail.clone();
             }
         }
+        self.apply_prefs(cx);
+        if let Some(path) = thumbnail {
+            self.thumbs.remove(&path);
+        }
         self.preview_image = None;
         self.preview_decode = None;
         if self.preview {
@@ -1999,9 +2045,9 @@ impl HistoryView {
         let item = self.selected_item();
         match action {
             Action::Keep(keep) => {
-                self.prefs.keep = keep;
+                self.change_keep(keep, cx);
                 let save = cx.background_executor().spawn(async move {
-                    if !set_keep(keep) {
+                    if !save_keep(keep) {
                         tracing::error!("capture history: saving Keep History failed");
                     }
                 });
@@ -2011,7 +2057,6 @@ impl HistoryView {
                     cx.update(crate::tray::refresh_previous);
                 })
                 .detach();
-                self.rescan(cx);
             }
             Action::ClearHistory => self.popup = Some(Popup::ConfirmClear),
             Action::OpenEditor => {
@@ -2210,6 +2255,9 @@ impl HistoryView {
     }
 
     fn decode_around(&mut self, shown: &[usize], window: &mut Window, cx: &mut Context<Self>) {
+        if band_window(cx).map(Into::into) != Some(self.window) {
+            return;
+        }
         self.prepare_preview(true, cx);
         let first = (self.scroll / CARD_STEP).floor() as usize;
         let fits = (self.row / CARD_STEP).ceil() as usize + 1;
@@ -2266,19 +2314,31 @@ impl HistoryView {
             if self.thumbs.contains_key(&path) || !self.decoding.insert(path.clone()) {
                 continue;
             }
+            let generation = self.tile_generation;
+            let cache_generation = tile_cache_generation();
             cx.spawn(async move |this, cx| {
                 let source = path.clone();
-                let image = cx
+                let result = cx
                     .background_executor()
-                    .spawn(async move { decode_thumbnail(&source) })
+                    .spawn(async move { load_thumbnail(&source, cache_generation) })
                     .await;
                 this.update(cx, |view, cx| {
+                    if generation != view.tile_generation {
+                        return;
+                    }
                     // A file that fails to decode stays marked, so it is not
                     // retried every frame.
-                    if let Some(image) = image {
-                        view.decoding.remove(&path);
-                        view.thumbs.insert(path, image);
-                        cx.notify();
+                    match result {
+                        TileLoad::Ready(image) => {
+                            view.decoding.remove(&path);
+                            view.thumbs.insert(path, image);
+                            cx.notify();
+                        }
+                        TileLoad::Retry => {
+                            view.decoding.remove(&path);
+                            cx.notify();
+                        }
+                        TileLoad::Failed => {}
                     }
                 })
                 .ok();
@@ -3410,6 +3470,72 @@ fn decode_capture(path: &Path) -> Option<image::DynamicImage> {
     })
 }
 
+struct TileCache {
+    generation: u64,
+    entries: VecDeque<(PathBuf, u128, Arc<RenderImage>)>,
+}
+
+static TILE_CACHE: Mutex<TileCache> = Mutex::new(TileCache {
+    generation: 0,
+    entries: VecDeque::new(),
+});
+
+enum TileLoad {
+    Ready(Arc<RenderImage>),
+    Retry,
+    Failed,
+}
+
+fn tile_cache_generation() -> u64 {
+    TILE_CACHE.lock().unwrap().generation
+}
+
+fn retain_cached_tiles(keep: impl Fn(&Path) -> bool) {
+    let mut cache = TILE_CACHE.lock().unwrap();
+    cache.generation = cache.generation.wrapping_add(1);
+    cache.entries.retain(|(path, _, _)| keep(path));
+}
+
+fn load_thumbnail(path: &Path, generation: u64) -> TileLoad {
+    let Some(version) = library::source_version(path) else {
+        return TileLoad::Failed;
+    };
+    {
+        let mut cache = TILE_CACHE.lock().unwrap();
+        if cache.generation != generation {
+            return TileLoad::Failed;
+        }
+        if let Some(i) = cache.entries.iter().position(|(p, _, _)| p == path) {
+            let entry = cache.entries.remove(i).unwrap();
+            if entry.1 == version {
+                let image = entry.2.clone();
+                cache.entries.push_front(entry);
+                return TileLoad::Ready(image);
+            }
+        }
+    }
+    let Some(image) = decode_thumbnail(path) else {
+        return TileLoad::Failed;
+    };
+    let current = library::source_version(path);
+    if current != Some(version) {
+        return if current.is_some() {
+            TileLoad::Retry
+        } else {
+            TileLoad::Failed
+        };
+    }
+    let mut cache = TILE_CACHE.lock().unwrap();
+    if cache.generation == generation {
+        cache.entries.retain(|(p, _, _)| p != path);
+        cache
+            .entries
+            .push_front((path.to_owned(), version, image.clone()));
+        cache.entries.truncate(THUMB_CACHE);
+    }
+    TileLoad::Ready(image)
+}
+
 /// A card's image, already cut to the card's shape, because a cover-fit
 /// image draws past a card it doesn't match (a tall scrolling capture ran
 /// over the caption). Only this stays decoded per card: the larger image
@@ -4487,6 +4613,61 @@ mod tests {
             assert_eq!(tile.color_space(), expected.color_space());
             assert!(tile == expected);
         }
+    }
+
+    #[gpui::test]
+    fn cached_thumbnails_validate_sources_and_respect_retention_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let load = |path: &Path| match load_thumbnail(path, tile_cache_generation()) {
+            TileLoad::Ready(image) => image,
+            _ => panic!("expected decoded tile"),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.png");
+        image::RgbaImage::new(8, 8).save(&path).unwrap();
+        let first = load(&path);
+        assert!(Arc::ptr_eq(&first, &load(&path)));
+        let time = path.metadata().unwrap().modified().unwrap();
+        image::RgbaImage::new(128, 128).save(&path).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let updated = load(&path);
+        assert!(!Arc::ptr_eq(&first, &updated));
+        let stale_gen = tile_cache_generation();
+        retain_cached_tiles(|p| p != path);
+        assert!(matches!(load_thumbnail(&path, stale_gen), TileLoad::Failed));
+        let reloaded = load(&path);
+        assert!(!Arc::ptr_eq(&updated, &reloaded));
+        for i in 0..THUMB_CACHE {
+            let extra = dir.path().join(format!("{i}.png"));
+            image::RgbaImage::new(4, 4).save(&extra).unwrap();
+            load(&extra);
+        }
+        assert!(!Arc::ptr_eq(&reloaded, &load(&path)));
+
+        let queued = tile_cache_generation();
+        crate::store::set_test_tauri_store_path(Some(dir.path().to_owned()));
+        cx.update(|cx| assert!(!set_keep(Keep::Never, cx)));
+        assert_eq!(tile_cache_generation(), queued);
+
+        let store = dir.path().join("store.json");
+        std::fs::write(&store, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store));
+        for policy in [Keep::OneDay, Keep::Never] {
+            let tile = load(&path);
+            let queued = tile_cache_generation();
+            cx.update(|cx| assert!(set_keep(policy, cx)));
+            assert_eq!(keep(), policy);
+            assert!(TILE_CACHE.lock().unwrap().entries.is_empty());
+            assert!(matches!(load_thumbnail(&path, queued), TileLoad::Failed));
+            assert_eq!(Arc::strong_count(&tile), 1);
+        }
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[test]
