@@ -3412,3 +3412,64 @@ fn bench_cleanup_render_many_cuts() {
         cached_clicks / clicks as u32
     );
 }
+
+#[gpui::test]
+fn kept_fillers_stay_kept_through_other_edits(cx: &mut gpui::TestAppContext) {
+    use super::TranscriptState;
+
+    let words = [
+        ("We", 1.0, 1.3),
+        ("um,", 1.5, 1.8),
+        ("sorted.", 3.2, 3.6),
+        ("The", 5.0, 5.3),
+        ("uh,", 5.6, 5.9),
+        ("toggle.", 7.8, 8.2),
+    ];
+    let durations = [10.0];
+    let mut project = project(&words, &durations);
+    let mut state = cx.update(|cx| TranscriptState::new(cx.focus_handle()));
+    state.open = true;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    let live = |state: &TranscriptState| {
+        let doc = state.doc.clone().unwrap();
+        state
+            .live_fillers()
+            .iter()
+            .map(|(_, filler)| doc.words[filler.words.start].text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(live(&state), ["um,", "uh,"]);
+    let um = state.doc.as_ref().unwrap().fillers[0].words.start;
+    state.ignore_filler(um);
+    assert_eq!(live(&state), ["uh,"]);
+
+    // A word added before the kept filler moves its index; a spelling fix
+    // after it changes only the text.
+    project.captions = Some(captions(&[
+        ("So", 0.5, 0.8),
+        ("We", 1.0, 1.3),
+        ("um,", 1.5, 1.8),
+        ("sorted.", 3.2, 3.6),
+        ("The", 5.0, 5.3),
+        ("uh,", 5.6, 5.9),
+        ("toggled.", 7.8, 8.2),
+    ]));
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(live(&state), ["uh,"]);
+
+    // A kept filler that is itself rewritten is a new word.
+    project.captions = Some(captions(&[
+        ("So", 0.5, 0.8),
+        ("We", 1.0, 1.3),
+        ("erm,", 1.5, 1.8),
+        ("sorted.", 3.2, 3.6),
+        ("The", 5.0, 5.3),
+        ("uh,", 5.6, 5.9),
+        ("toggled.", 7.8, 8.2),
+    ]));
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert!(state.cleanup.ignored.is_empty());
+}
