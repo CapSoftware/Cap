@@ -3822,6 +3822,46 @@ pub struct OverlayTrack {
     pub track: u32,
 }
 
+fn descending_tracks(block_start: u32, mut lanes: u64) -> impl Iterator<Item = u32> {
+    std::iter::from_fn(move || {
+        let track = lanes.checked_ilog2()?;
+        lanes ^= 1_u64 << track;
+        Some(block_start + track)
+    })
+}
+
+fn append_overlay_tracks(
+    available: &mut Vec<OverlayTrack>,
+    kind: OverlayTrackKind,
+    mut tracks: impl ExactSizeIterator<Item = u32>,
+) {
+    let Some(first) = tracks.next() else {
+        return;
+    };
+    let block_start = first / u64::BITS * u64::BITS;
+    let mut lanes = 1_u64 << (first - block_start);
+    for track in tracks.by_ref() {
+        let Some(bit) = 1_u64.checked_shl(track.wrapping_sub(block_start)) else {
+            let mut ids = Vec::with_capacity(lanes.count_ones() as usize + 1 + tracks.len());
+            ids.extend(descending_tracks(block_start, lanes));
+            ids.push(track);
+            ids.extend(tracks);
+            ids.sort_unstable();
+            ids.dedup();
+            available.extend(
+                ids.into_iter()
+                    .rev()
+                    .map(|track| OverlayTrack { kind, track }),
+            );
+            return;
+        };
+        lanes |= bit;
+    }
+    available.reserve(lanes.count_ones() as usize);
+    available
+        .extend(descending_tracks(block_start, lanes).map(|track| OverlayTrack { kind, track }));
+}
+
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectConfiguration {
@@ -4169,50 +4209,31 @@ impl ProjectConfiguration {
             return Vec::new();
         };
         let mut available = Vec::new();
-        for (kind, mut tracks) in [
-            (
-                OverlayTrackKind::Text,
-                timeline
-                    .text_segments
-                    .iter()
-                    .map(|segment| segment.track)
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                OverlayTrackKind::Shape,
-                timeline
-                    .shape_segments
-                    .iter()
-                    .map(|segment| segment.track)
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                OverlayTrackKind::Image,
-                timeline
-                    .image_segments
-                    .iter()
-                    .map(|segment| segment.track)
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                OverlayTrackKind::Mask,
-                timeline
-                    .mask_segments
-                    .iter()
-                    .map(|segment| segment.track)
-                    .collect::<Vec<_>>(),
-            ),
-        ] {
-            tracks.sort_unstable();
-            tracks.dedup();
-            available.extend(
-                tracks
-                    .into_iter()
-                    .rev()
-                    .map(|track| OverlayTrack { kind, track }),
-            );
+        append_overlay_tracks(
+            &mut available,
+            OverlayTrackKind::Text,
+            timeline.text_segments.iter().map(|segment| segment.track),
+        );
+        append_overlay_tracks(
+            &mut available,
+            OverlayTrackKind::Shape,
+            timeline.shape_segments.iter().map(|segment| segment.track),
+        );
+        append_overlay_tracks(
+            &mut available,
+            OverlayTrackKind::Image,
+            timeline.image_segments.iter().map(|segment| segment.track),
+        );
+        append_overlay_tracks(
+            &mut available,
+            OverlayTrackKind::Mask,
+            timeline.mask_segments.iter().map(|segment| segment.track),
+        );
+        if self.has_overlay_order() {
+            self.resolved_overlay_order(&available)
+        } else {
+            available
         }
-        self.resolved_overlay_order(&available)
     }
 
     fn style_override_at<T>(
@@ -7677,6 +7698,68 @@ mod overlay_order_tests {
                 layer(OverlayTrackKind::Shape, 1),
                 layer(OverlayTrackKind::Shape, 0),
                 layer(OverlayTrackKind::Mask, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlay_tracks_deduplicate_per_kind_and_keep_sparse_ids_in_order() {
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [],
+                "zoomSegments": [],
+                "textSegments": [
+                    {"start": 0.0, "end": 1.0, "track": 63},
+                    {"start": 1.0, "end": 2.0, "track": 0},
+                    {"start": 2.0, "end": 3.0, "track": 63}
+                ],
+                "imageSegments": [
+                    {"track": 63}, {"track": 64}, {"track": 0}, {"track": u32::MAX}, {"track": 64}
+                ]
+            }
+        }))
+        .unwrap();
+        let text = |track| layer(OverlayTrackKind::Text, track);
+        let image = |track| layer(OverlayTrackKind::Image, track);
+        assert_eq!(
+            project.overlay_tracks(),
+            [
+                text(63),
+                text(0),
+                image(u32::MAX),
+                image(64),
+                image(63),
+                image(0)
+            ]
+        );
+        project.set_overlay_order(vec![image(64), text(9), text(0), image(64), text(63)]);
+        assert_eq!(
+            project.overlay_tracks(),
+            [
+                image(u32::MAX),
+                image(63),
+                image(0),
+                image(64),
+                text(0),
+                text(63)
+            ]
+        );
+    }
+
+    #[test]
+    fn overlay_tracks_keep_ids_at_the_top_of_the_range() {
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [],
+                "zoomSegments": [],
+                "imageSegments": [{"track": u32::MAX - 63}, {"track": u32::MAX}, {"track": u32::MAX - 63}]
+            }
+        })).unwrap();
+        assert_eq!(
+            project.overlay_tracks(),
+            [
+                layer(OverlayTrackKind::Image, u32::MAX),
+                layer(OverlayTrackKind::Image, u32::MAX - 63)
             ]
         );
     }
