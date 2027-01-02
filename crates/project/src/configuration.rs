@@ -4,7 +4,7 @@ use std::{
     fmt,
     io::Write,
     ops::{Add, Div, Mul, Sub, SubAssign},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, Weak},
 };
 
@@ -3176,6 +3176,8 @@ pub struct CaptionSettings {
     /// these fields keeps the Classic value it was drawn with.
     #[serde(default = "CaptionSettings::legacy_font")]
     pub font: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_font: Option<PathBuf>,
     #[serde(default = "CaptionSettings::legacy_size")]
     pub size: u32,
     pub color: String,
@@ -3298,6 +3300,7 @@ impl Default for CaptionSettings {
         Self {
             enabled: false,
             font: "Inter".to_string(),
+            custom_font: None,
             size: 54,
             color: "#FFFFFF".to_string(),
             background_color: "#1C1C1F".to_string(),
@@ -5102,6 +5105,30 @@ mod tests {
             ProjectConfiguration::for_new_project().screen_movement_spring,
             ScreenMovementSpring::NEW_PROJECT
         );
+    }
+
+    #[test]
+    fn caption_custom_font_defaults_to_none_and_round_trips() {
+        let legacy: CaptionSettings =
+            serde_json::from_str(r#"{"enabled":true,"font":"System Serif"}"#).unwrap();
+        assert_eq!(legacy.custom_font, None);
+        assert_eq!(legacy.font, "System Serif");
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("customFont")
+                .is_none()
+        );
+
+        let custom = CaptionSettings {
+            custom_font: Some(PathBuf::from("/fonts/Brand Sans.otf")),
+            ..legacy
+        };
+        let json = serde_json::to_value(&custom).unwrap();
+        assert_eq!(json["customFont"], "/fonts/Brand Sans.otf");
+        let restored: CaptionSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.custom_font, custom.custom_font);
+        assert_eq!(restored.font, "System Serif");
     }
 
     #[test]
