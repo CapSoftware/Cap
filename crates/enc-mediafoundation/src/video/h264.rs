@@ -538,6 +538,11 @@ impl H264Encoder {
         &self.output_type
     }
 
+    pub fn without_input_view_cache(mut self) -> Self {
+        self.video_processor.disable_input_view_cache();
+        self
+    }
+
     pub fn validate(&self) -> Result<(), NewVideoEncoderError> {
         unsafe {
             self.transform
