@@ -1239,14 +1239,23 @@ impl Playback {
         // decode kicked off at editor open has finished.
         diagnostic.stage("waiting_for_audio_decode");
         let audio_wait_start = Instant::now();
-        let audio_segments = if audio_enabled {
-            get_audio_segments(&self.segment_medias).await
+        let sounds_project = Arc::new(self.project.borrow_and_update().clone());
+        let mut preview_limit = self
+            .segment_medias
+            .first()
+            .and_then(|s| s.audio.limit().or(s.system_audio.limit()))
+            .filter(|&limit| {
+                audio_enabled
+                    && adopted.is_none()
+                    && crate::audio_loader::preview_seconds(&sounds_project)
+                        .is_some_and(|need| need <= limit)
+            });
+        let mut audio_segments = if audio_enabled {
+            crate::segments::load_audio_segments(&self.segment_medias, preview_limit.is_some())
+                .await
         } else {
             Vec::new()
         };
-        // The project the sounds are built from, to catch an edit made while
-        // the video warms up.
-        let sounds_project = Arc::new(self.project.borrow().clone());
         let input_sounds = if audio_enabled {
             let project = sounds_project.clone();
             let segment_medias = self.segment_medias.clone();
@@ -1436,15 +1445,9 @@ impl Playback {
 
             let playback_start_frame = frame_number;
             let mut cached_project = Arc::new(self.project.borrow().clone());
-            // An edit to the sounds made during warm-up is already in
-            // `cached_project`, so the change check below would miss it:
-            // refresh them once on the first pass.
             let mut built_audio = BuiltAudio {
-                project: Arc::clone(&cached_project),
-                sounds_stale: crate::input_sounds::input_sounds_changed(
-                    &sounds_project,
-                    &cached_project,
-                ),
+                project: Arc::clone(&sounds_project),
+                sounds_stale: false,
             };
             let mut speed = if adopted.is_some() {
                 PreviewSpeed::NORMAL
@@ -1527,6 +1530,7 @@ impl Playback {
             // and swapped in when it is ready, so frames keep coming.
             let mut cursor_rebuild = BackgroundRebuild::new();
             let mut music_rebuild = BackgroundRebuild::new();
+            let mut full_audio = BackgroundRebuild::new();
             let mut music_revision = 0u64;
             let refresh_music = audio_enabled && editor.strong_count() > 0;
             if refresh_music
@@ -1722,7 +1726,7 @@ impl Playback {
                     segments: audio_segments.clone(),
                     music: self.music.clone(),
                     input_sounds: input_sounds.clone(),
-                    project: self.project.borrow().clone(),
+                    project: (*sounds_project).clone(),
                     duration_secs: duration,
                     start_playhead_secs: playback_start_frame as f64 / fps_f64,
                     playhead_rx: audio_playhead_tx.subscribe(),
@@ -1875,6 +1879,17 @@ impl Playback {
                     continue;
                 }
 
+                if let Some(tracks) = full_audio.poll(|_, done| {
+                    let media = self.segment_medias.clone();
+                    runtime.spawn(async move {
+                        let _ = done.send(get_audio_segments(&media).await);
+                    });
+                }) {
+                    preview_limit = None;
+                    audio_segments = tracks;
+                    built_audio.sounds_stale = true;
+                }
+
                 if let Some(music) = built_audio.poll_music(&mut music_rebuild, |_, done| {
                     if let Some(editor) = editor.upgrade() {
                         let project = Arc::clone(&cached_project);
@@ -1907,7 +1922,14 @@ impl Playback {
                     );
                     cached_project = next_project;
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
-                    if audio_enabled && adopted.is_none() && audio_changed {
+                    if audio_changed
+                        && preview_limit.is_some_and(|limit| {
+                            crate::audio_loader::preview_seconds(&cached_project)
+                                .is_none_or(|need| need > limit)
+                        })
+                    {
+                        full_audio.request(());
+                    } else if audio_enabled && adopted.is_none() && audio_changed {
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
                         let spec = PlaySpec {

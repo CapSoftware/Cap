@@ -1,6 +1,7 @@
+use crate::audio_loader::PreviewLimits;
 use crate::completed_audio::{CompletedAudioHandoff, CompletedAudioSegment};
-use crate::editor;
 use crate::playback::{self, PlaybackHandle, PlaybackStartError};
+use crate::{AudioLoader, editor};
 use cap_project::StudioRecordingMeta;
 use cap_project::{
     CursorEvents, ProjectConfiguration, RecordingMeta, RecordingMetaInner, TimelineConfiguration,
@@ -579,7 +580,7 @@ impl EditorInstance {
         inputs: EditorStartupInputs,
     ) -> Result<Arc<Self>, String> {
         let EditorStartupInputs {
-            recordings: preloaded_recordings,
+            recordings: mut preloaded_recordings,
             completed_audio,
         } = inputs;
         if !project_path.exists() {
@@ -733,6 +734,27 @@ impl EditorInstance {
         let completed_track_identity = completed_audio
             .as_deref()
             .map(crate::preparing_handoff::completed_track_identity);
+        let load_recordings = || {
+            ProjectRecordingsMeta::new(&recording_meta.project_path, meta.as_ref()).map(Arc::new)
+        };
+        let preview = if segment_count == 1
+            && let Some(seconds) = crate::audio_loader::preview_seconds(&project)
+        {
+            let recordings = match &preloaded_recordings {
+                Some(recordings) => recordings,
+                None => preloaded_recordings.insert(load_recordings()?),
+            };
+            recordings.segments.first().map(|source| {
+                PreviewLimits::for_trim(
+                    seconds,
+                    source.display.duration,
+                    source.mic.map(|mic| mic.duration),
+                    source.system_audio.map(|system| system.duration),
+                )
+            })
+        } else {
+            None
+        };
         let segments_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn({
             let recording_meta = recording_meta.clone();
             let studio_meta = (**meta).clone();
@@ -743,6 +765,7 @@ impl EditorInstance {
                     force_ffmpeg_for_editor,
                     true,
                     completed_audio.as_deref(),
+                    preview,
                 )
                 .await
             }
@@ -786,10 +809,7 @@ impl EditorInstance {
 
         let recordings = match preloaded_recordings {
             Some(recordings) => recordings,
-            None => Arc::new(ProjectRecordingsMeta::new(
-                &recording_meta.project_path,
-                meta.as_ref(),
-            )?),
+            None => load_recordings()?,
         };
 
         cap_project::clamp_timeline_to_sources(
@@ -2074,8 +2094,6 @@ pub struct SegmentMedia {
     pub decoders: RecordingSegmentDecoders,
 }
 
-pub type AudioLoader = cap_audio::ProgressiveAudio;
-
 #[derive(Default)]
 pub struct EditorStartupInputs {
     pub recordings: Option<Arc<ProjectRecordingsMeta>>,
@@ -2285,10 +2303,11 @@ fn audio_loader_with_completed(
     path: PathBuf,
     label: String,
     completed: Option<&Arc<cap_audio::DecodedAudio>>,
+    preview: Option<usize>,
 ) -> AudioLoader {
     match completed {
         Some(audio) => AudioLoader::from_result(Ok(Some(audio.clone()))),
-        None => AudioLoader::spawn(path, label),
+        None => AudioLoader::load(path, label, preview),
     }
 }
 
@@ -2297,7 +2316,7 @@ pub async fn create_segments(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None, None).await
 }
 
 pub async fn create_segments_without_audio(
@@ -2305,7 +2324,7 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None, None).await
 }
 
 async fn create_segments_with_audio(
@@ -2314,7 +2333,9 @@ async fn create_segments_with_audio(
     force_ffmpeg: bool,
     load_audio: bool,
     completed_audio: Option<&[CompletedAudioSegment]>,
+    preview: Option<PreviewLimits>,
 ) -> Result<Vec<SegmentMedia>, String> {
+    let preview = preview.unwrap_or_default();
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
     let legacy_log = legacy_log.as_deref();
@@ -2332,6 +2353,7 @@ async fn create_segments_with_audio(
                         completed_audio
                             .and_then(|segments| segments.first())
                             .and_then(|segment| segment.mic.as_ref()),
+                        preview.mic,
                     )
                 })
                 .unwrap_or_else(AudioLoader::none);
@@ -2402,6 +2424,7 @@ async fn create_segments_with_audio(
                             completed_audio
                                 .and_then(|segments| segments.get(i))
                                 .and_then(|segment| segment.mic.as_ref()),
+                            preview.mic,
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
@@ -2416,6 +2439,7 @@ async fn create_segments_with_audio(
                             completed_audio
                                 .and_then(|segments| segments.get(i))
                                 .and_then(|segment| segment.system_audio.as_ref()),
+                            preview.system_audio,
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
@@ -2602,11 +2626,16 @@ mod tests {
             "not-created/audio.m4a".into(),
             "cached".into(),
             Some(&audio),
+            Some(1),
         );
         let loaded = loader.get().await.unwrap().unwrap();
         assert!(Arc::ptr_eq(&loaded, &audio));
-        let missing =
-            audio_loader_with_completed("not-created/audio.m4a".into(), "ordinary".into(), None);
+        let missing = audio_loader_with_completed(
+            "not-created/audio.m4a".into(),
+            "ordinary".into(),
+            None,
+            None,
+        );
         assert!(missing.get().await.is_err());
     }
 

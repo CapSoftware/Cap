@@ -9536,10 +9536,7 @@ fn log_timeline_model(model: &editor_timeline::TimelineModel) {
 /// `commands.getMicWaveforms().then(setMicWaveforms)` is
 /// (`ED/context.ts:1526-1539`): the decode runs in the background after the
 /// editor opens and may resolve well after the first frame, so nothing waits on
-/// it and a failed track simply renders as an empty waveform. `AudioLoader::get`
-/// awaits a tokio watch channel, so it runs on the tokio runtime; the peak
-/// extraction itself is a per-sample loop over a whole track, which goes to the
-/// background executor rather than the UI thread.
+/// it and a failed track simply renders as an empty waveform.
 fn load_editor_waveforms(
     instance: Arc<cap_editor::EditorInstance>,
     handle: WindowHandle<EditorWindow>,
@@ -9555,35 +9552,15 @@ fn load_editor_waveforms(
                         (&segment.audio, &mut mic),
                         (&segment.system_audio, &mut system),
                     ] {
-                        out.push(loader.get().await.ok().flatten());
+                        out.push(loader.waveform_peaks().await.unwrap_or_default());
                     }
                 }
                 (mic, system)
             })
         });
-        let Ok((mic, system)) = task.await else {
+        let Ok(peaks) = task.await else {
             return;
         };
-        let peaks = cx
-            .background_executor()
-            .spawn(async move {
-                let [mic, system] = [mic, system].map(|tracks| {
-                    tracks
-                        .into_iter()
-                        .map(|audio| {
-                            Arc::new(match audio {
-                                Some(audio) => editor_timeline::waveform_peaks(
-                                    &audio.sample_slices().collect::<Vec<_>>(),
-                                    audio.channels(),
-                                ),
-                                None => Vec::new(),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                });
-                (mic, system)
-            })
-            .await;
         let _ = handle.update(cx, |view, window, cx| {
             tracing::info!(
                 mic = peaks.0.iter().filter(|peaks| !peaks.is_empty()).count(),
@@ -10547,7 +10524,7 @@ const EDITOR_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 async fn release_editor_instance(instance: Arc<cap_editor::EditorInstance>) {
     for segment in instance.segment_medias.iter() {
         for audio in [&segment.audio, &segment.system_audio] {
-            if let Err(error) = audio.get().await {
+            if let Err(error) = audio.wait_for_readers().await {
                 tracing::debug!(%error, "audio reader settled with an error before deletion");
             }
         }

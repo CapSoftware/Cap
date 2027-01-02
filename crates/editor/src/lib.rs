@@ -1,5 +1,6 @@
 mod audio;
 mod audio_levels;
+mod audio_loader;
 mod audio_output;
 mod completed_audio;
 mod editor;
@@ -26,6 +27,7 @@ pub use audio::{
     AudioRenderer, AudioSegment, MusicTracks, release_playback_audio_caches, voice_eq_filters,
 };
 pub use audio_levels::compute_audio_levels;
+pub use audio_loader::AudioLoader;
 #[cfg(feature = "test-hooks")]
 pub use audio_output::OfflineAudioSink;
 #[cfg(target_os = "linux")]
@@ -45,9 +47,9 @@ pub use editor::{
     finish_renderer_layers_creation, start_renderer_layers_creation,
 };
 pub use editor_instance::{
-    AudioLoader, CursorTimelineMemo, EditorInstance, EditorStartupInputs, EditorState,
-    SegmentAudioTimingRepair, SegmentMedia, create_segments, create_segments_without_audio,
-    initial_clip_configuration, segment_audio_timing_repairs,
+    CursorTimelineMemo, EditorInstance, EditorStartupInputs, EditorState, SegmentAudioTimingRepair,
+    SegmentMedia, create_segments, create_segments_without_audio, initial_clip_configuration,
+    segment_audio_timing_repairs,
 };
 pub use export_audio::{
     ExportAudioError, ExportAudioPreparation, ExportAudioRenderer, ExportAudioValidation,
