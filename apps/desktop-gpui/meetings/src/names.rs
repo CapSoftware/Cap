@@ -507,10 +507,15 @@ pub fn guess(turns: &[Turn<'_>], user: Option<&str>, attendees: &[String]) -> Ve
     // name (folded) -> speaker -> weight; and the spelling to show.
     let mut votes: HashMap<String, HashMap<String, u32>> = HashMap::new();
     let mut shown: HashMap<String, String> = HashMap::new();
+    let mut matches = HashMap::new();
     let mut vote = |name: &str, speaker: &str, weight: u32| {
-        let display = match attendee_for(name, attendees) {
-            Some(attendee) => attendee.clone(),
-            None => name.to_string(),
+        let display = if attendees.is_empty() {
+            name.to_owned()
+        } else {
+            matches
+                .entry(name.to_owned())
+                .or_insert_with(|| attendee_for(name, attendees))
+                .map_or_else(|| name.to_owned(), Clone::clone)
         };
         let key = fold(&display);
         shown.entry(key.clone()).or_insert(display);
@@ -524,17 +529,22 @@ pub fn guess(turns: &[Turn<'_>], user: Option<&str>, attendees: &[String]) -> Ve
     let repeated = user
         .filter(|_| attendees.is_empty())
         .and_then(|user| greeted_and_thanked(turns, &parsed, user));
+    let mut run_end = 0;
     for (index, turn) in turns.iter().enumerate() {
         if let Some(name) = self_introduction(&parsed[index]) {
             vote(&name, turn.speaker, SELF_WEIGHT);
         }
-        if let Some(name) = addressed(&parsed[index])
-            && let Some(next) = turns[index + 1..]
-                .iter()
-                .find(|t| t.speaker != turn.speaker)
-        {
-            // Spoken to by this speaker, so not them; whoever answers next.
-            vote(&name, next.speaker, ADDRESS_WEIGHT);
+        if let Some(name) = addressed(&parsed[index]) {
+            run_end = run_end.max(index + 1);
+            while turns
+                .get(run_end)
+                .is_some_and(|t| t.speaker == turn.speaker)
+            {
+                run_end += 1;
+            }
+            if let Some(next) = turns.get(run_end) {
+                vote(&name, next.speaker, ADDRESS_WEIGHT);
+            }
         }
     }
     if let Some((speaker, name)) = repeated {
@@ -693,6 +703,33 @@ mod tests {
             "{guesses:?}"
         );
         assert!(guesses.iter().any(|g| g.speaker == "2" && g.name == "Ben"));
+    }
+
+    #[test]
+    fn repeated_addresses_wait_for_the_first_different_speaker() {
+        let turns = [
+            t("1", "Jun?"),
+            t("1", "Jun?"),
+            t("1", "Still there?"),
+            t("2", "Yes."),
+            t("2", "Kristen?"),
+        ];
+        let got = guess(
+            &turns,
+            Some("1"),
+            &["Jun Takahara".into(), "Kristen Park".into()],
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].speaker, "2");
+        assert_eq!(got[0].name, "Jun Takahara");
+        assert!(
+            guess(
+                &turns,
+                Some("1"),
+                &["Jun Takahara".into(), "Jun Lee".into()]
+            )
+            .is_empty()
+        );
     }
 
     #[test]
