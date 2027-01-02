@@ -1319,7 +1319,7 @@ fn transcript_is_english<'a>(
     language: &str,
     words: impl IntoIterator<Item = &'a CaptionWord>,
 ) -> bool {
-    matches!(language, "en" | "auto") && cap_project::caption_words::reads_as_english(words)
+    language == "en" || (language == "auto" && cap_project::caption_words::reads_as_english(words))
 }
 
 fn remove_word_aligner_if_unused() {
@@ -2591,6 +2591,11 @@ pub fn transcribe_blocking(
         ));
     }
 
+    let language = if is_parakeet_model(model) && language == "en" {
+        "auto"
+    } else {
+        language
+    };
     let _guard = lock_transcription_worker_slot();
     let result = transcribe_project_first_pass(
         project_path,
@@ -6487,6 +6492,26 @@ mod tests {
             .last()
             .map(|word| (word.text.clone(), word.start, word.end));
         assert_eq!(last, Some(("yeah".to_string(), 2.2, 2.9)));
+    }
+
+    #[test]
+    fn explicit_english_does_not_need_a_long_sample() {
+        let short = caption(
+            "segment-0-0",
+            0.,
+            1.,
+            &[("Um,", 0., 0.4), ("hello", 0.5, 1.)],
+        );
+        assert!(transcript_is_english("en", &short.words));
+        assert!(transcript_is_english("auto", &short.words));
+        let german = caption(
+            "de",
+            0.,
+            1.,
+            &[("Er", 0., 0.2), ("kommt", 0.2, 0.5), ("hello", 0.5, 1.)],
+        );
+        assert!(!transcript_is_english("auto", &german.words));
+        assert!(!transcript_is_english("de", &short.words));
     }
 
     #[test]

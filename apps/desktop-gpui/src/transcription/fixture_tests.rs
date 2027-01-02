@@ -269,7 +269,13 @@ fn make_caption_demo_project() {
         transcribe_blocking(&out, &model, "en", None, &durations).expect("transcription");
     save_refinement_request(&out, &transcript.refinement).expect("refinement request");
     let mut config = ProjectConfiguration::load(&out).unwrap_or_default();
-    apply_caption_result(&mut config, transcript.segments, "en", &durations, duration);
+    apply_caption_result(
+        &mut config,
+        transcript.segments,
+        &transcript.refinement.language,
+        &durations,
+        duration,
+    );
     if let Some(captions) = config.captions.as_mut() {
         captions.settings.show_filler_words = std::env::var("CAP_DEMO_SHOW_FILLERS").is_ok();
     }
