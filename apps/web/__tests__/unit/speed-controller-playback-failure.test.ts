@@ -219,6 +219,27 @@ it("reports the missing type before creating a recorder", async () => {
 	expect(Recorder.instances).toHaveLength(0);
 });
 
+it("releases the completed export when another file is dropped", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	await startProcessing();
+	endPlayback();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download 1.5x Video"),
+	);
+	const preview = container.querySelector("video");
+	const input = container.querySelector("input[type=file]");
+	if (!input || !preview) throw new Error("Missing preview or file input");
+	const url = preview.src;
+	expect(revoked).not.toContain(url);
+	const drop = new Event("drop", { bubbles: true });
+	Object.defineProperty(drop, "dataTransfer", {
+		value: { files: [new File(["next"], "next.mp4", { type: "video/mp4" })] },
+	});
+	input.dispatchEvent(drop);
+	await vi.waitFor(() => expect(container.textContent).toContain("next.mp4"));
+	expect(revoked).toContain(url);
+});
+
 it("reports no chunks from the previous export when the next speed has no recorder type", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	await startProcessing();
