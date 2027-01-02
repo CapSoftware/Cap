@@ -8,8 +8,17 @@ const PARAGRAPH_GAP_SECONDS = 1.75;
 const SOFT_PARAGRAPH_CHAR_LIMIT = 500;
 const HARD_PARAGRAPH_CHAR_LIMIT = 1200;
 
+const SENTENCE_END =
+	/\p{Sentence_Terminal}["'\p{Close_Punctuation}\p{Final_Punctuation}]*$/u;
+const TRAILING_DOTS =
+	/(?<![.．…])[.．…]+(?=["'\p{Close_Punctuation}\p{Final_Punctuation}]*$)/u;
+
 function endsSentence(text: string) {
-	return /[.!?]["')\]]?$/.test(text);
+	const match = TRAILING_DOTS.exec(text);
+	if (!match) return SENTENCE_END.test(text);
+	const dotCount = match[0].replaceAll("…", "...").length;
+	const ellipsis = dotCount === 3 || dotCount >= 5;
+	return !ellipsis || SENTENCE_END.test(text.slice(0, match.index));
 }
 
 /**
@@ -23,35 +32,28 @@ export function formatTranscriptAsParagraphs(
 ): string {
 	const paragraphs: string[] = [];
 	let current = "";
+	let previous: TranscriptTextEntry | undefined;
 
-	for (let index = 0; index < entries.length; index++) {
-		const entry = entries[index];
-		if (!entry) continue;
+	for (const entry of entries) {
 		const text = entry.text.trim();
 		if (!text) continue;
-
+		if (previous) {
+			const gapSeconds =
+				previous.endTime > previous.startTime
+					? entry.startTime - previous.endTime
+					: 0;
+			if (
+				current.length >= HARD_PARAGRAPH_CHAR_LIMIT ||
+				((gapSeconds >= PARAGRAPH_GAP_SECONDS ||
+					current.length >= SOFT_PARAGRAPH_CHAR_LIMIT) &&
+					endsSentence(current))
+			) {
+				paragraphs.push(current);
+				current = "";
+			}
+		}
 		current = current ? `${current} ${text}` : text;
-
-		const next = entries[index + 1];
-		if (!next) break;
-
-		if (current.length >= HARD_PARAGRAPH_CHAR_LIMIT) {
-			paragraphs.push(current);
-			current = "";
-			continue;
-		}
-
-		if (!endsSentence(text)) continue;
-
-		const gapSeconds =
-			entry.endTime > entry.startTime ? next.startTime - entry.endTime : 0;
-		if (
-			gapSeconds >= PARAGRAPH_GAP_SECONDS ||
-			current.length >= SOFT_PARAGRAPH_CHAR_LIMIT
-		) {
-			paragraphs.push(current);
-			current = "";
-		}
+		previous = entry;
 	}
 
 	if (current) paragraphs.push(current);
