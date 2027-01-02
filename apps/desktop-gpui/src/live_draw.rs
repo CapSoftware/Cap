@@ -25,6 +25,7 @@ use gpui::{
     WindowOptions, canvas, div, point, px, size,
 };
 use lyon_tessellation::{LineCap, LineJoin, StrokeOptions};
+use smallvec::SmallVec;
 
 use crate::{
     platform,
@@ -283,12 +284,17 @@ impl Draft {
 
     /// The freehand run after the sealed ones, ending at the pointer.
     fn tail(&self) -> Option<Path<Pixels>> {
-        let mut run = self.points[self.sealed_from..].to_vec();
-        if run.last() != Some(&self.current) {
-            run.push(self.current);
-        }
+        let run = &self.points[self.sealed_from..];
+        let mut extended;
+        let run = if run.last() == Some(&self.current) {
+            run
+        } else {
+            extended = SmallVec::<[Pt; CHUNK]>::from_slice(run);
+            extended.push(self.current);
+            &extended
+        };
         line_path(
-            &run,
+            run,
             self.tool.width(),
             start_cap(self.sealed_from),
             LineCap::Round,
@@ -498,50 +504,45 @@ fn distance_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
     Pt::new(a.x + dx * t, a.y + dy * t).distance(p)
 }
 
-/// Ramer-Douglas-Peucker: the points needed to keep the line within
-/// `tolerance` of the original. The ends always stay.
-pub fn simplify(points: &[Pt], tolerance: f32) -> Vec<Pt> {
-    if points.len() < 3 {
-        return points.to_vec();
+// Visit Ramer-Douglas-Peucker splits left first. Each finished span ends
+// where the next starts, so only pending endpoints need to be stored.
+fn simplified_segment_ends(points: &[Pt], tolerance: f32, mut line_to: impl FnMut(Pt)) {
+    if points.len() < 2 {
+        return;
     }
-    let mut keep = vec![false; points.len()];
-    keep[0] = true;
-    keep[points.len() - 1] = true;
-    let mut spans = vec![(0, points.len() - 1)];
-    while let Some((start, end)) = spans.pop() {
+    let mut start = 0;
+    let mut ends = SmallVec::<[usize; CHUNK]>::new();
+    ends.push(points.len() - 1);
+    while let Some(end) = ends.pop() {
         let (a, b) = (points[start], points[end]);
         let mut farthest = (0., start);
-        for (index, p) in points.iter().enumerate().take(end).skip(start + 1) {
-            let distance = distance_to_segment(*p, a, b);
+        for (offset, &p) in points[start + 1..end].iter().enumerate() {
+            let distance = distance_to_segment(p, a, b);
             if distance > farthest.0 {
-                farthest = (distance, index);
+                farthest = (distance, start + 1 + offset);
             }
         }
         if farthest.0 > tolerance {
-            keep[farthest.1] = true;
-            spans.push((start, farthest.1));
-            spans.push((farthest.1, end));
+            ends.push(end);
+            ends.push(farthest.1);
+        } else {
+            line_to(b);
+            start = end;
         }
     }
-    points
-        .iter()
-        .zip(keep)
-        .filter_map(|(p, kept)| kept.then_some(*p))
-        .collect()
 }
 
 /// One run of a line. A single point is a dot.
 fn line_path(points: &[Pt], width: f32, start: LineCap, end: LineCap) -> Option<Path<Pixels>> {
-    let points = simplify(points, SIMPLIFY_TOLERANCE);
     let first = *points.first()?;
     let mut builder = stroke_builder_capped(width, start, end);
     builder.move_to(to_point(first));
     if points.len() == 1 {
         builder.line_to(to_point(Pt::new(first.x + 0.01, first.y)));
     }
-    for &at in &points[1..] {
-        builder.line_to(to_point(at));
-    }
+    simplified_segment_ends(points, SIMPLIFY_TOLERANCE, |at| {
+        builder.line_to(to_point(at))
+    });
     builder.build().ok()
 }
 
@@ -1268,6 +1269,57 @@ mod tests {
         assert_eq!(arrow.into_paths().map(|paths| paths.len()), Some(2));
         let tap = Draft::new(Tool::Rectangle, COLORS[0], Pt::new(5., 5.), false);
         assert!(tap.into_paths().is_none());
+    }
+
+    fn simplify(points: &[Pt], tolerance: f32) -> Vec<Pt> {
+        let mut kept = Vec::from_iter(points.first().copied());
+        simplified_segment_ends(points, tolerance, |at| kept.push(at));
+        kept
+    }
+
+    #[test]
+    fn simplifying_takes_the_first_tie_and_keeps_split_order() {
+        let tied = [
+            Pt::new(0., 0.),
+            Pt::new(1., 1.),
+            Pt::new(2., 1.),
+            Pt::new(3., 0.),
+        ];
+        assert_eq!(simplify(&tied, 0.5), [tied[0], tied[1], tied[3]]);
+        assert_eq!(simplify(&tied, 1.), [tied[0], tied[3]]);
+
+        let zigzag: Vec<_> = (0..CHUNK)
+            .map(|i| Pt::new(i as f32, (i % 2) as f32))
+            .collect();
+        assert_eq!(simplify(&zigzag, SIMPLIFY_TOLERANCE), zigzag);
+    }
+
+    #[test]
+    fn draft_tail_includes_a_pointer_move_shorter_than_one_step_after_a_seam() {
+        let mut draft = Draft::new(Tool::Pen, COLORS[0], Pt::new(0., 0.), false);
+        for i in 1..(2 * CHUNK - 3) {
+            append_point(&mut draft.points, Pt::new(i as f32 * 2., 0.));
+            draft.seal();
+        }
+        let run = &draft.points[draft.sealed_from..];
+        assert_eq!(run.len(), CHUNK - 1);
+        let last = *run.last().unwrap();
+        let pointer = Pt::new(last.x, 1.);
+        let corners = [run[0], last, pointer];
+        for (current, expected) in [(last, &corners[..2]), (pointer, &corners[..])] {
+            draft.current = current;
+            let expected =
+                line_path(expected, draft.tool.width(), LineCap::Butt, LineCap::Round).unwrap();
+            let actual = draft.tail().unwrap();
+            assert_eq!(actual.bounds, expected.bounds);
+            assert!(
+                actual
+                    .vertices
+                    .iter()
+                    .map(|v| v.xy_position)
+                    .eq(expected.vertices.iter().map(|v| v.xy_position))
+            );
+        }
     }
 
     #[test]
