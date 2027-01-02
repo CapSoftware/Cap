@@ -138,17 +138,18 @@ export default function FolderVideosSection({
 		},
 	});
 
-	const { mutate: deleteCap, isPending: isDeletingCap } = useEffectMutation({
-		mutationFn: (id: Video.VideoId) => rpc.VideoDelete(id),
-		onSuccess: (_, id) => {
-			setSelectedCaps((current) => current.filter((cap) => cap !== id));
-			toast.success("Cap deleted successfully");
-			router.refresh();
-		},
-		onError: () => {
-			toast.error("Failed to delete cap");
-		},
-	});
+	const { mutateAsync: deleteCap, isPending: isDeletingCap } =
+		useEffectMutation({
+			mutationFn: (id: Video.VideoId) => rpc.VideoDelete(id),
+			onSuccess: (_, id) => {
+				setSelectedCaps((current) => current.filter((cap) => cap !== id));
+				toast.success("Cap deleted successfully");
+				router.refresh();
+			},
+			onError: () => {
+				toast.error("Failed to delete cap");
+			},
+		});
 
 	const analyticsQuery = useVideosAnalyticsQuery(
 		initialVideos.map((video) => video.id),
