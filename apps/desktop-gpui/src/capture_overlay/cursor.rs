@@ -30,21 +30,23 @@ pub fn composite(
     if shot.pixels.width() == 0 || shot.pixels.height() == 0 || !scale.is_finite() {
         return image;
     }
+    let resized;
     let cursor = if (width, height) == shot.pixels.dimensions() {
-        shot.pixels.clone()
+        &shot.pixels
     } else {
-        image::imageops::resize(
+        resized = image::imageops::resize(
             &shot.pixels,
             width,
             height,
             image::imageops::FilterType::Triangle,
-        )
+        );
+        &resized
     };
     let left = ((shot.location.0 - shot.hotspot.0 - origin.0) * scale).round() as i64;
     let top = ((shot.location.1 - shot.hotspot.1 - origin.1) * scale).round() as i64;
     match image {
         image::DynamicImage::ImageRgb8(mut rgb) => {
-            blend(&cursor, (left, top), rgb.dimensions(), |x, y, src| {
+            blend(cursor, (left, top), rgb.dimensions(), |x, y, src| {
                 let dst = rgb.get_pixel_mut(x, y);
                 for channel in 0..3 {
                     dst[channel] = over(src[channel], src[3], dst[channel]);
@@ -54,7 +56,7 @@ pub fn composite(
         }
         other => {
             let mut rgba = other.into_rgba8();
-            blend(&cursor, (left, top), rgba.dimensions(), |x, y, src| {
+            blend(cursor, (left, top), rgba.dimensions(), |x, y, src| {
                 let dst = rgba.get_pixel_mut(x, y);
                 for channel in 0..3 {
                     dst[channel] = over(src[channel], src[3], dst[channel]);
@@ -78,15 +80,24 @@ fn blend(
     bounds: (u32, u32),
     mut put: impl FnMut(u32, u32, &image::Rgba<u8>),
 ) {
-    for (x, y, pixel) in cursor.enumerate_pixels() {
-        if pixel[3] == 0 {
-            continue;
+    let clipped = |origin: i64, limit: u32, size: u32| {
+        let source = origin.saturating_neg().clamp(0, i64::from(size)) as u32;
+        let target = origin.clamp(0, i64::from(limit)) as u32;
+        (target, source, (size - source).min(limit - target))
+    };
+    let (tx, sx, width) = clipped(at.0, bounds.0, cursor.width());
+    let (ty, sy, height) = clipped(at.1, bounds.1, cursor.height());
+    for (y, row) in cursor
+        .rows()
+        .skip(sy as usize)
+        .take(height as usize)
+        .enumerate()
+    {
+        for (x, pixel) in row.skip(sx as usize).take(width as usize).enumerate() {
+            if pixel[3] != 0 {
+                put(tx + x as u32, ty + y as u32, pixel);
+            }
         }
-        let (tx, ty) = (at.0 + x as i64, at.1 + y as i64);
-        if tx < 0 || ty < 0 || tx >= bounds.0 as i64 || ty >= bounds.1 as i64 {
-            continue;
-        }
-        put(tx as u32, ty as u32, pixel);
     }
 }
 
@@ -301,5 +312,63 @@ mod mac {
                 physical: None,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pointer() -> CursorShot {
+        CursorShot {
+            pixels: image::RgbaImage::from_fn(64, 64, |x, y| {
+                if x <= y / 2 {
+                    image::Rgba([90, 40, 5, 128])
+                } else {
+                    image::Rgba([0; 4])
+                }
+            }),
+            size: (64., 64.),
+            hotspot: (0., 0.),
+            location: (0., 0.),
+            physical: None,
+        }
+    }
+    #[test]
+    fn clipping_the_cursor_keeps_the_correct_source_coordinates() {
+        let src = image::RgbaImage::from_fn(7, 5, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        for at in [(-1, -2), (2, 1), (-8, 1), (3, 4), (0, 0)] {
+            let mut actual = Vec::new();
+            blend(&src, at, (3, 4), |x, y, p| actual.push((x, y, *p)));
+            let expected: Vec<_> = src
+                .enumerate_pixels()
+                .filter_map(|(x, y, p)| {
+                    let x = i64::from(x) + at.0;
+                    let y = i64::from(y) + at.1;
+                    ((0..3).contains(&x) && (0..4).contains(&y)).then_some((x as u32, y as u32, *p))
+                })
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_cursor_blend() {
+        let shot = pointer();
+        let base = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            128,
+            128,
+            image::Rgb([10, 10, 10]),
+        ));
+        let expected = composite(base.clone(), &shot, (0., 0.), 1.);
+        let mut samples = [0; 101];
+        for sample in &mut samples {
+            let input = base.clone();
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(composite(input, &shot, (0., 0.), 1.));
+            *sample = start.elapsed().as_nanos();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("cursor_blend {} ns", samples[50]);
     }
 }
