@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fetchGuardedMedia } from "./media-address-guard";
 
 /**
  * Live transcription sessions for instant-mode recordings. Cap's web app
@@ -513,7 +514,7 @@ export class LiveSession {
 
 	private async readManifest(): Promise<LiveManifest | null> {
 		try {
-			const response = await fetch(this.state.urls.manifest, {
+			const response = await fetchGuardedMedia(this.state.urls.manifest, {
 				headers: this.manifest?.etag
 					? { "If-None-Match": this.manifest.etag }
 					: undefined,
@@ -543,7 +544,7 @@ export class LiveSession {
 
 	private async loadAudio(entries: Entry[]): Promise<Uint8Array<ArrayBuffer>> {
 		const fetchBytes = async (url: string) => {
-			const response = await fetch(url, {
+			const response = await fetchGuardedMedia(url, {
 				signal: AbortSignal.any([
 					this.signal,
 					AbortSignal.timeout(LIVE.DOWNLOAD_TIMEOUT_MS),
@@ -617,7 +618,8 @@ export class LiveSession {
 			if (attempt > 0) await this.sleep(1_000 * 2 ** (attempt - 1), cancel);
 			if (cancel?.aborted) return "failed";
 			try {
-				const response = await fetch(this.request.callbackUrl, {
+				const response = await fetchGuardedMedia(this.request.callbackUrl, {
+					redirect: "error",
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
