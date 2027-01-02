@@ -16,7 +16,7 @@ const BINARY_SUFFIX: &str = ".exe";
 #[cfg(not(windows))]
 const BINARY_SUFFIX: &str = "";
 
-const BUNDLED_BINARIES: [&str; 3] = ["cap-cli", "cap-exporter", "cap-muxer"];
+const BUNDLED_BINARIES: [&str; 2] = ["cap-cli", "cap-muxer"];
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -847,6 +847,37 @@ fn status_glyph(status: CheckStatus) -> &'static str {
         CheckStatus::Warn => "warn",
         CheckStatus::Fail => "fail",
         CheckStatus::Unknown => "????",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_binaries_only_lists_shipped_sidecars() {
+        assert_eq!(BUNDLED_BINARIES, ["cap-cli", "cap-muxer"]);
+    }
+
+    #[test]
+    fn sibling_binaries_reports_complete_install_as_all_present() {
+        let dir = std::env::temp_dir().join(format!("cap-doctor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+
+        let cli_path = dir.join(format!("cap-cli{BINARY_SUFFIX}"));
+        let muxer_path = dir.join(format!("cap-muxer{BINARY_SUFFIX}"));
+        std::fs::File::create(&cli_path).expect("create cap-cli stub");
+        std::fs::File::create(&muxer_path).expect("create cap-muxer stub");
+
+        let binaries = sibling_binaries(&cli_path);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(binaries.len(), 2);
+        assert_eq!(binaries[0].name, "cap-cli");
+        assert!(binaries[0].present);
+        assert_eq!(binaries[1].name, "cap-muxer");
+        assert!(binaries[1].present);
     }
 }
 
