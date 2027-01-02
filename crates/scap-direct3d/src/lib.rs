@@ -494,8 +494,10 @@ pub struct Capturer {
     is_using_warp: bool,
 }
 
+pub type SetMinUpdateInterval<'a> = dyn Fn(Duration) -> windows::core::Result<()> + 'a;
+
 fn admit_before_copy<T, E>(
-    admit: Option<&mut impl FnMut(T) -> bool>,
+    admit: Option<impl FnOnce(T) -> bool>,
     read_time: impl FnOnce() -> Result<T, E>,
 ) -> bool {
     let Some(admit) = admit else {
@@ -518,7 +520,7 @@ impl Capturer {
         Self::new_with_admission(
             item,
             settings,
-            |_| true,
+            None::<fn(TimeSpan, &SetMinUpdateInterval) -> bool>,
             callback,
             closed_callback,
             d3d_device,
@@ -527,29 +529,12 @@ impl Capturer {
 
     /// Like [`Capturer::new`], with `admit` deciding from a frame's
     /// `SystemRelativeTime` whether to keep it, before any copy of the frame
-    /// is made. A refused frame goes straight back to the pool.
+    /// is made. A refused frame goes straight back to the pool. `admit` can
+    /// also change how long Windows holds the next frame back.
     pub fn new_with_admission(
         item: GraphicsCaptureItem,
         settings: Settings,
-        admit: impl FnMut(TimeSpan) -> bool + Send + 'static,
-        callback: impl FnMut(Frame) -> windows::core::Result<()> + Send + 'static,
-        closed_callback: impl FnMut() -> windows::core::Result<()> + Send + 'static,
-        d3d_device: Option<ID3D11Device>,
-    ) -> Result<Capturer, NewCapturerError> {
-        Self::new_with_optional_admission(
-            item,
-            settings,
-            Some(admit),
-            callback,
-            closed_callback,
-            d3d_device,
-        )
-    }
-
-    pub fn new_with_optional_admission(
-        item: GraphicsCaptureItem,
-        settings: Settings,
-        mut admit: Option<impl FnMut(TimeSpan) -> bool + Send + 'static>,
+        mut admit: Option<impl FnMut(TimeSpan, &SetMinUpdateInterval) -> bool + Send + 'static>,
         mut callback: impl FnMut(Frame) -> windows::core::Result<()> + Send + 'static,
         mut closed_callback: impl FnMut() -> windows::core::Result<()> + Send + 'static,
         d3d_device: Option<ID3D11Device>,
@@ -698,6 +683,7 @@ impl Capturer {
                     let pool_size = pool_size.clone();
                     let even_dimensions = settings.even_dimensions && settings.crop.is_none();
                     let follow_item_size = settings.follow_item_size;
+                    let session = session.clone();
 
                     move |frame_pool, _| {
                         let _activity_guard = callback_activity.enter();
@@ -758,7 +744,15 @@ impl Capturer {
 
                         // A frame whose time cannot be read goes on to the
                         // callback, which reports that error as before.
-                        if !admit_before_copy(admit.as_mut(), || frame.SystemRelativeTime()) {
+                        let session = &session;
+                        let admit = admit.as_mut().map(|admit| {
+                            move |time| {
+                                admit(time, &|interval| {
+                                    session.SetMinUpdateInterval(interval.into())
+                                })
+                            }
+                        });
+                        if !admit_before_copy(admit, || frame.SystemRelativeTime()) {
                             return Ok(());
                         }
 
