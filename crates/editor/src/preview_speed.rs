@@ -79,6 +79,33 @@ impl PreviewSpeed {
         u32::try_from(tick * quarters / 4).unwrap_or(u32::MAX)
     }
 
+    // Undo next_frame's rounding for presentation. A seek or catch-up can
+    // land between ticks, where the frame's own media time is still exact.
+    fn presentation_quarters(self, frame: u32) -> u64 {
+        let position = u64::from(frame) * 4;
+        let on_grid = position.next_multiple_of(u64::from(self.0));
+        if on_grid / 4 == u64::from(frame) {
+            on_grid
+        } else {
+            position
+        }
+    }
+
+    pub(crate) fn presentation_time(
+        self,
+        frame_duration: Duration,
+        anchor: u32,
+        frame: u32,
+    ) -> Duration {
+        if self <= Self::NORMAL {
+            return self.wall_time(frame_duration, frame.saturating_sub(anchor));
+        }
+        let elapsed = self
+            .presentation_quarters(frame)
+            .saturating_sub(self.presentation_quarters(anchor));
+        frame_duration.mul_f64(elapsed as f64 / f64::from(self.0))
+    }
+
     /// Wall-clock time from the clock's anchor until `frames` timeline
     /// frames later are due.
     pub fn wall_time(self, frame_duration: Duration, frames: u32) -> Duration {
@@ -246,6 +273,57 @@ mod tests {
         for speed in PreviewSpeed::ALL {
             assert_eq!(speed.next_frame(u32::MAX), u32::MAX);
             assert!(speed.next_frame(u32::MAX - 1) >= u32::MAX - 1);
+        }
+    }
+
+    #[test]
+    fn fast_playback_rejoins_an_even_cadence_from_every_anchor_phase() {
+        let interval = Duration::from_millis(21);
+        for speed in PreviewSpeed::ALL
+            .into_iter()
+            .filter(|s| *s > PreviewSpeed::NORMAL)
+        {
+            for anchor in 0..u32::from(speed.0) {
+                let at = |frame| speed.presentation_time(interval, anchor, frame);
+                assert_eq!(at(anchor), Duration::ZERO);
+                let mut frame = speed.next_frame(anchor);
+                let first = at(frame);
+                assert!(first > Duration::ZERO && first <= interval);
+                for tick in 1..=12 {
+                    frame = speed.next_frame(frame);
+                    assert_eq!(at(frame), first + interval * tick);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_preview_deadlines_stay_within_one_frame_of_media_time() {
+        let interval = Duration::from_secs_f64(1.0 / 60.0);
+        for value in [1.25, 1.5, 1.75] {
+            let speed = PreviewSpeed::from_f64(value).unwrap();
+            let anchor = speed.next_frame(0);
+            let mut frame = anchor;
+            for tick in 0..=36_000 {
+                let deadline = speed.presentation_time(interval, anchor, frame);
+                assert_eq!(deadline, interval * tick);
+                assert!(deadline.abs_diff(speed.wall_time(interval, frame - anchor)) < interval);
+                frame = speed.next_frame(frame);
+            }
+        }
+    }
+
+    #[test]
+    fn slow_normal_and_integer_speeds_keep_their_media_deadlines() {
+        for value in [0.5, 0.75, 1.0, 2.0, 3.0] {
+            let speed = PreviewSpeed::from_f64(value).unwrap();
+            let interval = Duration::from_secs_f64(1.0 / 60.0);
+            for frame in 7..100 {
+                assert_eq!(
+                    speed.presentation_time(interval, 7, frame),
+                    speed.wall_time(interval, frame - 7)
+                );
+            }
         }
     }
 

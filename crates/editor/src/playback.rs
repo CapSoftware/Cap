@@ -1994,8 +1994,8 @@ impl Playback {
                     );
                 }
 
-                let frame_offset = frame_number.saturating_sub(clock_anchor_frame) as f64;
-                let next_deadline = start + frame_duration.mul_f64(frame_offset / speed.as_f64());
+                let next_deadline = start
+                    + speed.presentation_time(frame_duration, clock_anchor_frame, frame_number);
 
                 if adopted.is_none() {
                     if start.saturating_duration_since(Instant::now()) > frame_duration
