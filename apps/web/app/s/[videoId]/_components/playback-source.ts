@@ -6,6 +6,7 @@ export type ResolvedPlaybackSource = {
 	supportsCrossOrigin: boolean;
 	fromInitialUrl?: true;
 	fromServer?: true;
+	unprobed?: true;
 };
 
 type ProbeResult = {
@@ -29,6 +30,9 @@ type ResolvePlaybackSourceInput = {
 	now?: () => number;
 	createVideoElement?: () => Pick<HTMLVideoElement, "canPlayType">;
 	preferredSource?: "mp4" | "raw";
+	// The current source failed or is being replaced, so the playlist route is
+	// asked again, past any cache, and probed for the URL it redirects to.
+	refresh?: boolean;
 };
 
 function appendCacheBust(url: string, timestamp: number): string {
@@ -142,6 +146,7 @@ export async function resolvePlaybackSource({
 	now = () => Date.now(),
 	createVideoElement,
 	preferredSource = "mp4",
+	refresh = false,
 }: ResolvePlaybackSourceInput): Promise<ResolvedPlaybackSource | null> {
 	const resolveRaw = async (): Promise<ResolvedPlaybackSource | null> => {
 		if (!rawFallbackSrc) {
@@ -175,31 +180,27 @@ export async function resolvePlaybackSource({
 		const rawSource = await resolveRaw();
 		if (rawSource) return rawSource;
 	}
+	// The page's signed URL and the playlist route both go straight to the
+	// element: a failed load comes back as a media error, which retries the
+	// route once with a probe before trying the raw upload.
 	if (preferredSource === "mp4" && initialUrl) {
-		const initialResult = await probePlaybackSource(
-			initialUrl,
-			fetchImpl,
-			now,
-			false,
-		);
-		if (isProbeResult(initialResult)) {
-			return {
-				url: initialResult.url,
-				type: "mp4",
-				supportsCrossOrigin: enableCrossOrigin,
-				fromInitialUrl: true,
-			};
-		}
-		if (
-			initialResult.reason === "network-error" &&
-			canUseUnprobedSource(videoSrc)
-		) {
-			return {
-				url: appendCacheBust(videoSrc, now()),
-				type: "mp4",
-				supportsCrossOrigin: false,
-			};
-		}
+		return {
+			url: initialUrl,
+			type: "mp4",
+			supportsCrossOrigin:
+				enableCrossOrigin && detectCrossOriginSupport(initialUrl),
+			fromInitialUrl: true,
+			unprobed: true,
+		};
+	}
+	if (preferredSource === "mp4" && !refresh) {
+		return {
+			url: videoSrc,
+			type: "mp4",
+			supportsCrossOrigin:
+				enableCrossOrigin && detectCrossOriginSupport(videoSrc),
+			unprobed: true,
+		};
 	}
 
 	const mp4Result = await probePlaybackSource(videoSrc, fetchImpl, now);
