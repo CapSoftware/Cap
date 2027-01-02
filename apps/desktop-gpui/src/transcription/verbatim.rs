@@ -309,17 +309,26 @@ pub(super) fn voiced_fraction(samples: &[f32], rate: u32, span: (f64, f64)) -> f
 pub(super) fn split_stutters(words: Vec<CaptionWord>) -> Vec<CaptionWord> {
     let mut out = Vec::with_capacity(words.len());
     for word in words {
+        if !word.text.contains('-') {
+            out.push(word);
+            continue;
+        }
         let body = word.text.trim_end_matches(|c: char| !c.is_alphanumeric());
         let tail = &word.text[body.len()..];
         let parts: Vec<&str> = body.split('-').collect();
         let alphabetic = parts
             .iter()
             .all(|part| !part.is_empty() && part.chars().all(char::is_alphabetic));
-        let repeats = parts
+        if !alphabetic {
+            out.push(word);
+            continue;
+        }
+        let first = parts[0].to_lowercase();
+        let repeats = 1 + parts[1..]
             .iter()
-            .take_while(|part| part.to_lowercase() == parts[0].to_lowercase())
+            .take_while(|part| part.to_lowercase() == first)
             .count();
-        if !alphabetic || repeats < 2 {
+        if repeats < 2 {
             out.push(word);
             continue;
         }
@@ -628,6 +637,33 @@ mod tests {
         );
         let texts: Vec<_> = words.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(texts, ["so", "we", "lost"]);
+    }
+
+    #[test]
+    fn stutters_preserve_plain_words_and_match_unicode_repeats() {
+        let words = split_stutters(vec![
+            word("today!", 1.0, 1.5),
+            word("a–a", 2.0, 2.5),
+            word("I--I", 3.0, 3.5),
+            word("É-é-suite.", 4.0, 5.5),
+            word("um-", 6.0, 6.5),
+        ]);
+        let actual: Vec<_> = words
+            .iter()
+            .map(|word| (word.text.as_str(), word.start, word.end))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("today!", 1.0, 1.5),
+                ("a–a", 2.0, 2.5),
+                ("I--I", 3.0, 3.5),
+                ("É", 4.0, 4.5),
+                ("é", 4.5, 5.0),
+                ("suite.", 5.0, 5.5),
+                ("um-", 6.0, 6.5),
+            ]
+        );
     }
 
     #[test]
