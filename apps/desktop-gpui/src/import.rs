@@ -2762,7 +2762,6 @@ fn open_h264_with_codec(
             options.set("realtime", "false");
             options.set("profile", "main");
             options.set("allow_sw", "0");
-            options.set("g", &keyframe_interval);
         }
         "libx264" => {
             options.set("preset", "veryfast");
@@ -2818,11 +2817,7 @@ fn open_h264_with_codec(
 
     let bitrate = h264_bitrate(width, height, fps as f32);
     encoder.set_bit_rate(bitrate);
-    // Setting rc_max_rate causes FFmpeg's videotoolboxenc to configure
-    // kVTCompressionPropertyKey_DataRateLimits, throttling offline encodes by ~2x.
-    if name != "h264_videotoolbox" {
-        encoder.set_max_bit_rate(bitrate * 3 / 2);
-    }
+    encoder.set_max_bit_rate(bitrate * 3 / 2);
 
     before_open(&mut encoder);
     encoder.open_as_with(codec, options)
@@ -5929,7 +5924,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn videotoolbox_import_uses_offline_unthrottled_session() {
+    fn videotoolbox_import_does_not_run_in_real_time() {
         ffmpeg::init().unwrap();
         let require_vt = std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_some();
         let hw_available = hardware_videotoolbox_available();
@@ -5974,8 +5969,9 @@ mod tests {
             ((*context).rc_max_rate, (*context).gop_size)
         };
         assert_eq!(realtime, 0);
-        assert_eq!(rc_max_rate, 0);
-        assert_eq!(gop_size, (KEYFRAME_INTERVAL_SECS * 60) as i32);
+        assert_eq!(rc_max_rate, h264_bitrate(1920, 1080, 60.0) as i64 * 3 / 2);
+        // Imported clips are scrubbed in the editor, so their key pictures stay close.
+        assert_eq!(gop_size, 12);
         drop(encoder);
         drop(output);
         std::fs::remove_dir_all(root).unwrap();
