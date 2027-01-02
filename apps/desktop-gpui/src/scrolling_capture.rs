@@ -3343,12 +3343,19 @@ fn card_preview(image: &image::RgbImage, width: u32, height: u32) -> Arc<RenderI
     let scale = (image.width() as f64 / width as f64).min(image.height() as f64 / height as f64);
     let left = (image.width() as f64 - width as f64 * scale) * 0.5;
     let top = (image.height() as f64 - height as f64 * scale) * 0.5;
-    let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
-        let x = (left + (x as f64 + 0.5) * scale) as u32;
-        let y = (top + (y as f64 + 0.5) * scale) as u32;
-        let [r, g, b] = image.get_pixel(x, y).0;
-        image::Rgba([b, g, r, 255])
-    });
+    let columns: Vec<_> = (0..width)
+        .map(|x| (left + (x as f64 + 0.5) * scale) as usize)
+        .collect();
+    let stride = image.width() as usize * 3;
+    let mut pixels = image::RgbaImage::new(width, height);
+    for (y, row) in pixels
+        .chunks_exact_mut(width.max(1) as usize * 4)
+        .enumerate()
+    {
+        let y = (top + (y as f64 + 0.5) * scale) as usize;
+        let source = &image.as_raw()[y * stride..][..stride];
+        cap_gpui_kernels::scroll::sample_row(row, source, 3, &columns);
+    }
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
         pixels
     )]))
@@ -4437,6 +4444,43 @@ mod tests {
             controls_top(500., 380., BAR_HEIGHT, 900.),
             500. - CONTROLS_GAP - BAR_HEIGHT
         );
+    }
+
+    #[test]
+    fn saving_preview_samples_the_same_pixel_centers_in_both_orientations() {
+        for (w, h) in [(37, 301), (301, 37), (9, 5)] {
+            let source = image::RgbImage::from_fn(w, h, |x, y| {
+                image::Rgb([x as u8, y as u8, (x + y) as u8])
+            });
+            let scale = (w as f64 / 23.0).min(h as f64 / 17.0);
+            let expected = image::RgbaImage::from_fn(23, 17, |x, y| {
+                let x = ((w as f64 - 23.0 * scale) * 0.5 + (x as f64 + 0.5) * scale) as u32;
+                let y = ((h as f64 - 17.0 * scale) * 0.5 + (y as f64 + 0.5) * scale) as u32;
+                let [r, g, b] = source.get_pixel(x, y).0;
+                image::Rgba([b, g, r, 255])
+            });
+            assert_eq!(
+                card_preview(&source, 23, 17).as_bytes(0).unwrap(),
+                expected.as_raw()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual scrolling capture benchmark"]
+    fn benchmark_saving_card() {
+        let source = image::RgbImage::from_fn(1440, 6000, |x, y| {
+            image::Rgb([x as u8, y as u8, (x + y) as u8])
+        });
+        let mut times = [0; 21];
+        for time in &mut times {
+            let start = std::time::Instant::now();
+            let preview = card_preview(&source, 700, 500);
+            *time = start.elapsed().as_micros();
+            assert_eq!(preview.as_bytes(0).unwrap().len(), 700 * 500 * 4);
+        }
+        times.sort_unstable();
+        eprintln!("saving card: {} us", times[10]);
     }
 
     #[test]
