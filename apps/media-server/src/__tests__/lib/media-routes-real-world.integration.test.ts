@@ -10,16 +10,17 @@ import {
 } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type appType from "../../app";
 import * as audioLevels from "../../lib/audio-levels";
 import * as containerCpu from "../../lib/container-cpu";
 import * as containerMemory from "../../lib/container-memory";
 import type { Job, JobProgress } from "../../lib/job-manager";
+import { waitForDrain } from "../../lib/lifecycle";
 import { withTimeout } from "../../lib/media-common";
 import { probeVideoFile } from "../../lib/media-probe";
 import * as mediaVideo from "../../lib/media-video";
@@ -74,6 +75,27 @@ function fileUrl(path: string) {
 
 function fixtureUrl(name = "test-with-audio.mp4") {
 	return `${baseUrl}/fixtures/${name}`;
+}
+
+function encodeAtLevel52(videoFilter: string) {
+	return [
+		"-vf",
+		videoFilter,
+		"-c:v",
+		"libx264",
+		"-preset",
+		"ultrafast",
+		"-pix_fmt",
+		"yuv420p",
+		"-level",
+		"5.2",
+		"-c:a",
+		"copy",
+	];
+}
+
+function restoreSourcePath(name: string) {
+	return join(name.startsWith("test-") ? FIXTURES_DIR : tempDir, name);
 }
 
 function uploadUrl(name: string) {
@@ -237,6 +259,64 @@ beforeAll(async () => {
 		"1",
 		join(tempDir, "chrome.webm"),
 	]);
+	for (const [name, source, codecs] of [
+		["restore-quicktime.mov", TEST_VIDEO_NO_AUDIO, ["-c", "copy"]],
+		["restore-vp9.mp4", TEST_VIDEO_NO_AUDIO, ["-c:v", "libvpx-vp9"]],
+		[
+			"restore-opus.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			["-c:v", "copy", "-c:a", "libopus"],
+		],
+		[
+			"restore-10-bit.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			["-c:v", "libx264", "-pix_fmt", "yuv420p10le", "-c:a", "copy"],
+		],
+		[
+			"restore-422.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			["-c:v", "libx264", "-pix_fmt", "yuv422p", "-c:a", "copy"],
+		],
+		[
+			"restore-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			["-c", "copy", "-bsf:v", "h264_metadata=level=5.2"],
+		],
+		[
+			"restore-portrait-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=1080:1920,setsar=1"),
+		],
+		[
+			"restore-720p-120fps-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=1280:720,setsar=1,fps=120"),
+		],
+		[
+			"restore-1080p-120fps-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=1920:1080,setsar=1,fps=120"),
+		],
+		[
+			"restore-1080p-240fps-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=1920:1080,setsar=1,fps=240"),
+		],
+		[
+			"restore-1440p-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=2560:1440"),
+		],
+	] as const) {
+		execFileSync("ffmpeg", [
+			"-v",
+			"error",
+			"-i",
+			source,
+			...codecs,
+			join(tempDir, name),
+		]);
+	}
 	for (const kind of ["video", "audio"] as const) {
 		const path = join(tempDir, `${kind}-fragmented.mp4`);
 		execFileSync(
@@ -392,8 +472,9 @@ beforeAll(async () => {
 							? TEST_VIDEO_NO_AUDIO
 							: url.pathname === "/fixtures/test-with-audio.mp4"
 								? TEST_VIDEO_WITH_AUDIO
-								: url.pathname === "/fixtures/chrome.webm"
-									? join(tempDir, "chrome.webm")
+								: url.pathname === "/fixtures/chrome.webm" ||
+										url.pathname.startsWith("/fixtures/restore-")
+									? join(tempDir, basename(url.pathname))
 									: null;
 
 				if (fixturePath) {
@@ -1914,6 +1995,124 @@ describe("media routes real-world integration tests", () => {
 			deleteJob(data.jobId);
 		}
 	}, 90000);
+
+	test.each([
+		["with sound", "test-with-audio.mp4"],
+		["without sound", "test-no-audio.mp4"],
+		["above 1080p", "restore-1440p-level-5.2.mp4"],
+		["in 1080p at 120 fps", "restore-1080p-120fps-level-5.2.mp4"],
+	])(
+		"hands back the source %s unchanged when asked to copy it",
+		async (_label, name) => {
+			const path = restoreSourcePath(name);
+			const { duration } = await probeVideoFile(path);
+			const response = await app.fetch(
+				mediaPostRequest("/video/edit", {
+					videoId: "real-restore-video",
+					userId: "real-restore-user",
+					sourceUrl: fixtureUrl(name),
+					outputPresignedUrl: uploadUrl(`restored-${name}`),
+					outputVerificationUrl: uploadUrl(`restored-${name}`),
+					thumbnailPresignedUrl: uploadUrl(`restored-${name}.jpg`),
+					keepRanges: [{ start: 0, end: duration }],
+					copySource: true,
+				}),
+			);
+
+			expect(response.status).toBe(200);
+			const data = (await response.json()) as { jobId: string };
+			const job = await waitForTerminalJob(data.jobId);
+			try {
+				expect(job.error).toBeUndefined();
+				expect(job.phase).toBe("complete");
+				expect(job.metadata?.duration).toBe(duration);
+				expect(
+					Buffer.compare(
+						uploadedBytes(`/uploads/restored-${name}`),
+						await readFile(path),
+					),
+				).toBe(0);
+				expectJpeg(uploadedBytes(`/uploads/restored-${name}.jpg`));
+
+				expect(await waitForDrain(2_000)).toBe(true);
+				expect(job.outputTempFile).toBeDefined();
+				expect(existsSync(job.outputTempFile?.path ?? "")).toBe(false);
+			} finally {
+				deleteJob(data.jobId);
+			}
+		},
+	);
+
+	test.each([
+		["keeps less than the source", "test-with-audio.mp4", [[0, 0.4]]],
+		["starts after the source does", "test-with-audio.mp4", [[0.1, 1]]],
+		[
+			"leaves out the middle",
+			"test-with-audio.mp4",
+			[
+				[0, 0.4],
+				[0.6, 1],
+			],
+		],
+		["is for a WebM file", "chrome.webm", [[0, 1]]],
+		["is for a QuickTime file", "restore-quicktime.mov", [[0, 1]]],
+		["is for an MP4 without H.264", "restore-vp9.mp4", [[0, 1]]],
+		["is for an MP4 without AAC", "restore-opus.mp4", [[0, 1]]],
+		["is for 10-bit H.264", "restore-10-bit.mp4", [[0, 1]]],
+		["is for 4:2:2 H.264", "restore-422.mp4", [[0, 1]]],
+		[
+			"is for H.264 above the level phones play",
+			"restore-level-5.2.mp4",
+			[[0, 1]],
+		],
+		[
+			"is for portrait H.264 above the level phones play",
+			"restore-portrait-level-5.2.mp4",
+			[[0, 1]],
+		],
+		[
+			"is for 720p H.264 at 120 fps above the level phones play",
+			"restore-720p-120fps-level-5.2.mp4",
+			[[0, 1]],
+		],
+		[
+			"is for a source faster than a render",
+			"restore-1080p-240fps-level-5.2.mp4",
+			[[0, 1]],
+		],
+	])("still renders a copy request that %s", async (_label, name, ranges) => {
+		const sourcePath = restoreSourcePath(name);
+		const hasAudio = (await probeVideoFile(sourcePath)).audioChannels !== null;
+		const response = await app.fetch(
+			mediaPostRequest("/video/edit", {
+				videoId: "rendered-restore-video",
+				userId: "rendered-restore-user",
+				sourceUrl: fixtureUrl(name),
+				outputPresignedUrl: uploadUrl("rendered-restore.mp4"),
+				outputVerificationUrl: uploadUrl("rendered-restore.mp4"),
+				keepRanges: ranges.map(([start, end]) => ({ start, end })),
+				copySource: true,
+			}),
+		);
+
+		expect(response.status).toBe(200);
+		const data = (await response.json()) as { jobId: string };
+		const job = await waitForTerminalJob(data.jobId);
+		try {
+			expect(job.error).toBeUndefined();
+			expect(job.phase).toBe("complete");
+			expect(
+				Buffer.compare(
+					uploadedBytes("/uploads/rendered-restore.mp4"),
+					await readFile(sourcePath),
+				),
+			).not.toBe(0);
+			expect(job.metadata?.videoCodec).toBe("h264");
+			expect(job.metadata?.audioCodec).toBe(hasAudio ? "aac" : null);
+		} finally {
+			deleteJob(data.jobId);
+		}
+	});
 
 	test("fails an edit job when uploaded video verification sees stale bytes", async () => {
 		const response = await app.fetch(

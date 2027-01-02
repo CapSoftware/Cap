@@ -83,6 +83,7 @@ import {
 } from "@/lib/desktop-reupload-token";
 import { saveMetadataAndComplete } from "@/workflows/admin-reprocess-video";
 import {
+	editVideoWorkflow,
 	saveEditResultAndComplete,
 	startMediaServerEditJob,
 	verifyRenderedEditOutput,
@@ -235,6 +236,8 @@ beforeEach(() => {
 				{
 					headObject: mocks.head,
 					getPresignedPostUrl: mocks.post,
+					getInternalPresignedPutUrl: (key: string) =>
+						Effect.succeed(`https://storage.test/upload/${key}`),
 					getInternalSignedObjectUrl: (key: string) =>
 						Effect.succeed(
 							`https://storage.test/${options?.resolvePublishedOutput === false ? "canonical" : "published"}/${key}`,
@@ -712,6 +715,44 @@ describe("intentional administrator replacements", () => {
 });
 
 describe("edit dispatch acceptance", () => {
+	it.each([true, undefined])(
+		"tells the media server whether to copy the source: %s",
+		async (copySource) => {
+			upload.phase = "processing";
+			video.metadata.editProcessing = {
+				...operation,
+				ownerId: video.ownerId,
+				bucket: null,
+				storageIntegrationId: null,
+				sourceKey,
+				source: JSON.stringify(video.source),
+				dispatch: "pending",
+			};
+			mocks.fetch.mockResolvedValue(
+				Response.json({ code: "INVALID_REQUEST" }, { status: 400 }),
+			);
+			await expect(
+				editVideoWorkflow({
+					videoId: "video",
+					userId: "user",
+					sourceKey,
+					previousSpec: editSpec,
+					editSpec,
+					keepRanges: editSpec.keepRanges,
+					aiGenerationEnabled: false,
+					operation,
+					copySource,
+				}),
+			).rejects.toThrow("rejected the edit request");
+			expect(mocks.fetch).toHaveBeenCalledWith(
+				"https://media.test/video/edit",
+				expect.objectContaining({ body: expect.any(String) }),
+			);
+			const body = JSON.parse(mocks.fetch.mock.calls[0]?.[1].body);
+			expect(body.keepRanges).toEqual(editSpec.keepRanges);
+			expect(body.copySource).toBe(copySource);
+		},
+	);
 	it("retries only an explicit capacity rejection", async () => {
 		mocks.fetch.mockResolvedValue(
 			Response.json({ code: "SERVER_BUSY" }, { status: 503 }),

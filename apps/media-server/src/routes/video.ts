@@ -59,6 +59,7 @@ import {
 } from "../lib/media-common";
 import {
 	getTimeoutMs as getEditRenderTimeoutMs,
+	MAX_OUTPUT_FPS,
 	renderEditedVideo,
 } from "../lib/media-edit";
 import {
@@ -94,10 +95,12 @@ import {
 	generatePreviewGif,
 	generateThumbnail,
 	getProcessTimeoutMs,
+	isBrowserPlayableH264,
 	LOOM_IMPORT_MAX_BYTES,
 	muxMediaTracksToMp4,
 	processVideo,
 	repairContainer,
+	sourceHasAudio,
 	uploadFileToS3,
 	uploadFileToStorage,
 	uploadToS3,
@@ -299,6 +302,7 @@ const editSchema = z.object({
 	webhookUrl: z.string().url().optional(),
 	webhookSecret: z.string().optional(),
 	keepRanges: z.array(editRangeSchema).min(1),
+	copySource: z.boolean().optional(),
 });
 
 function getInstanceId(): string {
@@ -1565,6 +1569,37 @@ function isDurationClose(actual: number, expected: number) {
 	);
 }
 
+async function isMp4File(path: string): Promise<boolean> {
+	const header = await file(path).slice(4, 12).text();
+	return header.startsWith("ftyp") && header !== "ftypqt  ";
+}
+
+// Whoever asked for the edit rejects an output that is not as long as
+// keepRanges or that has no frame rate, and a render always plays in a
+// browser, so a source that falls short of either is still rendered. So is
+// one with a higher frame rate than a render, as its H.264 level can be higher.
+async function canCopyEditSource(
+	path: string,
+	metadata: VideoMetadata,
+	keepRanges: z.infer<typeof editSchema>["keepRanges"],
+	abortSignal: AbortSignal,
+): Promise<boolean> {
+	const [range] = keepRanges;
+	return (
+		keepRanges.length === 1 &&
+		range?.start === 0 &&
+		metadata.duration > 0 &&
+		isDurationClose(metadata.duration, range.end) &&
+		metadata.width > 0 &&
+		metadata.height > 0 &&
+		metadata.fps > 0 &&
+		metadata.fps <= MAX_OUTPUT_FPS &&
+		(metadata.audioCodec === "aac" || !sourceHasAudio(metadata)) &&
+		(await isMp4File(path)) &&
+		(await isBrowserPlayableH264(path, metadata, abortSignal))
+	);
+}
+
 async function waitForVerificationRetry(
 	attempt: number,
 	abortSignal?: AbortSignal,
@@ -1817,29 +1852,38 @@ async function editVideoAsync(
 			await sendWebhook(processingJob);
 		}
 
-		const output = await withJobHeartbeat(jobId, () =>
-			renderEditedVideo({
-				inputPath: input.path,
-				keepRanges: options.keepRanges,
-				metadata: sourceMetadata,
-				abortSignal: signal,
-				onProgress: (progress, message) => {
-					updateJob(jobId, {
-						progress: Math.min(80, 10 + progress * 0.9),
-						message,
-					});
-					const currentJob = getJob(jobId);
-					if (currentJob) {
-						void sendWebhook(currentJob).catch((error) =>
-							console.warn(
-								`[video/edit] Failed to send webhook update for job ${jobId}:`,
-								error,
-							),
-						);
-					}
-				},
-			}),
-		);
+		const output =
+			options.copySource &&
+			(await canCopyEditSource(
+				input.path,
+				sourceMetadata,
+				options.keepRanges,
+				signal,
+			))
+				? input
+				: await withJobHeartbeat(jobId, () =>
+						renderEditedVideo({
+							inputPath: input.path,
+							keepRanges: options.keepRanges,
+							metadata: sourceMetadata,
+							abortSignal: signal,
+							onProgress: (progress, message) => {
+								updateJob(jobId, {
+									progress: Math.min(80, 10 + progress * 0.9),
+									message,
+								});
+								const currentJob = getJob(jobId);
+								if (currentJob) {
+									void sendWebhook(currentJob).catch((error) =>
+										console.warn(
+											`[video/edit] Failed to send webhook update for job ${jobId}:`,
+											error,
+										),
+									);
+								}
+							},
+						}),
+					);
 		outputTempFile = output;
 		updateJob(jobId, { outputTempFile: output });
 
