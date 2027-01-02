@@ -3,9 +3,10 @@
 //
 
 import {
+	BucketAlreadyExists,
 	BucketAlreadyOwnedByYou,
 	CreateBucketCommand,
-	PutBucketPolicyCommand,
+	GetBucketPolicyCommand,
 	S3Client,
 } from "@aws-sdk/client-s3";
 import { migrateDb } from "@cap/database/migrate";
@@ -48,47 +49,141 @@ export async function register() {
 	setTimeout(() => createS3Bucket(), 5000);
 }
 
-async function createS3Bucket() {
-	const s3Client = new S3Client({
-		endpoint: serverEnv().S3_INTERNAL_ENDPOINT,
-		region: serverEnv().CAP_AWS_REGION,
-		credentials: {
-			accessKeyId: serverEnv().CAP_AWS_ACCESS_KEY ?? "",
-			secretAccessKey: serverEnv().CAP_AWS_SECRET_KEY ?? "",
-		},
-		forcePathStyle: serverEnv().S3_PATH_STYLE,
-	});
+export function isLegacyCapPublicPolicyStatement(
+	statement: unknown,
+	bucket: string,
+): boolean {
+	if (!statement || typeof statement !== "object") return false;
+	const s = statement as Record<string, unknown>;
+	if (s.Effect !== "Allow") return false;
+	if (s.Condition !== undefined && s.Condition !== null) return false;
+	if (
+		s.NotPrincipal !== undefined ||
+		s.NotAction !== undefined ||
+		s.NotResource !== undefined
+	) {
+		return false;
+	}
 
-	await s3Client
-		.send(new CreateBucketCommand({ Bucket: serverEnv().CAP_AWS_BUCKET }))
-		.then(() => {
-			console.log("Created S3 bucket");
-			return s3Client.send(
-				new PutBucketPolicyCommand({
-					Bucket: serverEnv().CAP_AWS_BUCKET,
-					Policy: JSON.stringify({
-						Version: "2012-10-17",
-						Statement: [
-							{
-								Effect: "Allow",
-								Principal: "*",
-								Action: ["s3:GetObject"],
-								Resource: [`arn:aws:s3:::${serverEnv().CAP_AWS_BUCKET}/*`],
-							},
-						],
-					}),
-				}),
-			);
-		})
-		.then(() => {
-			console.log("Configured S3 buckeet");
-		})
-		.catch((e) => {
-			if (e instanceof BucketAlreadyOwnedByYou) {
-				console.log("Found existing S3 bucket");
-				return;
-			}
+	const isWildcardPrincipal = (() => {
+		if (s.Principal === "*") return true;
+		if (
+			typeof s.Principal !== "object" ||
+			s.Principal === null ||
+			Array.isArray(s.Principal)
+		) {
+			return false;
+		}
+		const principal = s.Principal as Record<string, unknown>;
+		const keys = Object.keys(principal);
+		if (keys.length !== 1 || keys[0] !== "AWS") return false;
+		const aws = principal.AWS;
+		return (
+			aws === "*" || (Array.isArray(aws) && aws.length === 1 && aws[0] === "*")
+		);
+	})();
+
+	if (!isWildcardPrincipal) return false;
+
+	const actions = Array.isArray(s.Action)
+		? s.Action
+		: typeof s.Action === "string"
+			? [s.Action]
+			: [];
+	const isOnlyGetObject = actions.length === 1 && actions[0] === "s3:GetObject";
+	if (!isOnlyGetObject) return false;
+
+	const resources = Array.isArray(s.Resource)
+		? s.Resource
+		: typeof s.Resource === "string"
+			? [s.Resource]
+			: [];
+	const expectedArn = `arn:aws:s3:::${bucket}/*`;
+	return resources.length === 1 && resources[0] === expectedArn;
+}
+
+export async function warnIfLegacyBucketPolicy(
+	s3Client: S3Client,
+	bucket: string,
+) {
+	try {
+		const policyOutput = await s3Client.send(
+			new GetBucketPolicyCommand({ Bucket: bucket }),
+		);
+		if (!policyOutput.Policy) return;
+
+		const parsed = JSON.parse(policyOutput.Policy) as {
+			Statement?: unknown;
+			[key: string]: unknown;
+		};
+		const rawStatements = Array.isArray(parsed.Statement)
+			? parsed.Statement
+			: parsed.Statement
+				? [parsed.Statement]
+				: [];
+
+		const legacyFound = rawStatements.some((stmt) =>
+			isLegacyCapPublicPolicyStatement(stmt, bucket),
+		);
+		if (!legacyFound) return;
+
+		console.warn(
+			`⚠️ Existing S3 bucket "${bucket}" has a legacy public-read bucket policy. Leaving it unchanged at startup. To remove public read access, run: mc anonymous set none <alias>/${bucket} — share links and playback keep working after it, and direct links to files in the bucket stop working.`,
+		);
+	} catch (error: unknown) {
+		const name =
+			typeof error === "object" && error !== null && "name" in error
+				? String((error as { name: unknown }).name)
+				: "";
+		if (
+			name === "NoSuchBucketPolicy" ||
+			name === "MethodNotAllowed" ||
+			name === "NotImplemented" ||
+			name === "UnsupportedOperation"
+		) {
+			return;
+		}
+		console.warn("Could not inspect S3 bucket policy:", error);
+	}
+}
+
+export async function createS3Bucket(client?: S3Client) {
+	const bucket = serverEnv().CAP_AWS_BUCKET;
+	const s3Client =
+		client ??
+		new S3Client({
+			endpoint: serverEnv().S3_INTERNAL_ENDPOINT,
+			region: serverEnv().CAP_AWS_REGION,
+			credentials: {
+				accessKeyId: serverEnv().CAP_AWS_ACCESS_KEY ?? "",
+				secretAccessKey: serverEnv().CAP_AWS_SECRET_KEY ?? "",
+			},
+			forcePathStyle: serverEnv().S3_PATH_STYLE,
 		});
+
+	try {
+		await s3Client.send(new CreateBucketCommand({ Bucket: bucket }));
+		console.log("Created S3 bucket");
+		return;
+	} catch (error: unknown) {
+		const isExistingBucketError =
+			error instanceof BucketAlreadyOwnedByYou ||
+			error instanceof BucketAlreadyExists ||
+			(typeof error === "object" &&
+				error !== null &&
+				"name" in error &&
+				(error.name === "BucketAlreadyOwnedByYou" ||
+					error.name === "BucketAlreadyExists"));
+
+		if (isExistingBucketError) {
+			console.log("Found existing S3 bucket");
+		} else {
+			console.error("🚨 Failed to initialize S3 bucket:", error);
+			return;
+		}
+	}
+
+	await warnIfLegacyBucketPolicy(s3Client, bucket);
 }
 
 async function runMigrations() {
