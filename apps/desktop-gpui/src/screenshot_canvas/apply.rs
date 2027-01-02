@@ -30,6 +30,20 @@ pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
                 annotation.width = end.0 - start.0;
                 annotation.height = end.1 - start.1;
             }
+            // Text stays upright and its height is the font size, so a quarter
+            // turn moves the box without swapping its sides. Each side takes
+            // the target frame's scale along it, as a turn and then a resize
+            // applied one after the other would.
+            AnnotationType::Text if map.b.abs() > map.a.abs() => {
+                let center = map.apply((
+                    annotation.x + annotation.width / 2.,
+                    annotation.y + annotation.height / 2.,
+                ));
+                annotation.width *= map.a.hypot(map.c);
+                annotation.height *= map.b.hypot(map.d);
+                annotation.x = center.0 - annotation.width / 2.;
+                annotation.y = center.1 - annotation.height / 2.;
+            }
             _ => {
                 annotation.x = start.0.min(end.0);
                 annotation.y = start.1.min(end.1);
@@ -683,6 +697,53 @@ mod tests {
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (35., 10., 10., 20.));
         let arrow = &list[1];
         assert_eq!((arrow.x, arrow.y, arrow.width, arrow.height), (50., 0., 0., 10.));
+    }
+
+    #[test]
+    fn text_keeps_its_size_through_a_quarter_turn() {
+        for turns in [1, 3] {
+            let turn = super::super::model::orient_affine((100, 50), turns, false, false);
+            let mut list = vec![annotation(AnnotationType::Text, 10., 5., 40., 10.)];
+            remap_annotations(&mut list, &turn);
+            let text = &list[0];
+            let center = turn.apply((30., 10.));
+            assert_eq!(
+                (text.x, text.y, text.width, text.height),
+                (center.0 - 20., center.1 - 5., 40., 10.),
+                "{turns} quarter turns"
+            );
+        }
+    }
+
+    #[test]
+    fn text_takes_the_same_size_from_a_turn_and_resize_in_one_step() {
+        let turn = super::super::model::orient_affine((100, 50), 1, false, false);
+        let resize = Affine::scale(4., 1.);
+        let text = annotation(AnnotationType::Text, 10., 5., 40., 10.);
+
+        let mut at_once = vec![text.clone()];
+        remap_annotations(&mut at_once, &resize.after(&turn));
+        let mut one_by_one = vec![text];
+        remap_annotations(&mut one_by_one, &turn);
+        remap_annotations(&mut one_by_one, &resize);
+
+        let size = |list: &[Annotation]| (list[0].width, list[0].height);
+        assert_eq!(size(&at_once), size(&one_by_one));
+        assert_eq!(size(&at_once), (160., 10.));
+    }
+
+    #[test]
+    fn turning_back_puts_text_where_it_was() {
+        let right = super::super::model::orient_affine((400, 200), 1, false, false);
+        let left = super::super::model::orient_affine((200, 400), 3, false, false);
+        let mut list = vec![annotation(AnnotationType::Text, 50., 155., 120., 24.)];
+        remap_annotations(&mut list, &right);
+        remap_annotations(&mut list, &left);
+        let text = &list[0];
+        assert_eq!(
+            (text.x, text.y, text.width, text.height),
+            (50., 155., 120., 24.)
+        );
     }
 
     #[test]
