@@ -208,7 +208,6 @@ async fn library(cx: &mut AsyncApp) {
     }
     report(PREFIX, "section-switch", &mut samples);
 
-    // Search as typed: each key folds the query, filters every item and draws.
     with_view(cx, |view, cx| view.show(Section::Home, cx));
     let mut samples = Vec::new();
     for round in 0..4 {
@@ -219,8 +218,7 @@ async fn library(cx: &mut AsyncApp) {
             with_view(cx, |view, cx| {
                 view.search
                     .update(cx, |input, cx| input.set_text(typed.to_string(), cx));
-                view.query = text::fold(typed);
-                view.refilter(cx);
+                view.update_query(text::fold(typed), cx);
             });
             draw(cx);
             samples.push(started.elapsed().as_secs_f64() * 1e6);
@@ -229,8 +227,7 @@ async fn library(cx: &mut AsyncApp) {
         with_view(cx, |view, cx| {
             view.search
                 .update(cx, |input, cx| input.set_text(String::new(), cx));
-            view.query.clear();
-            view.refilter(cx);
+            view.update_query(String::new(), cx);
         });
         draw(cx);
     }
