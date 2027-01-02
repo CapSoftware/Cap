@@ -719,6 +719,10 @@ fn legacy_keyboard_capture_offset(meta: &crate::RecordingMeta, recording_clip: u
     }
 }
 
+fn uses_timeline_time(segment: &KeyboardTrackSegment) -> bool {
+    segment.id.starts_with("kb-edit-") || is_manual_keyboard_segment(segment)
+}
+
 fn project_legacy_keyboard_track(
     meta: &crate::RecordingMeta,
     timeline: &crate::TimelineConfiguration,
@@ -740,7 +744,7 @@ fn project_legacy_keyboard_track(
     let mut result: Vec<_> = timeline
         .keyboard_segments
         .iter()
-        .filter(|segment| segment.id.starts_with("kb-edit-") || is_manual_keyboard_segment(segment))
+        .filter(|segment| uses_timeline_time(segment))
         .cloned()
         .collect();
     for (index, clip) in timeline.segments.iter().enumerate() {
@@ -751,7 +755,7 @@ fn project_legacy_keyboard_track(
         let source_start = clip.start + offset;
         let source_end = clip.end + offset;
         for previous in &timeline.keyboard_segments {
-            if previous.id.starts_with("kb-edit-") || is_manual_keyboard_segment(previous) {
+            if uses_timeline_time(previous) {
                 continue;
             }
             let start = previous.start.max(source_start);
@@ -894,12 +898,15 @@ pub fn synchronize_legacy_keyboard(
     let Some(timeline) = &mut project.timeline else {
         return;
     };
-    if timeline.keyboard_segments.is_empty()
-        || timeline
-            .keyboard_segments
-            .iter()
-            .all(|segment| segment.id.starts_with("kb-edit-"))
+    let segments = &mut timeline.keyboard_segments;
+    if segments
+        .iter()
+        .all(|segment| segment.id.starts_with("kb-edit-"))
     {
+        return;
+    }
+    if segments.iter().all(uses_timeline_time) {
+        segments.sort_by(|a, b| a.start.total_cmp(&b.start));
         return;
     }
     let settings = project
@@ -2621,6 +2628,45 @@ mod timing_tests {
             .write_to_file(&directory.path().join("keyboard.bin"))
             .unwrap();
         assert!(project_has_keyboard_capture(&meta));
+    }
+
+    #[test]
+    fn manual_keys_keep_timeline_times_and_stable_order_with_edited_keys() {
+        let meta: crate::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "keys", "segments": [], "cursors": {}
+        }))
+        .unwrap();
+        let mut timeline = timeline(serde_json::json!([
+            {"start": 2.0, "end": 10.0, "timescale": 2.0}
+        ]));
+        let mut keys = project_keyboard_events(
+            &[(events(&[("a", 4.0), ("b", 8.0)]), 0.0)],
+            &timeline,
+            &typing_settings(),
+        );
+        let mut manual = keys[0].clone();
+        manual.id = "kb-manual-split-1".into();
+        manual.color_override = Some("#123456".into());
+        keys.reverse();
+        timeline.keyboard_segments = keys.clone();
+        let mut project = crate::ProjectConfiguration {
+            timeline: Some(timeline),
+            ..Default::default()
+        };
+        synchronize_legacy_keyboard(&meta, &mut project);
+        let saved = &mut project.timeline.as_mut().unwrap().keyboard_segments;
+        assert_eq!(
+            serde_json::to_value(&*saved).unwrap(),
+            serde_json::json!(keys)
+        );
+
+        saved.push(manual.clone());
+        synchronize_legacy_keyboard(&meta, &mut project);
+        let sorted = &project.timeline.as_ref().unwrap().keyboard_segments;
+        assert_eq!(
+            serde_json::to_value(sorted).unwrap(),
+            serde_json::json!([keys[1], manual, keys[0]])
+        );
     }
 
     #[test]
