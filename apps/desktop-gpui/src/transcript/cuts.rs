@@ -321,6 +321,26 @@ pub fn restore_hole(
     hole: Range<f64>,
     must_cover: f64,
 ) -> Result<(), RestoreBlocker> {
+    restore_hole_takes(
+        timeline,
+        recording_durations,
+        removed_takes,
+        hole,
+        must_cover,
+        true,
+    )
+}
+
+/// [`restore_hole`], putting back every take missing inside `hole` when
+/// `every_take`, otherwise only the take `must_cover` is in.
+fn restore_hole_takes(
+    timeline: &mut TimelineConfiguration,
+    recording_durations: &[f64],
+    removed_takes: &[cap_project::TimelineSegment],
+    hole: Range<f64>,
+    must_cover: f64,
+    every_take: bool,
+) -> Result<(), RestoreBlocker> {
     let offsets = recording_offsets(recording_durations);
     let clip_bounds = |clip: u32| {
         let start = offsets.get(clip as usize).copied().unwrap_or(0.0);
@@ -401,6 +421,7 @@ pub fn restore_hole(
         if !(duration.is_finite() && duration > 0.0)
             || start < hole.start - TOUCH_EPSILON
             || end > hole.end + TOUCH_EPSILON
+            || !(every_take || (start..end).contains(&must_cover))
         {
             continue;
         }
@@ -507,7 +528,16 @@ pub fn restore_words(
             word.start
         };
         let hole = edl.hole_around(point).ok_or(RestoreBlocker::NotAdjacent)?;
-        restore_hole(&mut next, recording_durations, removed_takes, hole, point)?;
+        // The gap around a word can take in a take deleted beside it; only
+        // the take the word is in comes back.
+        restore_hole_takes(
+            &mut next,
+            recording_durations,
+            removed_takes,
+            hole,
+            point,
+            false,
+        )?;
         restored += 1;
     }
     *timeline = next;
