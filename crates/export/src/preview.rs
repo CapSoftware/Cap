@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use cap_editor::EditorInstance;
+use cap_editor::{CursorTimelineMemo, EditorInstance};
 use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, TimelineFrameMapping, XY};
 use cap_rendering::{
     FrameRenderer, FrameWindows, PrecomputedCursorTimeline, ProjectUniforms,
@@ -230,6 +230,34 @@ struct PreviewSegment<'a> {
     decoders: &'a RecordingSegmentDecoders,
     cursor: &'a CursorEvents,
     hover_changes: &'a cap_rendering::HoverChanges,
+    cursor_timelines: Option<&'a CursorTimelineMemo>,
+}
+
+impl PreviewSegment<'_> {
+    fn cursor_timeline(&self, project: &ProjectConfiguration) -> Arc<PrecomputedCursorTimeline> {
+        preview_cursor_timeline(
+            self.cursor_timelines,
+            self.cursor,
+            self.hover_changes,
+            project,
+        )
+    }
+}
+
+fn preview_cursor_timeline(
+    memo: Option<&CursorTimelineMemo>,
+    cursor: &CursorEvents,
+    hover_changes: &cap_rendering::HoverChanges,
+    project: &ProjectConfiguration,
+) -> Arc<PrecomputedCursorTimeline> {
+    match memo {
+        Some(memo) => memo.get(cursor, hover_changes, &project.cursor),
+        None => Arc::new(PrecomputedCursorTimeline::from_project(
+            cursor,
+            &hover_changes.times_ms(),
+            project,
+        )),
+    }
 }
 
 async fn render_preview_with_base(
@@ -253,6 +281,7 @@ async fn render_preview_with_base(
                 decoders: &segment.decoders,
                 cursor: &segment.cursor,
                 hover_changes: &segment.hover_changes,
+                cursor_timelines: None,
             })
             .collect(),
         total_duration,
@@ -309,6 +338,7 @@ pub async fn render_preview_with_editor(
                 decoders: &segment.decoders,
                 cursor: &segment.cursor,
                 hover_changes: &segment.hover_changes,
+                cursor_timelines: Some(&segment.cursor_timelines),
             })
             .collect(),
         total_duration,
@@ -419,11 +449,7 @@ async fn render_preview_frame(
     );
     zoom_timeline.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
 
-    let cursor_timeline = PrecomputedCursorTimeline::from_project(
-        segment_media.cursor,
-        &segment_media.hover_changes.times_ms(),
-        project_config,
-    );
+    let cursor_timeline = segment_media.cursor_timeline(project_config);
     let uniforms = ProjectUniforms::new_with_precomputed_cursor(
         render_constants,
         project_config,
@@ -497,11 +523,7 @@ async fn render_preview_frame(
         let outgoing_cursor_timeline = if outgoing.segment.recording_clip == recording_clip {
             None
         } else {
-            Some(PrecomputedCursorTimeline::from_project(
-                outgoing_media.cursor,
-                &outgoing_media.hover_changes.times_ms(),
-                project_config,
-            ))
+            Some(outgoing_media.cursor_timeline(project_config))
         };
         let outgoing_uniforms = ProjectUniforms::new_with_precomputed_cursor(
             render_constants,
@@ -732,6 +754,96 @@ fn encode_preview_jpeg(frame: &RenderedFrame, quality: u8) -> Result<Vec<u8>, Ex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cursor_events() -> CursorEvents {
+        let moves = (0..2_000)
+            .map(|index| {
+                let time = f64::from(index) * 16.0;
+                cap_project::CursorMoveEvent {
+                    active_modifiers: Vec::new(),
+                    cursor_id: if index % 700 < 350 { "0" } else { "1" }.to_string(),
+                    time_ms: time,
+                    x: 0.5 + 0.4 * (time / 900.0).sin(),
+                    y: 0.5 + 0.4 * (time / 1_300.0).cos(),
+                }
+            })
+            .collect();
+        let clicks = (0..20)
+            .flat_map(|index| {
+                let time = f64::from(index) * 1_500.0 + 400.0;
+                [(time, true), (time + 80.0, false)]
+            })
+            .map(|(time_ms, down)| cap_project::CursorClickEvent {
+                active_modifiers: Vec::new(),
+                cursor_num: 0,
+                cursor_id: "0".to_string(),
+                time_ms,
+                down,
+            })
+            .collect();
+        CursorEvents { clicks, moves }
+    }
+
+    fn samples(timeline: &PrecomputedCursorTimeline) -> Vec<String> {
+        (0..640)
+            .map(|step| format!("{:?}", timeline.interpolate(step as f32 * 0.05)))
+            .collect()
+    }
+
+    #[test]
+    fn editor_cursor_memo_matches_the_rebuilt_preview_timeline() {
+        let cursor = cursor_events();
+        let hover_changes = cap_rendering::HoverChanges::new(vec![1_200.0, 9_000.0, 21_500.0]);
+        let memo = CursorTimelineMemo::default();
+        let mut variants = vec![ProjectConfiguration::default()];
+        let mut raw = ProjectConfiguration::default();
+        raw.cursor.raw = true;
+        variants.push(raw);
+        let mut springy = ProjectConfiguration::default();
+        springy.cursor.tension = 90.0;
+        springy.cursor.mass = 2.5;
+        springy.cursor.friction = 12.0;
+        variants.push(springy);
+        let mut no_anchors = ProjectConfiguration::default();
+        no_anchors.cursor.interaction_anchors = false;
+        variants.push(no_anchors);
+        let mut trailing = ProjectConfiguration::default();
+        trailing.cursor.follow = cap_project::CursorFollow::Trailing;
+        variants.push(trailing);
+        let mut click_spring = ProjectConfiguration::default();
+        click_spring.cursor.click_spring = Some(cap_project::ClickSpringConfig {
+            tension: 420.0,
+            mass: 1.4,
+            friction: 18.0,
+        });
+        variants.push(click_spring);
+        let mut no_hover_anchors = ProjectConfiguration::default();
+        no_hover_anchors.cursor.hover_anchors = false;
+        variants.push(no_hover_anchors);
+
+        for project in &variants {
+            let fresh = preview_cursor_timeline(None, &cursor, &hover_changes, project);
+            let shared = preview_cursor_timeline(Some(&memo), &cursor, &hover_changes, project);
+            assert_eq!(samples(&shared), samples(&fresh));
+            let again = preview_cursor_timeline(Some(&memo), &cursor, &hover_changes, project);
+            assert!(Arc::ptr_eq(&shared, &again));
+        }
+
+        let project = &variants[0];
+        let before = preview_cursor_timeline(Some(&memo), &cursor, &hover_changes, project);
+        hover_changes.replace(vec![3_000.0]);
+        let after = preview_cursor_timeline(Some(&memo), &cursor, &hover_changes, project);
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(
+            samples(&after),
+            samples(&preview_cursor_timeline(
+                None,
+                &cursor,
+                &hover_changes,
+                project
+            ))
+        );
+    }
 
     #[test]
     fn sparse_frame_windows_preserve_exactly_the_requested_indices() {
