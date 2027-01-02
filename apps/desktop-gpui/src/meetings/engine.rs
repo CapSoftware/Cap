@@ -2868,11 +2868,13 @@ pub(crate) fn sweep_missing(
     if sounding.is_empty() {
         return Vec::new();
     }
-    sounding.sort_by(f32::total_cmp);
-    let track_end = levels.iter().map(|(at, _)| at + SWEEP_FRAME as u64).max().unwrap_or(0);
     // The track's quiet: its pauses. A track that is nearly all speech has
     // few, so the bar never rises above plain speaking level.
-    let quiet = sounding[sounding.len() / 20];
+    let quiet_index = sounding.len() / 20;
+    if !sounding.is_sorted() {
+        sounding.select_nth_unstable_by(quiet_index, f32::total_cmp);
+    }
+    let quiet = sounding[quiet_index];
     let threshold = (quiet + SWEEP_ABOVE_QUIET_DB).clamp(SWEEP_MIN_DB, SWEEP_MAX_DB);
     // Runs of loud frames, joined across short pauses.
     let mut stretches: Vec<(u64, u64, usize)> = Vec::new();
@@ -2891,18 +2893,36 @@ pub(crate) fn sweep_missing(
         }
         last_loud = Some(i);
     }
+    if stretches.is_empty() {
+        return Vec::new();
+    }
     // Inside each stretch, what no line covers: a lost segment in the
     // middle of continuous speech still shows, with its neighbours heard.
     let covered: Vec<(u64, u64)> = heard
         .iter()
         .map(|(a, b)| (a.saturating_sub(SWEEP_HEARD_SLACK_MS), b + SWEEP_HEARD_SLACK_MS))
         .collect();
-    let loud_frames = |a_ms: u64, b_ms: u64| {
+    let ordered = levels.is_sorted_by_key(|(at, _)| *at);
+    let last = if ordered {
+        levels.last()
+    } else {
+        levels.iter().max_by_key(|(at, _)| *at)
+    };
+    let track_end = last.map_or(0, |(at, _)| at + SWEEP_FRAME as u64);
+    let enough_speech = |a_ms: u64, b_ms: u64| {
         let (from, to) = (timeline::ms_to_samples(a_ms), timeline::ms_to_samples(b_ms));
-        levels
+        let window = if ordered {
+            let begin = levels.partition_point(|(at, _)| *at < from);
+            let end = levels.partition_point(|(at, _)| *at < to);
+            &levels[begin..end]
+        } else {
+            levels
+        };
+        window
             .iter()
             .filter(|(at, db)| *at >= from && *at < to && *db >= threshold)
-            .count()
+            .nth(SWEEP_MIN_SPEECH_FRAMES - 1)
+            .is_some()
     };
     let mut missing: Vec<(u64, u64)> = Vec::new();
     for (start, end, frames) in stretches {
@@ -2912,7 +2932,7 @@ pub(crate) fn sweep_missing(
         let (a, b) = (timeline::samples_to_ms(start), timeline::samples_to_ms(end));
         for (pa, pb) in uncovered(a, b, &covered) {
             let len = pb - pa;
-            if len < SWEEP_MIN_MS || loud_frames(pa, pb) < SWEEP_MIN_SPEECH_FRAMES {
+            if len < SWEEP_MIN_MS || !enough_speech(pa, pb) {
                 continue;
             }
             let share = |spans: &[(u64, u64)]| overlap_ms(pa, pb, spans) as f64 / len as f64;
