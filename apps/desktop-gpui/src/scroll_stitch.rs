@@ -96,7 +96,6 @@ pub enum Step {
     Full,
 }
 
-#[derive(Clone)]
 struct Signature {
     hashes: Vec<u64>,
     profiles: Vec<Profile>,
@@ -927,7 +926,7 @@ pub struct Stitcher {
     fixed_sides: FixedSides,
     axis: Axis,
     max_bytes: usize,
-    prev: Option<(std::sync::Arc<Frame>, Signature)>,
+    prev: Option<(std::sync::Arc<Frame>, std::sync::Arc<Signature>)>,
     position: i64,
     bands: Option<(usize, usize)>,
     moving_edges: MovingEdges,
@@ -948,7 +947,7 @@ pub struct Stitcher {
     /// Set by [`Stitcher::trace`]: why the last lost frame found no shift.
     trace: Option<Option<String>>,
     /// The last frame pushed, whatever became of it.
-    latest: Option<Signature>,
+    latest: Option<std::sync::Arc<Signature>>,
     too_fast: bool,
 }
 
@@ -1066,7 +1065,7 @@ impl Stitcher {
             self.identical = self.identical.saturating_add(1);
             return Step::Still;
         }
-        let signature = Signature::of(&frame);
+        let signature = std::sync::Arc::new(Signature::of(&frame));
         let frame = std::sync::Arc::new(frame);
 
         let Some((prev, prev_signature)) = &self.prev else {
@@ -1116,7 +1115,10 @@ impl Stitcher {
             // the content stops or slows down, it can, even before it is
             // back within reach of the capture.
             self.too_fast = latest.is_none_or(|latest| {
-                if latest.len() != signature.len() {
+                // When the last frame was placed, this is the search that just failed.
+                if std::sync::Arc::ptr_eq(&latest, prev_signature)
+                    || latest.len() != signature.len()
+                {
                     return true;
                 }
                 let (top, bottom) = fixed_bands(&latest, &signature);
@@ -3042,6 +3044,76 @@ mod tests {
         let later = stitcher.finish().unwrap();
         assert!(later.rgb.len() >= result.rgb.len());
         assert_eq!(later.rgb[..], expected.rgb[..later.rgb.len()]);
+    }
+
+    #[test]
+    fn verified_moves_can_leave_a_different_frame_for_speed_detection() {
+        let page = Page::new(100, 1800, 21);
+        let view = Viewport {
+            page: &page,
+            height: 400,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut cap = AnyDirection::vertical(LIMIT);
+        assert_eq!(cap.push(view.frame(100)), Step::Started);
+        for position in [250, 400, 550] {
+            assert!(matches!(
+                cap.push_verified(view.frame(position), 160),
+                Step::Moved { shift: 150, .. }
+            ));
+        }
+        assert_eq!(cap.push(view.frame(120)), Step::Lost);
+        assert!(!cap.too_fast());
+        assert_eq!(cap.push(view.frame(1300)), Step::Lost);
+        assert!(cap.too_fast());
+    }
+
+    #[test]
+    #[ignore = "run in release mode to time a scroll past the last placed frame"]
+    fn benchmark_scroll_past_overlap() {
+        use std::{hint::black_box, time::Instant};
+
+        for (width, height) in [(480, 900), (1280, 1080), (1920, 2160)] {
+            let page = Page::new(width, height * 3, 21);
+            let view = Viewport {
+                page: &page,
+                height,
+                header: Vec::new(),
+                footer: Vec::new(),
+            };
+            let first = view.frame(0);
+            let moved = view.frame(height / 4);
+            let lost = view.frame(height * 2);
+            let mut moves = Vec::new();
+            let mut losses = Vec::new();
+            for sample in 0..34 {
+                let mut cap = AnyDirection::new(LIMIT);
+                assert_eq!(cap.push(first.clone()), Step::Started);
+                let next = moved.clone();
+                let jump = lost.clone();
+                let start = Instant::now();
+                let step = black_box(cap.push(next));
+                let move_time = start.elapsed();
+                assert!(matches!(step, Step::Moved { .. }));
+                let start = Instant::now();
+                let step = black_box(cap.push(jump));
+                let loss_time = start.elapsed();
+                assert_eq!(step, Step::Lost);
+                assert!(cap.too_fast());
+                if sample >= 3 {
+                    moves.push(move_time);
+                    losses.push(loss_time);
+                }
+            }
+            moves.sort_unstable();
+            losses.sort_unstable();
+            println!(
+                "{width}x{height} median move {:?}, first loss {:?}",
+                moves[moves.len() / 2],
+                losses[losses.len() / 2]
+            );
+        }
     }
 
     /// After a fling past the region the capture stays lost until the
