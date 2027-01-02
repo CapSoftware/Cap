@@ -697,3 +697,22 @@ fn origin_turns_author_when_user_types_into_generated_line() {
         cap_notes::Origin::Generated
     );
 }
+
+#[test]
+fn replace_all_handles_plain_and_marked_blocks_in_one_undo() {
+    let mut e = plain("Été été été!\n\n**été** et été");
+    let before = e.document().clone();
+    e.replace_all("été", false, "summertime");
+    assert_eq!(
+        texts(&e),
+        vec![
+            "summertime summertime summertime!",
+            "summertime et summertime"
+        ]
+    );
+    assert!(e.document().to_markdown().contains("**summertime**"));
+    e.undo();
+    assert_eq!(e.document(), &before);
+    e.replace_all("été", false, "");
+    assert_eq!(texts(&e)[0], "  !");
+}

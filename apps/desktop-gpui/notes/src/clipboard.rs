@@ -314,9 +314,26 @@ impl Editor {
         while index > 0 {
             let block_index = found[index - 1].block;
             let mut block = self.block(block_index).clone();
+            let end = index;
             while index > 0 && found[index - 1].block == block_index {
-                Self::replace_in_block(&mut block, found[index - 1].range.clone(), &replacement);
                 index -= 1;
+            }
+            let hits = &found[index..end];
+            if block.spans.is_empty() && hits.len() > 1 {
+                let mut text = String::with_capacity(block.text.len());
+                let mut from = 0;
+                for hit in hits {
+                    text.push_str(&block.text[from..hit.range.start]);
+                    text.push_str(&replacement);
+                    from = hit.range.end;
+                }
+                text.push_str(&block.text[from..]);
+                block.text = text;
+                block.origin = Origin::Author;
+            } else {
+                for hit in hits.iter().rev() {
+                    Self::replace_in_block(&mut block, hit.range.clone(), &replacement);
+                }
             }
             self.replace_block(block_index, block);
         }
