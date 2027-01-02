@@ -272,17 +272,22 @@ pub async fn export_audio(
     Ok(output_path)
 }
 
-enum AudioSource {
+pub(crate) trait PcmSink {
+    fn write(&mut self, interleaved: &[f32]) -> Result<(), TrackExportError>;
+    fn write_silence(&mut self, frames: usize) -> Result<(), TrackExportError>;
+}
+
+pub(crate) enum AudioSource {
     Renderer(Box<AudioRenderer>),
     Streaming(Box<ExportAudioRenderer>),
 }
 
 impl AudioSource {
-    fn render(
+    pub(crate) fn render(
         &mut self,
         samples: usize,
         project: &ProjectConfiguration,
-        sink: &mut AudioSink,
+        sink: &mut impl PcmSink,
     ) -> Result<usize, TrackExportError> {
         match self {
             Self::Renderer(renderer) => match renderer.render_frame_raw(samples, project) {
@@ -327,7 +332,7 @@ impl AudioSource {
         }
     }
 
-    fn finish(&mut self) -> Result<(), TrackExportError> {
+    pub(crate) fn finish(&mut self) -> Result<(), TrackExportError> {
         match self {
             Self::Renderer(_) => Ok(()),
             Self::Streaming(renderer) => renderer
@@ -372,7 +377,9 @@ impl AudioSink {
             }
         }
     }
+}
 
+impl PcmSink for AudioSink {
     fn write(&mut self, interleaved: &[f32]) -> Result<(), TrackExportError> {
         if interleaved.len() < 2 {
             return Ok(());
@@ -428,7 +435,9 @@ impl AudioSink {
             }
         }
     }
+}
 
+impl AudioSink {
     fn finish(self) -> Result<(), TrackExportError> {
         match self {
             Self::Wav(wav) => wav.finish(),
