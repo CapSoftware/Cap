@@ -1754,6 +1754,7 @@ tray_start_title = "Lancer l'enregistrement Cap"
 tray_stop_entry = "Arrêter l'enregistrement"
 tray_stop_hint = "Activez l'icône d'enregistrement de Cap dans la zone de notification pour démarrer. Pendant l'enregistrement, elle devient une icône d'arrêt. Activez-la à nouveau pour arrêter."
 tray_stop_title = "Arrêter l'enregistrement Cap"
+window_closed = "La fenêtre que vous enregistriez a été fermée. Tout ce qui a été enregistré jusque-là a été sauvegardé."
 window_unavailable = "La fenêtre sélectionnée n'est plus disponible. Sélectionnez-la à nouveau."
 
 [dialog.clipboard]

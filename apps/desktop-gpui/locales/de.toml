@@ -1754,6 +1754,7 @@ tray_start_title = "Cap-Aufnahme starten"
 tray_stop_entry = "Aufnahme beenden"
 tray_stop_hint = "Aktivieren Sie das Cap-Aufnahmesymbol in der Taskleiste, um zu starten. Während der Aufnahme wird es zu einem Stopp-Symbol. Aktivieren Sie es erneut, um zu beenden."
 tray_stop_title = "Cap-Aufnahme beenden"
+window_closed = "Das aufgenommene Fenster wurde geschlossen. Alles bis dahin Aufgenommene wurde gespeichert."
 window_unavailable = "Das ausgewählte Fenster ist nicht mehr verfügbar. Wählen Sie es erneut aus."
 
 [dialog.clipboard]
