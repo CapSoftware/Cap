@@ -178,6 +178,9 @@ export const getVideosByFolderId = Effect.fn(function* (
 	if (!folderId) throw new Error("Folder ID is required");
 	const db = yield* Database;
 	const imageUploads = yield* ImageUploads;
+	const resolveIconUrl = yield* Effect.cachedFunction(
+		imageUploads.resolveImageUrl,
+	);
 
 	const videoData = yield* db.use((db) => {
 		const folderVideosPage =
@@ -338,7 +341,7 @@ export const getVideosByFolderId = Effect.fn(function* (
 							return {
 								...space,
 								iconUrl: space.iconUrl
-									? yield* imageUploads.resolveImageUrl(space.iconUrl)
+									? yield* resolveIconUrl(space.iconUrl)
 									: null,
 							};
 						}),
@@ -361,7 +364,7 @@ export const getVideosByFolderId = Effect.fn(function* (
 									return {
 										...org,
 										iconUrl: org.iconUrl
-											? yield* imageUploads.resolveImageUrl(org.iconUrl)
+											? yield* resolveIconUrl(org.iconUrl)
 											: null,
 									};
 								}),
