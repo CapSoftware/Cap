@@ -188,9 +188,22 @@ pub fn inspect_overlay_image(encoded: &[u8]) -> Result<(&'static str, u32, u32),
 
 pub fn decode_jpeg_to_bgra(bytes: &[u8]) -> Option<image::RgbaImage> {
     let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
-    let mut rgba = decoded.into_rgba8();
-    crate::frame::swap_red_blue(&mut rgba);
-    Some(rgba)
+    let image::DynamicImage::ImageRgb8(rgb) = decoded else {
+        let mut rgba = decoded.into_rgba8();
+        crate::frame::swap_red_blue(&mut rgba);
+        return Some(rgba);
+    };
+    let mut bgra = image::RgbaImage::new(rgb.width(), rgb.height());
+    bgra.set_color_space(rgb.color_space()).ok()?;
+    for (dst, &[r, g, b]) in bgra
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(rgb.as_raw().as_chunks::<3>().0)
+    {
+        *dst = [b, g, r, 255];
+    }
+    Some(bgra)
 }
 
 pub fn compress_image_jpeg(path: &Path) -> Result<Vec<u8>, String> {
@@ -348,6 +361,48 @@ mod tests {
             assert_eq!(decoded.as_raw(), reference.as_raw());
         }
         assert!(encode_png_rgba(&[0, 0, 0, 0], 2, 1).is_err());
+    }
+
+    #[test]
+    fn jpeg_previews_match_swapped_rgba_for_color_and_grayscale() {
+        for (color, channels) in [
+            (image::ExtendedColorType::Rgb8, 3),
+            (image::ExtendedColorType::L8, 1),
+        ] {
+            let mut bytes = Vec::new();
+            let input: Vec<_> = (0..17 * 11 * channels).map(|i| (i * 71) as u8).collect();
+            image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+                .encode(&input, 17, 11, color)
+                .unwrap();
+            let mut expected = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            crate::frame::swap_red_blue(&mut expected);
+            let preview = decode_jpeg_to_bgra(&bytes).unwrap();
+            assert_eq!(preview, expected);
+            assert_eq!(preview.color_space(), expected.color_space());
+        }
+        assert!(decode_jpeg_to_bgra(b"invalid").is_none());
+    }
+
+    #[test]
+    #[ignore = "manual export preview benchmark"]
+    fn benchmark_jpeg_preview() {
+        let source = image::open(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/main-window-expanded.png"),
+        )
+        .unwrap()
+        .into_rgb8();
+        let bytes = encode_jpeg_rgb(&source, source.width(), source.height(), 80).unwrap();
+        let mut expected = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        crate::frame::swap_red_blue(&mut expected);
+        let mut times = [0; 21];
+        for time in &mut times {
+            let start = std::time::Instant::now();
+            let preview = decode_jpeg_to_bgra(&bytes).unwrap();
+            *time = start.elapsed().as_micros();
+            assert_eq!(preview, expected);
+        }
+        times.sort_unstable();
+        eprintln!("jpeg preview: {} us", times[10]);
     }
 
     #[test]
