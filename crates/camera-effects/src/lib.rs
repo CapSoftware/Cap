@@ -255,11 +255,85 @@ struct ReadbackFrame {
     input_dimensions: (u32, u32),
 }
 
-struct OnnxSegmenter {
-    model: SegmentationModel,
+#[derive(Default)]
+struct OnnxRepeatedFrame {
+    pixels: Vec<u8>,
+    refined_mask: Vec<f32>,
+    valid: bool,
+}
+
+impl OnnxRepeatedFrame {
+    fn clear(&mut self) {
+        self.valid = false;
+    }
+}
+
+struct OnnxMaskState {
     refiner: MaskRefiner,
     mask_data: Vec<f32>,
     smoothed_mask: Vec<f32>,
+    repeat: OnnxRepeatedFrame,
+}
+
+impl OnnxMaskState {
+    fn new(size: usize) -> Self {
+        let pixel_count = size * size;
+        Self {
+            refiner: MaskRefiner::new(size, size),
+            mask_data: vec![INITIAL_MASK_VALUE; pixel_count],
+            smoothed_mask: vec![INITIAL_MASK_VALUE; pixel_count],
+            repeat: OnnxRepeatedFrame::default(),
+        }
+    }
+
+    fn reset(&mut self) {
+        reset_mask_buffers([&mut self.mask_data, &mut self.smoothed_mask]);
+        self.repeat.clear();
+    }
+
+    fn segment<'a>(
+        &mut self,
+        frame: &mut Vec<u8>,
+        initialized: bool,
+        mask_bytes: &mut Vec<u8>,
+        infer: impl FnOnce(&[u8]) -> Result<&'a [f32], BlurFailure>,
+    ) -> Result<(), BlurFailure> {
+        let pixel_count = self.mask_data.len();
+        let cached = self.repeat.valid;
+        self.repeat.valid = false;
+
+        if cached && self.repeat.pixels.as_slice() == frame.as_slice() {
+            self.smoothed_mask
+                .copy_from_slice(&self.repeat.refined_mask);
+        } else {
+            let new_mask = infer(frame)?;
+            validate_mask_samples(new_mask, pixel_count)?;
+            for (smoothed, &raw) in self.smoothed_mask.iter_mut().zip(new_mask) {
+                *smoothed = refine_mask_value(raw);
+            }
+            // Capture the current frame bytes before `refine` swaps `frame` with its previous buffer.
+            self.repeat.pixels.clone_from(frame);
+            self.repeat.refined_mask.clone_from(&self.smoothed_mask);
+        }
+
+        self.refiner
+            .refine(&mut self.smoothed_mask, &self.mask_data, frame, initialized);
+        std::mem::swap(&mut self.mask_data, &mut self.smoothed_mask);
+        validate_mask_samples(&self.mask_data, pixel_count)?;
+        self.repeat.valid = true;
+        mask_bytes.clear();
+        mask_bytes.extend(
+            self.mask_data
+                .iter()
+                .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8),
+        );
+        Ok(())
+    }
+}
+
+struct OnnxSegmenter {
+    model: SegmentationModel,
+    state: OnnxMaskState,
 }
 
 /// What a submitted Vision frame will be reported as once its mask lands.
@@ -287,12 +361,9 @@ impl Segmenter {
                 }
             }
         }
-        let pixel_count = (SEGMENTATION_SIZE * SEGMENTATION_SIZE) as usize;
         Ok(Self::Onnx(Box::new(OnnxSegmenter {
             model: SegmentationModel::new()?,
-            refiner: MaskRefiner::new(SEGMENTATION_SIZE as usize, SEGMENTATION_SIZE as usize),
-            mask_data: vec![INITIAL_MASK_VALUE; pixel_count],
-            smoothed_mask: vec![INITIAL_MASK_VALUE; pixel_count],
+            state: OnnxMaskState::new(SEGMENTATION_SIZE as usize),
         })))
     }
 
@@ -320,7 +391,7 @@ impl Segmenter {
         match self {
             #[cfg(target_os = "macos")]
             Self::Vision(segmenter) => segmenter.reset(),
-            Self::Onnx(onnx) => reset_mask_buffers([&mut onnx.mask_data, &mut onnx.smoothed_mask]),
+            Self::Onnx(onnx) => onnx.state.reset(),
         }
     }
 }
@@ -1254,26 +1325,11 @@ fn segment_with_onnx(
     initialized: bool,
     mask_bytes: &mut Vec<u8>,
 ) -> Result<(), BlurFailure> {
-    let pixel_count = (SEGMENTATION_SIZE * SEGMENTATION_SIZE) as usize;
-    let new_mask = onnx
-        .model
-        .run_inference(frame)
-        .map_err(|error| BlurFailure::Inference(format!("{error:#}")))?;
-    validate_mask_samples(new_mask, pixel_count)?;
-    for (smoothed, &raw) in onnx.smoothed_mask.iter_mut().zip(new_mask) {
-        *smoothed = refine_mask_value(raw);
-    }
-    onnx.refiner
-        .refine(&mut onnx.smoothed_mask, &onnx.mask_data, frame, initialized);
-    std::mem::swap(&mut onnx.mask_data, &mut onnx.smoothed_mask);
-    validate_mask_samples(&onnx.mask_data, pixel_count)?;
-    mask_bytes.clear();
-    mask_bytes.extend(
-        onnx.mask_data
-            .iter()
-            .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8),
-    );
-    Ok(())
+    onnx.state.segment(frame, initialized, mask_bytes, |rgba| {
+        onnx.model
+            .run_inference(rgba)
+            .map_err(|error| BlurFailure::Inference(format!("{error:#}")))
+    })
 }
 
 fn background_dimensions(width: u32, height: u32) -> (u32, u32) {
@@ -1570,5 +1626,142 @@ mod blur_status_tests {
             validate_mask_samples(&[smoothed], 1),
             Err(BlurFailure::NonFiniteMask)
         );
+    }
+
+    #[test]
+    fn onnx_repeated_frames_reuse_refined_mask_and_match_uncached_smoothing() {
+        const SIZE: usize = 16;
+        const PIXELS: usize = SIZE * SIZE;
+
+        let synthetic_frame = |seed: u8| -> Vec<u8> {
+            (0..PIXELS)
+                .flat_map(|i| {
+                    let x = (i % SIZE) as u8;
+                    let y = (i / SIZE) as u8;
+                    [
+                        seed.wrapping_add(x.wrapping_mul(7)),
+                        seed.wrapping_add(y.wrapping_mul(11)),
+                        x ^ y,
+                        255,
+                    ]
+                })
+                .collect()
+        };
+        let synthetic_mask = |seed: u8| -> Vec<f32> {
+            (0..PIXELS)
+                .map(|i| {
+                    let x = i % SIZE;
+                    let y = i / SIZE;
+                    if (4..12).contains(&x) && (3..13).contains(&y) {
+                        if seed == 10 { 0.85 } else { 0.72 }
+                    } else if seed == 10 {
+                        0.05
+                    } else {
+                        0.12
+                    }
+                })
+                .collect()
+        };
+
+        let mask_a = synthetic_mask(10);
+        let mask_b = synthetic_mask(90);
+        let sequence = [10u8, 10, 10, 90, 90, 10];
+
+        let mut cached = OnnxMaskState::new(SIZE);
+        let mut reference_refiner = MaskRefiner::new(SIZE, SIZE);
+        let mut reference_mask = vec![INITIAL_MASK_VALUE; PIXELS];
+        let mut reference_smoothed = vec![INITIAL_MASK_VALUE; PIXELS];
+        let mut cached_bytes = Vec::new();
+        let mut reference_bytes = Vec::new();
+        let mut inference_calls = 0usize;
+
+        for (index, &seed) in sequence.iter().enumerate() {
+            let initialized = index > 0;
+            let raw = if seed == 10 { &mask_a } else { &mask_b };
+
+            let mut frame = synthetic_frame(seed);
+            cached
+                .segment(&mut frame, initialized, &mut cached_bytes, |_| {
+                    inference_calls += 1;
+                    Ok(raw.as_slice())
+                })
+                .unwrap();
+
+            let mut ref_frame = synthetic_frame(seed);
+            for (smoothed, &sample) in reference_smoothed.iter_mut().zip(raw) {
+                *smoothed = refine_mask_value(sample);
+            }
+            reference_refiner.refine(
+                &mut reference_smoothed,
+                &reference_mask,
+                &mut ref_frame,
+                initialized,
+            );
+            std::mem::swap(&mut reference_mask, &mut reference_smoothed);
+            reference_bytes.clear();
+            reference_bytes.extend(
+                reference_mask
+                    .iter()
+                    .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8),
+            );
+
+            assert_eq!(cached_bytes, reference_bytes, "mismatch at step {index}");
+        }
+
+        assert_eq!(inference_calls, 3);
+    }
+
+    #[test]
+    fn onnx_reset_and_failures_invalidate_repeated_frame_cache() {
+        const SIZE: usize = 8;
+        const PIXELS: usize = SIZE * SIZE;
+
+        let frame_a = vec![42u8; PIXELS * 4];
+        let frame_b = vec![99u8; PIXELS * 4];
+        let valid_mask = vec![0.9f32; PIXELS];
+        let mut state = OnnxMaskState::new(SIZE);
+        let mut mask_bytes = Vec::new();
+        let mut calls = 0usize;
+
+        let mut buf = frame_a.clone();
+        state
+            .segment(&mut buf, false, &mut mask_bytes, |_| {
+                calls += 1;
+                Ok(valid_mask.as_slice())
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
+
+        let data_ptr = state.mask_data.as_ptr();
+        let smoothed_ptr = state.smoothed_mask.as_ptr();
+        state.reset();
+        assert_eq!(state.mask_data.as_ptr(), data_ptr);
+        assert_eq!(state.smoothed_mask.as_ptr(), smoothed_ptr);
+
+        let mut buf = frame_a.clone();
+        state
+            .segment(&mut buf, false, &mut mask_bytes, |_| {
+                calls += 1;
+                Ok(valid_mask.as_slice())
+            })
+            .unwrap();
+        assert_eq!(calls, 2);
+
+        let mut buf = frame_b;
+        let err = state.segment(&mut buf, true, &mut mask_bytes, |_| {
+            calls += 1;
+            Err(BlurFailure::Inference("simulated failure".into()))
+        });
+        assert!(matches!(err, Err(BlurFailure::Inference(_))));
+        assert_eq!(calls, 3);
+
+        let mut buf = frame_a;
+        state
+            .segment(&mut buf, true, &mut mask_bytes, |_| {
+                calls += 1;
+                Ok(valid_mask.as_slice())
+            })
+            .unwrap();
+        assert_eq!(calls, 4);
     }
 }
