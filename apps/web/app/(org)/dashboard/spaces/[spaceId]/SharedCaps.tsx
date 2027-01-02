@@ -171,7 +171,11 @@ export const SharedCaps = ({
 	const currentOrganizationRole = getEffectiveOrganizationRole({
 		userId: currentUserId,
 		ownerId:
-			organizationData?.ownerId ?? activeOrganization?.organization.ownerId,
+			organizationData?.ownerId ??
+			(spaceData &&
+			activeOrganization?.organization.id !== spaceData.organizationId
+				? undefined
+				: activeOrganization?.organization.ownerId),
 		memberRole: currentOrgMember?.role,
 	});
 	const currentSpaceMember = spaceMembers?.find(
@@ -418,6 +422,7 @@ export const SharedCaps = ({
 								memberCount={spaceMemberCount}
 								members={spaceMembers}
 								organizationMembers={organizationMembers || []}
+								organizationId={spaceData.organizationId}
 								spaceId={spaceData.id}
 								canManageMembers={canManageCurrentSpace}
 								onAddVideos={
@@ -477,7 +482,7 @@ export const SharedCaps = ({
 						onVideosAdded={handleVideosAdded}
 					/>
 				)}
-				{organizationData && (
+				{organizationData && !spaceData && (
 					<AddVideosToOrganizationDialog
 						open={isAddOrganizationVideosDialogOpen}
 						onClose={() => setIsAddOrganizationVideosDialogOpen(false)}
@@ -530,6 +535,7 @@ export const SharedCaps = ({
 							memberCount={spaceMemberCount}
 							members={spaceMembers}
 							organizationMembers={organizationMembers || []}
+							organizationId={spaceData.organizationId}
 							spaceId={spaceData.id}
 							canManageMembers={canManageCurrentSpace}
 							onAddVideos={
@@ -562,7 +568,7 @@ export const SharedCaps = ({
 						onVideosAdded={handleVideosAdded}
 					/>
 				)}
-				{organizationData && (
+				{organizationData && !spaceData && (
 					<AddVideosToOrganizationDialog
 						open={isAddOrganizationVideosDialogOpen}
 						onClose={() => setIsAddOrganizationVideosDialogOpen(false)}

@@ -45,6 +45,7 @@ interface MemberSelectProps {
 	onSelect: (selected: TagOption[]) => void;
 	canManageMembers?: boolean;
 	showEmptyIfNoMembers?: boolean;
+	showInviteButton?: boolean;
 	emptyMessage?: string;
 }
 
@@ -59,6 +60,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 			onSelect,
 			canManageMembers,
 			showEmptyIfNoMembers = false,
+			showInviteButton = true,
 			emptyMessage = "No members in your organization",
 			...props
 		},
@@ -121,7 +123,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				{!showEmptyIfNoMembers && availableMembers?.length === 0 && (
 					<EmptyMessage
 						message="No members in your organization"
-						showUpgradeButton={true}
+						showUpgradeButton={showInviteButton}
 						onButtonClick={() => setIsOpen(false)}
 					/>
 				)}
@@ -131,7 +133,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 					<div className="py-3">
 						<EmptyMessage
 							message="No members in your organization"
-							showUpgradeButton={true}
+							showUpgradeButton={showInviteButton}
 							onButtonClick={() => setIsOpen(false)}
 						/>
 					</div>

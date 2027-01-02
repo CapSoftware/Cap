@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 	setSpaceMembers: vi.fn(),
 	refresh: vi.fn(),
 	activeOrganization: {
+		organization: { id: "org-a" },
 		members: [] as Array<{
 			id: string;
 			user: { id: string; name: string | null; email: string; image: null };
@@ -92,6 +93,7 @@ afterEach(async () => {
 async function renderIndicator(
 	organizationMembers: ReturnType<typeof member>[],
 	spaceMembers: ReturnType<typeof member>[],
+	organizationId = "org-b",
 ) {
 	await act(async () => {
 		root.render(
@@ -99,6 +101,7 @@ async function renderIndicator(
 				memberCount: spaceMembers.length,
 				members: spaceMembers as never,
 				organizationMembers: organizationMembers as never,
+				organizationId: organizationId as never,
 				spaceId: "space-org-b" as never,
 				canManageMembers: true,
 			}),
@@ -119,6 +122,7 @@ const dropdownOptions = () =>
 describe("space members picker organization scoping", () => {
 	it("lists the viewed space's organization members when the active organization is solo", async () => {
 		mocks.activeOrganization = {
+			organization: { id: "org-a" },
 			members: [
 				{
 					id: "m-owner",
@@ -145,6 +149,7 @@ describe("space members picker organization scoping", () => {
 
 	it("offers members of the viewed space's organization instead of the active organization and submits valid IDs", async () => {
 		mocks.activeOrganization = {
+			organization: { id: "org-a" },
 			members: [
 				{
 					id: "m-owner",
@@ -195,5 +200,33 @@ describe("space members picker organization scoping", () => {
 			],
 			role: "member",
 		});
+	});
+
+	it("hides the active-organization invite link when viewing a solo space in a different organization", async () => {
+		mocks.activeOrganization = {
+			organization: { id: "org-a" },
+			members: [
+				{
+					id: "m-owner",
+					user: {
+						id: "owner",
+						name: "Owner",
+						email: "owner@example.com",
+						image: null,
+					},
+				},
+			],
+		};
+
+		await renderIndicator(
+			[member("owner", "Owner")],
+			[member("owner", "Owner")],
+			"org-b",
+		);
+
+		expect(document.body.textContent).toContain(
+			"No members in your organization",
+		);
+		expect(document.body.textContent).not.toContain("Invite members");
 	});
 });

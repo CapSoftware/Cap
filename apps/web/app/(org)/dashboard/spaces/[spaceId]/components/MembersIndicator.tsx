@@ -13,7 +13,7 @@ import {
 	FormField,
 	Select,
 } from "@cap/ui";
-import { type Space, User } from "@cap/web-domain";
+import { type Organisation, type Space, User } from "@cap/web-domain";
 import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
 import { faUserGroup } from "@fortawesome/free-solid-svg-icons/faUserGroup";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -38,6 +38,7 @@ type MembersIndicatorProps = {
 	memberCount: number;
 	members: SpaceMemberData[];
 	organizationMembers: SpaceMemberData[];
+	organizationId?: Organisation.OrganisationId;
 	spaceId: Space.SpaceIdOrOrganisationId;
 	canManageMembers: boolean;
 	onAddVideos?: () => void;
@@ -47,11 +48,14 @@ export const MembersIndicator = ({
 	memberCount,
 	members,
 	organizationMembers,
+	organizationId,
 	spaceId,
 	canManageMembers,
 	onAddVideos,
 }: MembersIndicatorProps) => {
-	const { user } = useDashboardContext();
+	const { user, activeOrganization } = useDashboardContext();
+	const isActiveOrganization =
+		!organizationId || activeOrganization?.organization.id === organizationId;
 	const router = useRouter();
 	const [open, setOpen] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
@@ -204,6 +208,7 @@ export const MembersIndicator = ({
 																disabled={false}
 																canManageMembers={true}
 																showEmptyIfNoMembers={false}
+																showInviteButton={isActiveOrganization}
 																options={organizationMemberOptions}
 																selected={selectedMembers}
 																onSelect={(selected) => {

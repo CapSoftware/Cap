@@ -82,13 +82,18 @@ async function fetchFolders(
 		.where(and(eq(folders.spaceId, spaceId), isNull(folders.parentId)));
 }
 
-async function fetchOrganizationSettings(orgId: Organisation.OrganisationId) {
+async function fetchOrganizationSummary(orgId: Organisation.OrganisationId) {
 	const [row] = await db()
-		.select({ settings: organizations.settings })
+		.select({
+			id: organizations.id,
+			name: organizations.name,
+			ownerId: organizations.ownerId,
+			settings: organizations.settings,
+		})
 		.from(organizations)
 		.where(eq(organizations.id, orgId))
 		.limit(1);
-	return row?.settings ?? null;
+	return row ?? null;
 }
 
 const fetchSpaceMembers = Effect.fn(function* (
@@ -452,14 +457,15 @@ export default async function SharedCapsPage(props: {
 			organizationMembersData,
 			foldersData,
 			{ videos: spaceVideoData, totalCount },
-			organizationSettings,
+			organizationSummary,
 		] = await Promise.all([
 			fetchSpaceMembers(space.id).pipe(runPromise),
 			fetchOrganizationMembers(space.organizationId).pipe(runPromise),
 			fetchFolders(space.id, false),
 			fetchSpaceVideos(space.id, page, limit, videoOrder),
-			fetchOrganizationSettings(space.organizationId),
+			fetchOrganizationSummary(space.organizationId),
 		]);
+		const organizationSettings = organizationSummary?.settings ?? null;
 		const thumbnails = seedThumbnailUrls(
 			user,
 			spaceVideoData
@@ -515,6 +521,15 @@ export default async function SharedCapsPage(props: {
 				)}
 				spaceMembers={spaceMembersData}
 				organizationMembers={organizationMembersData}
+				organizationData={
+					organizationSummary
+						? {
+								id: organizationSummary.id,
+								name: organizationSummary.name,
+								ownerId: organizationSummary.ownerId,
+							}
+						: undefined
+				}
 				currentUserId={user.id}
 				folders={foldersData}
 				thumbnails={thumbnails}
@@ -614,13 +629,14 @@ export default async function SharedCapsPage(props: {
 			{ videos: orgVideoData, totalCount },
 			organizationMembersData,
 			foldersData,
-			organizationSettings,
+			organizationSummary,
 		] = await Promise.all([
 			fetchOrganizationVideos(organization.id, page, limit),
 			fetchOrganizationMembers(organization.id).pipe(runPromise),
 			fetchFolders(organization.id, true),
-			fetchOrganizationSettings(organization.id),
+			fetchOrganizationSummary(organization.id),
 		]);
+		const organizationSettings = organizationSummary?.settings ?? null;
 		const thumbnails = seedThumbnailUrls(
 			user,
 			orgVideoData
