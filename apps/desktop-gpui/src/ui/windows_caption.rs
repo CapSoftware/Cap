@@ -73,6 +73,17 @@ pub fn windows_caption_controls(
     minimizable: bool,
     resizable: bool,
 ) -> Div {
+    windows_caption_controls_with_focus(theme, active, maximized, minimizable, resizable, None)
+}
+
+pub(crate) fn windows_caption_controls_with_focus(
+    theme: Theme,
+    active: bool,
+    maximized: bool,
+    minimizable: bool,
+    resizable: bool,
+    minimize_focus: Option<&gpui::FocusHandle>,
+) -> Div {
     let dark = theme.is_dark();
     let hover = rgba(if dark { 0xffffff0d } else { 0x0000000d });
     let pressed = rgba(if dark { 0xe9e9e908 } else { 0x00000008 });
@@ -145,6 +156,7 @@ pub fn windows_caption_controls(
                 1.,
                 minimizable,
             )
+            .when_some(minimize_focus, |button, focus| button.track_focus(focus))
             .when(minimizable, |button| {
                 button.on_click(|_, window, _| window.minimize_window())
             }),

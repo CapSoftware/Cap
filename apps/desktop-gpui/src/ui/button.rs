@@ -137,6 +137,7 @@ pub struct Button {
     on_open: Option<OpenHandler>,
     /// Shown to screen readers as a button named by its label.
     exposed: bool,
+    focus_handle: Option<gpui::FocusHandle>,
 }
 
 impl Button {
@@ -168,6 +169,7 @@ impl Button {
             on_click: None,
             on_open: None,
             exposed: false,
+            focus_handle: None,
         }
     }
 
@@ -351,6 +353,11 @@ impl Button {
         self
     }
 
+    pub fn track_focus(mut self, handle: &gpui::FocusHandle) -> Self {
+        self.focus_handle = Some(handle.clone());
+        self
+    }
+
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = Some(height);
         self
@@ -486,6 +493,7 @@ impl RenderOnce for Button {
             on_click,
             on_open,
             exposed,
+            focus_handle,
         } = self;
 
         let flat = flat_ring.is_some();
@@ -528,6 +536,7 @@ impl RenderOnce for Button {
             })
             .tab_index(0)
             .tab_stop(!disabled)
+            .when_some(focus_handle, |this, handle| this.track_focus(&handle))
             .when(keyboard_nav::active(window, cx), keyboard_nav::ring)
             .flex()
             .flex_row()
