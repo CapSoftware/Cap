@@ -9,6 +9,7 @@ import { and, DrizzleQueryError, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireOrganizationSettingsManager } from "@/actions/organization/authorization";
 import { getSpaceAccess } from "@/actions/organization/space-authorization";
+import { unsharedVideoIds } from "@/lib/unshared-video-ids";
 
 export async function addVideosToSpace(
 	spaceId: Space.SpaceIdOrOrganisationId,
@@ -61,9 +62,7 @@ export async function addVideosToSpace(
 				);
 
 			const existingVideoIds = existingSharedVideos.map((v) => v.videoId);
-			const newVideoIds = validVideoIds.filter(
-				(id) => !existingVideoIds.includes(id),
-			);
+			const newVideoIds = unsharedVideoIds(validVideoIds, existingVideoIds);
 
 			if (existingVideoIds.length > 0) {
 				await db()
@@ -98,9 +97,7 @@ export async function addVideosToSpace(
 				);
 
 			const existingVideoIds = existingSpaceVideos.map((v) => v.videoId);
-			const newVideoIds = validVideoIds.filter(
-				(id) => !existingVideoIds.includes(id),
-			);
+			const newVideoIds = unsharedVideoIds(validVideoIds, existingVideoIds);
 
 			if (existingVideoIds.length > 0) {
 				await db()
