@@ -47,6 +47,7 @@ struct PendingEnhancement {
     frame: ScreenEnhanceFrame,
     uniforms: CompositeVideoFrameUniforms,
     region: Option<[u32; 4]>,
+    separable_lanczos: bool,
 }
 
 impl DisplayLayer {
@@ -125,7 +126,7 @@ impl DisplayLayer {
 
     /// The enhancement the next prepared frame renders with; `None` (or an
     /// inactive frame) draws the decoded frame exactly as before.
-    pub fn set_enhancement(&mut self, frame: Option<ScreenEnhanceFrame>) {
+    pub fn set_enhancement(&mut self, frame: Option<ScreenEnhanceFrame>, separable_lanczos: bool) {
         self.pending_enhancement =
             frame
                 .filter(ScreenEnhanceFrame::is_active)
@@ -133,6 +134,7 @@ impl DisplayLayer {
                     frame,
                     uniforms: CompositeVideoFrameUniforms::default(),
                     region: None,
+                    separable_lanczos,
                 });
     }
 
@@ -187,7 +189,7 @@ impl DisplayLayer {
         }
         let enhancer = self
             .enhancer
-            .get_or_insert_with(|| ScreenEnhancer::new(device));
+            .get_or_insert_with(|| ScreenEnhancer::new(device, pending.separable_lanczos));
         let produced = enhancer.encode(
             device,
             encoder,

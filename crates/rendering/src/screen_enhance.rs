@@ -292,6 +292,7 @@ struct EnhanceUniforms {
     crop_max: [f32; 2],
     deband: [f32; 4],
     params: [f32; 4],
+    lanczos_rows: [f32; 4],
 }
 
 impl EnhanceUniforms {
@@ -310,20 +311,69 @@ impl EnhanceUniforms {
                 0.0,
             ],
             params: [(-RCAS_SHARPNESS_STOPS).exp2(), uniforms.mirror_x, 0.0, 0.0],
+            lanczos_rows: [0.0; 4],
         }
     }
+}
+
+fn lanczos_row_span(
+    uniforms: &EnhanceUniforms,
+    region_height: u32,
+    input_height: u32,
+) -> (i32, u32) {
+    let max_row = input_height.saturating_sub(1).min(i32::MAX as u32) as i32;
+    let clamp_coord = |value: f32| {
+        if !value.is_finite() {
+            return 0;
+        }
+        value.clamp(0.0, max_row as f32) as i32
+    };
+    let lo_y = clamp_coord(uniforms.crop_min[1].floor());
+    let hi_y = clamp_coord(uniforms.crop_max[1].ceil() - 1.0).max(lo_y);
+    let src_y = |frag_y: f32| {
+        if !uniforms.target_size[1].is_finite() || uniforms.target_size[1] <= 0.0 {
+            return lo_y as f32;
+        }
+        let output_y = uniforms.region_origin[1] + frag_y;
+        let uv_y =
+            ((output_y - uniforms.target_origin[1]) / uniforms.target_size[1]).clamp(0.0, 1.0);
+        let mapped = uniforms.crop_min[1] + uv_y * (uniforms.crop_max[1] - uniforms.crop_min[1]);
+        if mapped.is_finite() {
+            mapped
+        } else {
+            lo_y as f32
+        }
+    };
+    let y0 = src_y(0.5);
+    let y1 = src_y(region_height.max(1) as f32 - 0.5);
+    let row_start = clamp_coord((y0.min(y1) - 0.5).floor() - 3.0).clamp(lo_y, hi_y);
+    let row_end = clamp_coord((y0.max(y1) - 0.5).floor() + 4.0).clamp(row_start, hi_y);
+    let row_count = row_end.saturating_sub(row_start).saturating_add(1).max(1) as u32;
+    (row_start, row_count)
+}
+
+struct SeparableLanczosPipelines {
+    horiz_layout: wgpu::BindGroupLayout,
+    upscale_h: wgpu::RenderPipeline,
+    upscale_v: wgpu::RenderPipeline,
+}
+
+enum LanczosPipelines {
+    Separable(SeparableLanczosPipelines),
+    SinglePass(wgpu::RenderPipeline),
 }
 
 pub struct ScreenEnhancePipelines {
     layout: wgpu::BindGroupLayout,
     deband: wgpu::RenderPipeline,
-    upscale: wgpu::RenderPipeline,
+    upscale_bilinear: wgpu::RenderPipeline,
+    upscale_lanczos: LanczosPipelines,
     rcas: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
 }
 
 impl ScreenEnhancePipelines {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, separable_lanczos: bool) -> Self {
         let shader =
             device.create_shader_module(wgpu::include_wgsl!("shaders/screen-enhance.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -362,10 +412,13 @@ impl ScreenEnhancePipelines {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let pipeline = |entry_point: &str, label: &str| {
+        let pipeline = |entry_point: &str,
+                        label: &str,
+                        pipe_layout: &wgpu::PipelineLayout,
+                        format: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&pipeline_layout),
+                layout: Some(pipe_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
@@ -376,7 +429,7 @@ impl ScreenEnhancePipelines {
                     module: &shader,
                     entry_point: Some(entry_point),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        format,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -389,6 +442,48 @@ impl ScreenEnhancePipelines {
                 cache: None,
             })
         };
+        let upscale_lanczos = if separable_lanczos {
+            let horiz_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Screen enhance horiz bind group layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            });
+            let upscale_v_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Screen enhance vertical pipeline layout"),
+                bind_group_layouts: &[&layout, &horiz_layout],
+                push_constant_ranges: &[],
+            });
+            LanczosPipelines::Separable(SeparableLanczosPipelines {
+                upscale_h: pipeline(
+                    "fs_upscale_h",
+                    "Screen upscale horizontal pipeline",
+                    &pipeline_layout,
+                    wgpu::TextureFormat::Rgba16Float,
+                ),
+                upscale_v: pipeline(
+                    "fs_upscale_v",
+                    "Screen upscale vertical pipeline",
+                    &upscale_v_layout,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                ),
+                horiz_layout,
+            })
+        } else {
+            LanczosPipelines::SinglePass(pipeline(
+                "fs_upscale_lanczos_2d",
+                "Screen upscale 2D Lanczos pipeline",
+                &pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+            ))
+        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Screen enhance sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -400,9 +495,25 @@ impl ScreenEnhancePipelines {
             ..Default::default()
         });
         Self {
-            deband: pipeline("fs_deband", "Screen deband pipeline"),
-            upscale: pipeline("fs_upscale", "Screen upscale pipeline"),
-            rcas: pipeline("fs_rcas", "Screen RCAS pipeline"),
+            deband: pipeline(
+                "fs_deband",
+                "Screen deband pipeline",
+                &pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+            ),
+            upscale_bilinear: pipeline(
+                "fs_upscale_bilinear",
+                "Screen upscale bilinear pipeline",
+                &pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+            ),
+            upscale_lanczos,
+            rcas: pipeline(
+                "fs_rcas",
+                "Screen RCAS pipeline",
+                &pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+            ),
             layout,
             sampler,
         }
@@ -414,22 +525,23 @@ struct EnhanceTarget {
     view: wgpu::TextureView,
 }
 
+struct TargetSpec<'a> {
+    size: [u32; 2],
+    exact: bool,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+    label: &'a str,
+}
+
 impl EnhanceTarget {
-    fn ensure(
-        slot: &mut Option<Self>,
-        device: &wgpu::Device,
-        width: u32,
-        height: u32,
-        exact: bool,
-        usage: wgpu::TextureUsages,
-        label: &str,
-    ) -> bool {
+    fn ensure(slot: &mut Option<Self>, device: &wgpu::Device, spec: TargetSpec<'_>) -> bool {
+        let [width, height] = spec.size;
         let fits = slot.as_ref().is_some_and(|target| {
-            if target.texture.usage() != usage {
+            if target.texture.usage() != spec.usage || target.texture.format() != spec.format {
                 return false;
             }
             let (w, h) = (target.texture.width(), target.texture.height());
-            if exact {
+            if spec.exact {
                 w == width && h == height
             } else {
                 w >= width && h >= height
@@ -439,14 +551,20 @@ impl EnhanceTarget {
             return false;
         }
         let (width, height) = match slot.as_ref() {
-            Some(target) if !exact && target.texture.usage() == usage => (
-                target.texture.width().max(width),
-                target.texture.height().max(height),
-            ),
+            Some(target)
+                if !spec.exact
+                    && target.texture.usage() == spec.usage
+                    && target.texture.format() == spec.format =>
+            {
+                (
+                    target.texture.width().max(width),
+                    target.texture.height().max(height),
+                )
+            }
             _ => (width, height),
         };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
+            label: Some(spec.label),
             size: wgpu::Extent3d {
                 width,
                 height,
@@ -455,8 +573,8 @@ impl EnhanceTarget {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage,
+            format: spec.format,
+            usage: spec.usage,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -505,6 +623,7 @@ struct NetKey {
 pub struct ScreenEnhancer {
     pipelines: ScreenEnhancePipelines,
     deband_target: Option<EnhanceTarget>,
+    upscale_h_target: Option<EnhanceTarget>,
     upscale_target: Option<EnhanceTarget>,
     sharpen_target: Option<EnhanceTarget>,
     net: Option<ScreenUpscaleNet>,
@@ -516,11 +635,23 @@ pub struct ScreenEnhancer {
     debanded: bool,
 }
 
+/// Whether `adapter` supports rendering to and sampling from `Rgba16Float`,
+/// which is required for the two-pass separable Lanczos-3 intermediate.
+/// Core WebGPU backends (Metal, Vulkan, DX12) always support it; GLES3 without
+/// half-float colour-buffer extensions falls back to the single-pass 2D shader.
+pub fn supports_separable_lanczos(adapter: &wgpu::Adapter) -> bool {
+    adapter
+        .get_texture_format_features(wgpu::TextureFormat::Rgba16Float)
+        .allowed_usages
+        .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+}
+
 impl ScreenEnhancer {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, separable_lanczos: bool) -> Self {
         Self {
-            pipelines: ScreenEnhancePipelines::new(device),
+            pipelines: ScreenEnhancePipelines::new(device, separable_lanczos),
             deband_target: None,
+            upscale_h_target: None,
             upscale_target: None,
             sharpen_target: None,
             net: None,
@@ -539,7 +670,10 @@ impl ScreenEnhancer {
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::RenderPipeline,
         uniforms: &EnhanceUniforms,
-        source: &wgpu::TextureView,
+        (source, horiz): (
+            &wgpu::TextureView,
+            Option<(&wgpu::BindGroupLayout, &wgpu::TextureView)>,
+        ),
         (target, viewport): (&wgpu::TextureView, [u32; 2]),
     ) {
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -565,6 +699,16 @@ impl ScreenEnhancer {
                 },
             ],
         });
+        let horiz_group = horiz.map(|(layout, view)| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Screen enhance horiz bind group"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }],
+            })
+        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Screen enhance pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -583,6 +727,9 @@ impl ScreenEnhancer {
         pass.set_scissor_rect(0, 0, viewport[0], viewport[1]);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
+        if let Some(horiz_group) = &horiz_group {
+            pass.set_bind_group(1, horiz_group, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
 
@@ -618,11 +765,13 @@ impl ScreenEnhancer {
             if EnhanceTarget::ensure(
                 &mut self.deband_target,
                 device,
-                source_size[0],
-                source_size[1],
-                true,
-                PASS_TARGET_USAGE,
-                "Screen deband texture",
+                TargetSpec {
+                    size: source_size,
+                    exact: true,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: PASS_TARGET_USAGE,
+                    label: "Screen deband texture",
+                },
             ) {
                 self.deband_key = None;
             }
@@ -633,7 +782,7 @@ impl ScreenEnhancer {
                         encoder,
                         &self.pipelines.deband,
                         &base,
-                        source,
+                        (source, None),
                         (&target.view, source_size),
                     );
                     self.deband_key = Some(key);
@@ -648,15 +797,6 @@ impl ScreenEnhancer {
             .flatten();
         if let Some(region) = region {
             let size = [region[2] - region[0], region[3] - region[1]];
-            EnhanceTarget::ensure(
-                &mut self.upscale_target,
-                device,
-                size[0],
-                size[1],
-                false,
-                PASS_TARGET_USAGE,
-                "Screen upscale texture",
-            );
             let upscale_source = match (&self.deband_target, self.debanded) {
                 (Some(target), true) => &target.view,
                 _ => source,
@@ -673,11 +813,14 @@ impl ScreenEnhancer {
                 let reallocated = EnhanceTarget::ensure(
                     &mut self.net_target,
                     device,
-                    net_size[0],
-                    net_size[1],
-                    false,
-                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-                    "Screen network texture",
+                    TargetSpec {
+                        size: net_size,
+                        exact: false,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::STORAGE_BINDING,
+                        label: "Screen network texture",
+                    },
                 );
                 let deep =
                     magnification(uniforms) >= crate::screen_upscale_net::DEEP_FROM_MAGNIFICATION;
@@ -718,19 +861,92 @@ impl ScreenEnhancer {
                 }
             }
             let network = upscale_uniforms.deband[3] != 0.0;
-            let upscale_input = match (&self.net_target, network) {
-                (Some(target), true) => &target.view,
-                _ => upscale_source,
+            EnhanceTarget::ensure(
+                &mut self.upscale_target,
+                device,
+                TargetSpec {
+                    size,
+                    exact: false,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: PASS_TARGET_USAGE,
+                    label: "Screen upscale texture",
+                },
+            );
+            let (upscale_input, input_height) = match (&self.net_target, network) {
+                (Some(target), true) => (&target.view, target.texture.height()),
+                _ => (upscale_source, source_size[1]),
             };
-            if let Some(upscaled) = &self.upscale_target {
-                self.pass(
+            let texels_per_pixel_x = (upscale_uniforms.crop_max[0] - upscale_uniforms.crop_min[0])
+                / upscale_uniforms.target_size[0];
+            let texels_per_pixel_y = (upscale_uniforms.crop_max[1] - upscale_uniforms.crop_min[1])
+                / upscale_uniforms.target_size[1];
+            let uses_bilinear = network && texels_per_pixel_x.min(texels_per_pixel_y) >= 1.0;
+            if !uses_bilinear
+                && matches!(
+                    self.pipelines.upscale_lanczos,
+                    LanczosPipelines::Separable(_)
+                )
+            {
+                let (row_start, row_count) =
+                    lanczos_row_span(&upscale_uniforms, size[1], input_height);
+                upscale_uniforms.lanczos_rows = [row_start as f32, row_count as f32, 0.0, 0.0];
+                EnhanceTarget::ensure(
+                    &mut self.upscale_h_target,
                     device,
-                    encoder,
-                    &self.pipelines.upscale,
-                    &upscale_uniforms,
-                    upscale_input,
-                    (&upscaled.view, size),
+                    TargetSpec {
+                        size: [size[0], row_count],
+                        exact: false,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        usage: PASS_TARGET_USAGE,
+                        label: "Screen upscale horizontal texture",
+                    },
                 );
+            }
+            if let Some(upscaled) = &self.upscale_target {
+                if uses_bilinear {
+                    self.pass(
+                        device,
+                        encoder,
+                        &self.pipelines.upscale_bilinear,
+                        &upscale_uniforms,
+                        (upscale_input, None),
+                        (&upscaled.view, size),
+                    );
+                } else {
+                    match &self.pipelines.upscale_lanczos {
+                        LanczosPipelines::Separable(separable) => {
+                            if let Some(horiz) = &self.upscale_h_target {
+                                let row_count = upscale_uniforms.lanczos_rows[1] as u32;
+                                self.pass(
+                                    device,
+                                    encoder,
+                                    &separable.upscale_h,
+                                    &upscale_uniforms,
+                                    (upscale_input, None),
+                                    (&horiz.view, [size[0], row_count]),
+                                );
+                                self.pass(
+                                    device,
+                                    encoder,
+                                    &separable.upscale_v,
+                                    &upscale_uniforms,
+                                    (upscale_input, Some((&separable.horiz_layout, &horiz.view))),
+                                    (&upscaled.view, size),
+                                );
+                            }
+                        }
+                        LanczosPipelines::SinglePass(pipeline) => {
+                            self.pass(
+                                device,
+                                encoder,
+                                pipeline,
+                                &upscale_uniforms,
+                                (upscale_input, None),
+                                (&upscaled.view, size),
+                            );
+                        }
+                    }
+                }
                 self.upscale_region = Some(region);
                 if network {
                     // The network's output is final; the sharpen target is
@@ -741,11 +957,13 @@ impl ScreenEnhancer {
                 EnhanceTarget::ensure(
                     &mut self.sharpen_target,
                     device,
-                    size[0],
-                    size[1],
-                    false,
-                    PASS_TARGET_USAGE,
-                    "Screen sharpen texture",
+                    TargetSpec {
+                        size,
+                        exact: false,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: PASS_TARGET_USAGE,
+                        label: "Screen sharpen texture",
+                    },
                 );
                 if let Some(sharpened) = &self.sharpen_target {
                     self.sharpened = true;
@@ -754,7 +972,7 @@ impl ScreenEnhancer {
                         encoder,
                         &self.pipelines.rcas,
                         &upscale_uniforms,
-                        &upscaled.view,
+                        (&upscaled.view, None),
                         (&sharpened.view, size),
                     );
                 }
@@ -933,5 +1151,287 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(upscale_region(&offscreen, 16384), None);
+    }
+
+    #[test]
+    fn lanczos_row_span_clamps_degenerate_and_out_of_frame_crops() {
+        let base = EnhanceUniforms {
+            frame_size: [1920.0, 1080.0],
+            region_origin: [0.0, 0.0],
+            target_origin: [0.0, 0.0],
+            target_size: [3840.0, 2160.0],
+            crop_min: [0.0, 0.0],
+            crop_max: [1920.0, 1080.0],
+            deband: [0.0; 4],
+            params: [0.0; 4],
+            lanczos_rows: [0.0; 4],
+        };
+        assert_eq!(lanczos_row_span(&base, 2160, 1080), (0, 1080));
+        assert_eq!(lanczos_row_span(&base, 1, 1080), (0, 4));
+
+        let shifted_negative = EnhanceUniforms {
+            crop_min: [0.0, -50.0],
+            crop_max: [1920.0, 5000.0],
+            ..base
+        };
+        let (start, count) = lanczos_row_span(&shifted_negative, 2160, 1080);
+        assert_eq!((start, count), (0, 1080));
+
+        let nan_crop = EnhanceUniforms {
+            crop_min: [f32::NAN, f32::NEG_INFINITY],
+            crop_max: [f32::INFINITY, f32::NAN],
+            target_size: [0.0, 0.0],
+            ..base
+        };
+        let (start, count) = lanczos_row_span(&nan_crop, 100, 1080);
+        assert_eq!((start, count), (0, 1));
+    }
+
+    #[test]
+    fn separable_lanczos_matches_2d_fallback() {
+        let instance = crate::create_wgpu_instance_sync();
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: crate::force_software_wgpu_adapter(),
+                ..Default::default()
+            }))
+        else {
+            eprintln!("skipping separable_lanczos_matches_2d_fallback: no wgpu adapter");
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            eprintln!("skipping separable_lanczos_matches_2d_fallback: failed to create device");
+            return;
+        };
+        if !supports_separable_lanczos(&adapter) {
+            eprintln!("skipping separable_lanczos_matches_2d_fallback: Rgba16Float unsupported");
+            return;
+        }
+
+        let (src_w, src_h) = (48u32, 32u32);
+        let src_pixels: Vec<u8> = (0..src_h)
+            .flat_map(|y| {
+                (0..src_w).flat_map(move |x| {
+                    [
+                        ((x * 17 + y * 31) % 256) as u8,
+                        if (x / 5 + y / 7) % 2 == 0 { 24 } else { 232 },
+                        ((x * x + y * 13) % 256) as u8,
+                        if (x + y) % 11 == 0 { 180 } else { 255 },
+                    ]
+                })
+            })
+            .collect();
+        let make_tex = |w, h, format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let src_tex = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: src_w,
+                    height: src_h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &src_pixels,
+        );
+        let src_view = src_tex.create_view(&Default::default());
+        let mut separable = ScreenEnhancer::new(&device, true);
+        let fallback = ScreenEnhancer::new(&device, false);
+        let LanczosPipelines::Separable(sep) = &separable.pipelines.upscale_lanczos else {
+            panic!("expected separable lanczos pipeline");
+        };
+        let LanczosPipelines::SinglePass(single) = &fallback.pipelines.upscale_lanczos else {
+            panic!("expected single-pass lanczos pipeline");
+        };
+
+        for (mirror_x, region_origin, target_origin, target_size, crop_min, crop_max, size) in [
+            (
+                0.0f32,
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [144.0, 96.0],
+                [0.0, 0.0],
+                [48.0, 32.0],
+                [144u32, 96u32],
+            ),
+            (
+                1.0f32,
+                [10.0, 6.0],
+                [-14.5, -9.25],
+                [156.0, 108.0],
+                [3.25, 2.5],
+                [42.75, 29.25],
+                [112u32, 78u32],
+            ),
+        ] {
+            let mut uniforms = EnhanceUniforms {
+                frame_size: [src_w as f32, src_h as f32],
+                region_origin,
+                target_origin,
+                target_size,
+                crop_min,
+                crop_max,
+                deband: [0.0; 4],
+                params: [1.0, mirror_x, size[0] as f32, size[1] as f32],
+                lanczos_rows: [0.0; 4],
+            };
+            let (row_start, row_count) = lanczos_row_span(&uniforms, size[1], src_h);
+            uniforms.lanczos_rows = [row_start as f32, row_count as f32, 0.0, 0.0];
+
+            let horiz = make_tex(
+                size[0],
+                row_count,
+                wgpu::TextureFormat::Rgba16Float,
+                PASS_TARGET_USAGE,
+            );
+            let out_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+            let sep_tex = make_tex(size[0], size[1], wgpu::TextureFormat::Rgba8Unorm, out_usage);
+            let ref_tex = make_tex(size[0], size[1], wgpu::TextureFormat::Rgba8Unorm, out_usage);
+            let (horiz_view, sep_view, ref_view) = (
+                horiz.create_view(&Default::default()),
+                sep_tex.create_view(&Default::default()),
+                ref_tex.create_view(&Default::default()),
+            );
+
+            let stride = (size[0] * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buf_desc = wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(stride) * u64::from(size[1]),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            };
+            let sep_buf = device.create_buffer(&buf_desc);
+            let ref_buf = device.create_buffer(&buf_desc);
+
+            let mut encoder = device.create_command_encoder(&Default::default());
+            separable.pass(
+                &device,
+                &mut encoder,
+                &sep.upscale_h,
+                &uniforms,
+                (&src_view, None),
+                (&horiz_view, [size[0], row_count]),
+            );
+            separable.pass(
+                &device,
+                &mut encoder,
+                &sep.upscale_v,
+                &uniforms,
+                (&src_view, Some((&sep.horiz_layout, &horiz_view))),
+                (&sep_view, size),
+            );
+            fallback.pass(
+                &device,
+                &mut encoder,
+                single,
+                &uniforms,
+                (&src_view, None),
+                (&ref_view, size),
+            );
+            for (tex, buf) in [(&sep_tex, &sep_buf), (&ref_tex, &ref_buf)] {
+                encoder.copy_texture_to_buffer(
+                    tex.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: buf,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(stride),
+                            rows_per_image: Some(size[1]),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            queue.submit(Some(encoder.finish()));
+
+            let read = |buf: &wgpu::Buffer| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                buf.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+                    let _ = tx.send(res);
+                });
+                let _ = device.poll(wgpu::PollType::Wait);
+                rx.recv().expect("map").expect("map ok");
+                buf.slice(..).get_mapped_range().to_vec()
+            };
+            let (sep_data, ref_data) = (read(&sep_buf), read(&ref_buf));
+            let mut max_diff = 0u8;
+            for y in 0..size[1] {
+                let row = (y * stride) as usize;
+                for i in 0..(size[0] * 4) as usize {
+                    max_diff = max_diff.max(sep_data[row + i].abs_diff(ref_data[row + i]));
+                }
+            }
+            assert!(
+                max_diff <= 1,
+                "separable vs 2D fallback differed by {max_diff} levels (mirror_x={mirror_x})"
+            );
+        }
+
+        let zoomed = CompositeVideoFrameUniforms {
+            frame_size: [src_w as f32, src_h as f32],
+            output_size: [144.0, 96.0],
+            target_bounds: [0.0, 0.0, 144.0, 96.0],
+            target_size: [144.0, 96.0],
+            crop_bounds: [0.0, 0.0, src_w as f32, src_h as f32],
+            ..Default::default()
+        };
+        let input = EnhanceInput {
+            view: &src_view,
+            size: [src_w, src_h],
+            frame_id: 1,
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(separable.encode(
+            &device,
+            &mut encoder,
+            input,
+            &zoomed,
+            &ScreenEnhanceFrame::resolve(0.5, 0.0, 1.0, 3.0),
+        ));
+        assert!(separable.upscale_target.is_some() && separable.upscale_h_target.is_some());
+        let unzoomed_input = EnhanceInput {
+            view: &src_view,
+            size: [src_w, src_h],
+            frame_id: 2,
+        };
+        separable.encode(
+            &device,
+            &mut encoder,
+            unzoomed_input,
+            &zoomed,
+            &ScreenEnhanceFrame::resolve(0.5, 0.0, 1.0, 1.0),
+        );
+        assert!(separable.views().upscaled.is_none());
+        assert!(separable.upscale_target.is_some() && separable.upscale_h_target.is_some());
+        queue.submit(Some(encoder.finish()));
     }
 }
