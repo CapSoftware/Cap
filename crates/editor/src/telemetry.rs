@@ -20,8 +20,14 @@ impl PlaybackTelemetry {
 
 #[derive(Debug, Clone)]
 pub enum PlaybackTelemetryEvent {
-    /// The background audio decodes awaited by `Playback::start` resolved.
+    /// The recorded audio decodes playback waits for resolved.
     AudioSegmentsResolved {
+        elapsed: Duration,
+    },
+    /// The recorded tracks were still decoding, so playback waits for them on
+    /// its own thread before any frame plays. Sent again when a seek restarts
+    /// that wait.
+    WaitingForRecordedAudio {
         elapsed: Duration,
     },
     WarmupComplete {
