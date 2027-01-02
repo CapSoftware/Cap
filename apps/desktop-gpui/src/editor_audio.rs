@@ -115,6 +115,15 @@ pub(crate) fn probe_audio_duration(path: &Path) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// A file that says how long it is may be damaged at its start and still play
+/// later, so it only needs a sound track. Any other has to give a first sample.
+pub(crate) fn has_readable_sound(path: &Path, duration: f64) -> bool {
+    if duration > 0.0 {
+        return cap_audio::AudioFileDecoder::open(path).is_ok();
+    }
+    cap_audio::AudioData::from_file_range(path, 0, 1).is_ok_and(|audio| audio.sample_count() > 0)
+}
+
 pub fn bundled_track_path(id: &str) -> Option<PathBuf> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     bundled_track_path_from(id, &crate::store::bundled_resource_dirs(), &manifest)
