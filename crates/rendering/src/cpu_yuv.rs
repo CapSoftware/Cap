@@ -142,12 +142,135 @@ pub(crate) fn rgba_to_nv12(
     {
         // SAFETY: AVX2 is enabled on this CPU, and the bounds check covers every
         // byte the kernel reads or writes, including the width%8 scalar tail.
-        unsafe {
-            rgba_to_nv12_avx2(src, src_stride, width, height, dst);
+        if rgba_nv12_should_parallel(width, height) {
+            rgba_to_nv12_parallel(
+                src,
+                src_stride,
+                width,
+                height,
+                dst,
+                |src_band, y_dst, uv_dst, band_height| unsafe {
+                    rgba_nv12_avx2::convert_band(
+                        src_band,
+                        src_stride,
+                        width,
+                        band_height,
+                        y_dst,
+                        uv_dst,
+                    );
+                },
+            );
+        } else {
+            unsafe {
+                rgba_to_nv12_avx2(src, src_stride, width, height, dst);
+            }
         }
         return;
     }
+    if rgba_nv12_should_parallel(width, height)
+        && rgba_nv12_bounds_ok(src.len(), src_stride, width, height, dst.len())
+    {
+        rgba_to_nv12_parallel(
+            src,
+            src_stride,
+            width,
+            height,
+            dst,
+            |src_band, y_dst, uv_dst, band_height| {
+                rgba_to_nv12_band_scalar(src_band, src_stride, width, band_height, y_dst, uv_dst);
+            },
+        );
+        return;
+    }
     rgba_to_nv12_scalar(src, src_stride, width, height, dst);
+}
+
+fn rgba_nv12_should_parallel(width: usize, height: usize) -> bool {
+    width
+        .checked_mul(height)
+        .is_some_and(|pixels| pixels >= PARALLEL_THRESHOLD_PIXELS)
+}
+
+fn rgba_nv12_band_ranges(height: usize) -> Vec<(usize, usize)> {
+    let num_threads = rayon::current_num_threads().max(1);
+    let rows_per_band = (height / num_threads).max(MIN_ROWS_PER_THREAD).div_ceil(2) * 2;
+    let mut ranges = Vec::new();
+    let mut y0 = 0;
+    while y0 < height {
+        let band_height = (height - y0).min(rows_per_band);
+        ranges.push((y0, band_height));
+        y0 += band_height;
+    }
+    ranges
+}
+
+fn rgba_to_nv12_parallel<F>(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    height: usize,
+    dst: &mut [u8],
+    kernel: F,
+) where
+    F: Fn(&[u8], &mut [u8], &mut [u8], usize) + Send + Sync,
+{
+    use rayon::prelude::*;
+
+    let Some(y_bytes) = width.checked_mul(height) else {
+        return;
+    };
+    let Some(uv_bytes) = width.checked_mul(height / 2) else {
+        return;
+    };
+    let (y_rest_initial, uv_tail) = dst.split_at_mut(y_bytes);
+    let (uv_rest_initial, _dst_tail) = uv_tail.split_at_mut(uv_bytes);
+    let mut y_rest = y_rest_initial;
+    let mut uv_rest = uv_rest_initial;
+    let mut bands: Vec<RgbaNv12Band<'_>> = Vec::new();
+    for (y0, band_height) in rgba_nv12_band_ranges(height) {
+        let (y_band, y_next) = std::mem::take(&mut y_rest).split_at_mut(band_height * width);
+        let (uv_band, uv_next) =
+            std::mem::take(&mut uv_rest).split_at_mut((band_height / 2) * width);
+        bands.push(RgbaNv12Band {
+            src: &src[y0 * src_stride..],
+            y_dst: y_band,
+            uv_dst: uv_band,
+            band_height,
+        });
+        y_rest = y_next;
+        uv_rest = uv_next;
+    }
+    bands.into_par_iter().for_each(|band| {
+        kernel(band.src, band.y_dst, band.uv_dst, band.band_height);
+    });
+}
+
+struct RgbaNv12Band<'a> {
+    src: &'a [u8],
+    y_dst: &'a mut [u8],
+    uv_dst: &'a mut [u8],
+    band_height: usize,
+}
+
+fn rgba_to_nv12_band_scalar(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    band_height: usize,
+    y_dst: &mut [u8],
+    uv_dst: &mut [u8],
+) {
+    rgba_to_nv12_rect_planes(
+        src,
+        src_stride,
+        width,
+        0,
+        width,
+        0,
+        band_height,
+        y_dst,
+        uv_dst,
+    );
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
@@ -163,7 +286,6 @@ unsafe fn rgba_to_nv12_avx2(
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 fn rgba_nv12_bounds_ok(
     src_len: usize,
     src_stride: usize,
@@ -201,26 +323,27 @@ fn rgba_nv12_bounds_ok(
 }
 
 fn rgba_to_nv12_scalar(src: &[u8], src_stride: usize, width: usize, height: usize, dst: &mut [u8]) {
-    rgba_to_nv12_rect(src, src_stride, width, height, 0, width, 0, height, dst);
+    let (y_dst, uv_dst) = dst.split_at_mut(width * height);
+    rgba_to_nv12_rect_planes(src, src_stride, width, 0, width, 0, height, y_dst, uv_dst);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn rgba_to_nv12_rect(
+fn rgba_to_nv12_rect_planes(
     src: &[u8],
     src_stride: usize,
     width: usize,
-    height: usize,
     x0: usize,
     x1: usize,
     y0: usize,
     y1: usize,
-    dst: &mut [u8],
+    y_dst: &mut [u8],
+    uv_dst: &mut [u8],
 ) {
     for row in y0..y1 {
         let src_off = row * src_stride + x0 * 4;
         let src_row = &src[src_off..src_off + (x1 - x0) * 4];
         let y_off = row * width + x0;
-        let y_row = &mut dst[y_off..y_off + (x1 - x0)];
+        let y_row = &mut y_dst[y_off..y_off + (x1 - x0)];
         for (pixel, y) in src_row.chunks_exact(4).zip(y_row.iter_mut()) {
             *y = bt709_luma(
                 i32::from(pixel[0]),
@@ -230,14 +353,13 @@ fn rgba_to_nv12_rect(
         }
     }
 
-    let uv_offset = width * height;
     let col_start = x0 / 2;
     let col_end = x1 / 2;
     for row in y0.div_ceil(2)..(y1 / 2) {
         let src0 = row * 2 * src_stride;
         let src1 = src0 + src_stride;
-        let uv_off = uv_offset + row * width;
-        let uv_row = &mut dst[uv_off..uv_off + width];
+        let uv_off = row * width;
+        let uv_row = &mut uv_dst[uv_off..uv_off + width];
         for col in col_start..col_end {
             let r = (i32::from(src[src0 + col * 8])
                 + i32::from(src[src0 + col * 8 + 4])
@@ -337,8 +459,22 @@ mod rgba_nv12_avx2 {
         height: usize,
         dst: &mut [u8],
     ) {
+        let (y_dst, uv_dst) = dst.split_at_mut(width * height);
         unsafe {
-            convert_avx2(src, src_stride, width, height, dst);
+            convert_avx2(src, src_stride, width, height, y_dst, uv_dst);
+        }
+    }
+
+    pub(super) unsafe fn convert_band(
+        src: &[u8],
+        src_stride: usize,
+        width: usize,
+        band_height: usize,
+        y_dst: &mut [u8],
+        uv_dst: &mut [u8],
+    ) {
+        unsafe {
+            convert_avx2(src, src_stride, width, band_height, y_dst, uv_dst);
         }
     }
 
@@ -348,7 +484,8 @@ mod rgba_nv12_avx2 {
         src_stride: usize,
         width: usize,
         height: usize,
-        dst: &mut [u8],
+        y_dst: &mut [u8],
+        uv_dst: &mut [u8],
     ) {
         unsafe {
             let vector_width = (width / 8) * 8;
@@ -356,8 +493,8 @@ mod rgba_nv12_avx2 {
             let job = Job {
                 src: src.as_ptr(),
                 src_stride,
-                y: dst.as_mut_ptr(),
-                uv: dst.as_mut_ptr().add(width * height),
+                y: y_dst.as_mut_ptr(),
+                uv: uv_dst.as_mut_ptr(),
                 stride: width,
             };
             let mut y = 0;
@@ -376,31 +513,31 @@ mod rgba_nv12_avx2 {
             if vector_width < width {
                 let mut y = 0;
                 while y + 1 < height {
-                    super::rgba_to_nv12_rect(
+                    super::rgba_to_nv12_rect_planes(
                         src,
                         src_stride,
                         width,
-                        height,
                         vector_width,
                         width,
                         y,
                         y + 2,
-                        dst,
+                        y_dst,
+                        uv_dst,
                     );
                     y += 2;
                 }
             }
             if height % 2 == 1 {
-                super::rgba_to_nv12_rect(
+                super::rgba_to_nv12_rect_planes(
                     src,
                     src_stride,
                     width,
-                    height,
                     0,
                     width,
                     height - 1,
                     height,
-                    dst,
+                    y_dst,
+                    uv_dst,
                 );
             }
         }
@@ -790,9 +927,7 @@ impl SimdLevel {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 const PARALLEL_THRESHOLD_PIXELS: usize = 1920 * 1080;
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 const MIN_ROWS_PER_THREAD: usize = 16;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
@@ -2669,6 +2804,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rgba_to_nv12_parallel_matches_scalar_on_large_odd_sizes() {
+        for (width, height, pad) in [
+            (1930, 1079, 13),
+            (1920, 1081, 64),
+            (1921, 1080, 0),
+            (1919, 1081, 7),
+        ] {
+            assert_rgba_nv12_exact(width, height, width * 4 + pad);
+        }
+    }
+
     fn assert_rgba_nv12_exact(width: usize, height: usize, stride: usize) {
         let src = rgba_frame(width, height, stride);
         let mut expected = vec![0x5A; nv12_len(width, height)];
@@ -2732,9 +2879,12 @@ mod tests {
             .find(|line| line.starts_with("model name"))
             .unwrap_or("model name: unknown");
         println!("cpu: {model}");
-        println!("warmup: {WARMUP} samples: {SAMPLES} threads: 1");
+        println!(
+            "warmup: {WARMUP} samples: {SAMPLES} threads: {}",
+            rayon::current_num_threads()
+        );
         println!("profile: opt-level=s codegen-units=1 lto=thin target-cpu=generic");
-        println!("rayon: not used by rgba_to_nv12");
+        println!("rayon: used by rgba_to_nv12 dispatch; scalar column serial");
         println!("| size | stride | scalar ms | avx2 ms | speedup | max abs diff |");
         println!("| --- | ---: | ---: | ---: | ---: | ---: |");
 
