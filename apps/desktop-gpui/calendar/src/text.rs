@@ -51,6 +51,46 @@ fn decode_entity(name: &str) -> Option<char> {
     })
 }
 
+fn tag_end(tag: &str) -> usize {
+    enum State {
+        TagName,
+        BeforeAttribute,
+        AttributeName,
+        BeforeValue,
+        Unquoted,
+        Quoted(u8),
+    }
+    use State::*;
+
+    let mut state = TagName;
+    for (i, b) in tag.bytes().enumerate() {
+        state = match (state, b) {
+            (Quoted(q), _) if b == q => BeforeAttribute,
+            (Quoted(q), _) => Quoted(q),
+            (_, b'>') => return i + 1,
+            (BeforeValue, b'\'' | b'"') => Quoted(b),
+            (AttributeName, b'=') => BeforeValue,
+            (pending @ (AttributeName | BeforeValue), _) if b.is_ascii_whitespace() => pending,
+            (_, _) if b.is_ascii_whitespace() => BeforeAttribute,
+            (BeforeValue | Unquoted, _) => Unquoted,
+            (_, b'/') => BeforeAttribute,
+            (TagName, _) => TagName,
+            _ => AttributeName,
+        };
+    }
+    tag.len()
+}
+
+fn comment_end(body: &str) -> usize {
+    for (i, _) in body.match_indices('>') {
+        let prefix = &body[..i];
+        if matches!(prefix, "" | "-") || prefix.ends_with("--") || prefix.ends_with("--!") {
+            return i + 1;
+        }
+    }
+    body.len()
+}
+
 pub(crate) fn html_to_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() / 2);
@@ -58,6 +98,18 @@ pub(crate) fn html_to_text(html: &str) -> String {
     let bytes = html.as_bytes();
     while i < bytes.len() {
         if bytes[i] == b'<' {
+            if let Some(body) = html[i..].strip_prefix("<!--") {
+                i += 4 + comment_end(body);
+                continue;
+            }
+            if !bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'))
+            {
+                out.push('<');
+                i += 1;
+                continue;
+            }
             let skip_block = ["style", "script", "head"].into_iter().find(|tag| {
                 lower[i + 1..].starts_with(tag)
                     && lower[i + 1 + tag.len()..]
@@ -76,7 +128,7 @@ pub(crate) fn html_to_text(html: &str) -> String {
                 }
                 continue;
             }
-            let end = lower[i..].find('>').map_or(bytes.len(), |p| i + p + 1);
+            let end = i + tag_end(&html[i..]);
             let tag = &lower[i..end];
             if tag.starts_with("<br")
                 || tag.starts_with("<p")
@@ -140,4 +192,51 @@ pub(crate) fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::html_to_text;
+
+    #[test]
+    fn keeps_comparisons_and_skips_quoted_attributes_and_outlook_comments() {
+        assert_eq!(
+            html_to_text(
+                r#"<p title="a > b" data-label='私 > you'>Join &amp; discuss 2 < 3</p><!-- <b>hidden</b> --><div>Next</div>"#
+            ),
+            "Join & discuss 2 < 3\n\nNext"
+        );
+        assert_eq!(
+            html_to_text("<b>Budget</b> < 500 &amp; tax"),
+            "Budget < 500 & tax"
+        );
+    }
+
+    #[test]
+    fn only_quotes_at_the_start_of_an_attribute_value_protect_angle_brackets() {
+        for tag in [
+            "<p title=O'Reilly>",
+            r#"<p title=6"wide>"#,
+            r#"<p title=O'Reilly data-info = 'x > y'>"#,
+            r#"<p data-url=example.com/?q='abc title = "a > b">"#,
+        ] {
+            assert_eq!(
+                html_to_text(&format!("{tag}Join here</p>")),
+                "Join here",
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn invitation_text_resumes_after_the_first_comment_terminator() {
+        for comment in ["<!-- note --!>", "<!-->", "<!--->", "<!-- <b>私</b> -->"] {
+            let body = format!("{comment}<p>Join here</p><!-- later -->");
+            assert_eq!(html_to_text(&body), "Join here", "{comment}");
+        }
+        assert_eq!(
+            html_to_text("Visible<!-- a > b <p>still hidden</p>"),
+            "Visible"
+        );
+    }
 }
