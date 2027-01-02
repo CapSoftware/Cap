@@ -226,6 +226,8 @@ tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# SIGTERM on macOS and SIGHUP on macOS/Linux (`src/quit_signals.rs`, `src/linux_session_end.rs`).
+tokio = { version = "1", features = ["signal"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-rs = "0.2.4"
@@ -275,8 +277,6 @@ windows-sys = { version = "0.59", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 zbus = { version = "5", default-features = false }
-# SIGTERM at logout and shutdown (`src/linux_session_end.rs`).
-tokio = { version = "1", features = ["signal"] }
 # Notes' reader-free capture: a PipeWire input stream of Cap's own. Already in
 # the tree through cap-recording's screen capture.
 pipewire = "0.10.0"

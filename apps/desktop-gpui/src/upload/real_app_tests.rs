@@ -2041,16 +2041,12 @@ fn finished_mp4s(project: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// SIGTERM, as logout and shutdown send it, stops and saves a running
-/// recording before the app ends, in both modes.
 #[cfg(target_os = "linux")]
-#[ignore]
-#[tokio::test(flavor = "multi_thread")]
-async fn real_app_sigterm_saves_the_recording() {
+async fn assert_signal_saves_the_recording(signal: libc::c_int, label: &str) {
     for mode in ["studio", "instant"] {
         let mock = MockCap::start(Vec::new()).await;
         let sandbox = Sandbox::new(&mock.url, 0);
-        let name = format!("sigterm-{mode}");
+        let name = format!("{label}-{mode}");
         let auto = format!("{mode}:120");
         let mut app = sandbox.launch(&name, &[("CAP_GPUI_AUTO_RECORD", auto.as_str())]);
         wait_for_app(
@@ -2062,20 +2058,20 @@ async fn real_app_sigterm_saves_the_recording() {
         )
         .await;
         tokio::time::sleep(Duration::from_secs(5)).await;
-        assert_eq!(unsafe { libc::kill(app.id() as i32, libc::SIGTERM) }, 0);
+        assert_eq!(unsafe { libc::kill(app.id() as i32, signal) }, 0);
         let child = app.0.as_mut().unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         while child.try_wait().unwrap().is_none() {
             assert!(
                 Instant::now() < deadline,
-                "{mode}: the app did not end after SIGTERM"
+                "{mode}: the app did not end after {label}"
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let log = without_ansi(&sandbox.log(&name));
         assert!(
             log.contains("recording finished"),
-            "{mode}: SIGTERM did not finish the recording:\n{log}"
+            "{mode}: {label} did not finish the recording:\n{log}"
         );
         let projects = sandbox.projects();
         assert_eq!(projects.len(), 1, "{mode}: {projects:?}");
@@ -2085,4 +2081,22 @@ async fn real_app_sigterm_saves_the_recording() {
             projects[0].display()
         );
     }
+}
+
+/// SIGTERM, as logout and shutdown send it, stops and saves a running
+/// recording before the app ends, in both modes.
+#[cfg(target_os = "linux")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_sigterm_saves_the_recording() {
+    assert_signal_saves_the_recording(libc::SIGTERM, "SIGTERM").await;
+}
+
+/// SIGHUP stops and saves a running recording before the app ends, in both
+/// modes.
+#[cfg(target_os = "linux")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_sighup_saves_the_recording() {
+    assert_signal_saves_the_recording(libc::SIGHUP, "SIGHUP").await;
 }
