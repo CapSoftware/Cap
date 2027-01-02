@@ -16318,10 +16318,6 @@ fn import_audio_file(
             source.display(),
         ));
     }
-    let duration = probe_audio_duration(source);
-    if duration <= 0.0 && !has_readable_sound(source) {
-        return Err(tr::documents::audio::unreadable_title().to_string());
-    }
     let display_name = source
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -16337,6 +16333,11 @@ fn import_audio_file(
     let dest_name = format!("{stamp}.{extension}");
     let dest = audio_dir.join(&dest_name);
     std::fs::copy(source, &dest).map_err(tr::editor::window::audio_import::copy_failed)?;
+    let duration = probe_audio_duration(&dest);
+    if !has_readable_sound(&dest, duration) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(tr::documents::audio::unreadable_title().to_string());
+    }
     Ok(ImportedAudio {
         path: format!("assets/audio/{dest_name}"),
         name: display_name,
@@ -18127,12 +18128,21 @@ mod tests {
         let noise = (0..40_000_u32)
             .map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8)
             .collect::<Vec<_>>();
-        for name in ["noise.wav", "noise.m4a", "noise.flac", "noise.ogg"] {
+        let silent_film =
+            include_bytes!("../../media-server/src/__tests__/fixtures/test-no-audio.mp4");
+        for (name, bytes) in [
+            ("noise.wav", &noise[..]),
+            ("noise.m4a", &noise),
+            ("noise.flac", &noise),
+            ("noise.ogg", &noise),
+            ("film.m4a", silent_film),
+        ] {
             let source = root.path().join(name);
-            std::fs::write(&source, &noise).unwrap();
+            std::fs::write(&source, bytes).unwrap();
             let project = root.path().join("project.cap");
             assert!(import_audio_file(&project, &source).is_err(), "{name}");
-            assert!(!project.exists(), "{name} left something behind");
+            let copies = std::fs::read_dir(project.join("assets/audio")).unwrap();
+            assert_eq!(copies.count(), 0, "{name} left something behind");
         }
     }
 
