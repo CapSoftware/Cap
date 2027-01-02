@@ -328,6 +328,12 @@ impl AgentAccess {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortcutSaveTarget {
+    Binding(&'static str),
+    Defaults,
+}
+
 /// Everything the pages here own. Lives on [`SettingsWindow`] as one field so
 /// the shell's struct stays readable.
 pub(crate) struct PagesState {
@@ -337,6 +343,7 @@ pub(crate) struct PagesState {
     shortcut_saved: Option<SavedShortcut>,
     shortcut_saved_reset: Option<gpui::Task<()>>,
     shortcut_blocked: Option<&'static str>,
+    shortcut_save_failed: Option<ShortcutSaveTarget>,
     shortcut_search: Entity<ui::TextInputState>,
     shortcut_query: String,
     system_defaults_running: bool,
@@ -471,6 +478,7 @@ impl PagesState {
             shortcut_saved: None,
             shortcut_saved_reset: None,
             shortcut_blocked: None,
+            shortcut_save_failed: None,
             shortcut_search,
             shortcut_query: String::new(),
             system_defaults_running: false,
@@ -563,6 +571,7 @@ impl SettingsWindow {
                 self.pages.shortcut_saved = None;
                 self.pages.shortcut_saved_reset = None;
                 self.pages.shortcut_blocked = None;
+                self.pages.shortcut_save_failed = None;
                 crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
             }
             Page::Cli => {
@@ -1761,6 +1770,7 @@ impl SettingsWindow {
         }
         self.pages.shortcut_saved = None;
         self.pages.shortcut_saved_reset = None;
+        self.pages.shortcut_save_failed = None;
         if !crate::hotkeys::pause(cx) {
             self.pages.shortcut_blocked = Some(action);
             cx.notify();
@@ -1856,8 +1866,7 @@ impl SettingsWindow {
         }
         if bare && matches!(keystroke.key.as_str(), "backspace" | "delete") {
             self.pages.listening = None;
-            self.pages.hotkeys.remove(action);
-            self.shortcuts_commit(cx);
+            self.shortcuts_clear(action, cx);
             return true;
         }
 
@@ -1920,9 +1929,15 @@ impl SettingsWindow {
     }
 
     fn shortcuts_save(&mut self, action: &'static str, hotkey: Hotkey, cx: &mut Context<Self>) {
-        let moved_from = assign_shortcut(&mut self.pages.hotkeys, action, &hotkey);
         self.pages.listening = None;
-        self.shortcuts_commit(cx);
+        let mut moved_from = None;
+        let saved =
+            self.save_shortcut_change(ShortcutSaveTarget::Binding(action), cx, |bindings| {
+                moved_from = assign_shortcut(bindings, action, &hotkey);
+            });
+        if !saved {
+            return;
+        }
         self.pages.shortcut_saved = Some(SavedShortcut { action, moved_from });
         self.pages.shortcut_saved_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SHORTCUT_SAVED_NOTICE).await;
@@ -1941,12 +1956,41 @@ impl SettingsWindow {
         }));
     }
 
+    fn shortcuts_clear(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        self.save_shortcut_change(ShortcutSaveTarget::Binding(action), cx, |bindings| {
+            let _ = bindings.remove(action);
+        });
+    }
+
     /// Persist the map and swap the OS registrations. Deferred because the
     /// registry swap reads the store this just wrote; resuming re-registers
     /// from the store, and so does a reload when nothing was paused.
-    fn shortcuts_commit(&mut self, cx: &mut Context<Self>) {
-        if !store::set_hotkeys_raw(&self.pages.hotkeys) {
+    fn save_shortcut_change(
+        &mut self,
+        action: ShortcutSaveTarget,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Map<String, Value>),
+    ) -> bool {
+        let saved = store::update_store_section(store::HOTKEYS, |section| {
+            let bindings = section
+                .entry("hotkeys")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if !bindings.is_object() {
+                *bindings = Value::Object(Map::new());
+            }
+            let Some(bindings) = bindings.as_object_mut() else {
+                return false;
+            };
+            change(bindings);
+            self.pages.hotkeys.clone_from(bindings);
+            true
+        });
+        self.pages.shortcut_save_failed = (!saved).then_some(action);
+        if !saved {
             tracing::warn!("saving the hotkeys store failed");
+            self.pages.hotkeys = store::hotkeys_raw();
+            self.pages.shortcut_saved = None;
+            self.pages.shortcut_saved_reset = None;
         }
         cx.defer(|cx| {
             if !crate::hotkeys::resume(cx) {
@@ -1956,6 +2000,7 @@ impl SettingsWindow {
             cx.refresh_windows();
         });
         cx.notify();
+        saved
     }
 
     pub(crate) fn render_all_in_one_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -2471,6 +2516,16 @@ impl SettingsWindow {
                     ))
                 },
             )
+            .when(
+                self.pages.shortcut_save_failed == Some(ShortcutSaveTarget::Defaults),
+                |row| {
+                    row.child(
+                        div()
+                            .text_color(self.theme.red_11)
+                            .child(tr::settings::shortcuts::save_failed()),
+                    )
+                },
+            )
             .child(self.button(
                 "shortcuts-restore-defaults",
                 (ui::ButtonVariant::Gray, None),
@@ -2498,9 +2553,12 @@ impl SettingsWindow {
                 return;
             }
             this.update(cx, |this, cx| {
-                restore_default_bindings(&mut this.pages.hotkeys);
                 this.pages.shortcut_saved = None;
-                this.shortcuts_commit(cx);
+                this.save_shortcut_change(
+                    ShortcutSaveTarget::Defaults,
+                    cx,
+                    restore_default_bindings,
+                );
             })
             .ok();
         })
@@ -2811,6 +2869,8 @@ impl SettingsWindow {
                 red,
                 None,
             )
+        } else if self.pages.shortcut_save_failed == Some(ShortcutSaveTarget::Binding(action)) {
+            (tr::settings::shortcuts::save_failed().into(), red, None)
         } else if let Some(listening) = listening {
             match (listening.error, &listening.conflict) {
                 (Some(error), _) => (error().into(), red, None),
@@ -2918,7 +2978,6 @@ impl SettingsWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _window, cx| {
                 this.shortcuts_cancel(cx);
-                this.pages.hotkeys.remove(action);
                 if this
                     .pages
                     .shortcut_saved
@@ -2927,7 +2986,7 @@ impl SettingsWindow {
                 {
                     this.pages.shortcut_saved = None;
                 }
-                this.shortcuts_commit(cx);
+                this.shortcuts_clear(action, cx);
             }));
 
         div()
@@ -9219,6 +9278,91 @@ mod tests {
             alt,
             shift,
         }
+    }
+
+    #[gpui::test]
+    fn failed_shortcut_changes_keep_the_saved_bindings(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        store::set_test_tauri_store_path(Some(path.clone()));
+        let original = Map::from_iter([
+            (
+                "stopRecording".into(),
+                serde_json::to_value(hotkey("KeyS", false, true, false, false)).unwrap(),
+            ),
+            (
+                "screenshotArea".into(),
+                serde_json::to_value(hotkey("KeyA", false, true, false, false)).unwrap(),
+            ),
+        ]);
+        assert!(store::set_hotkeys_raw(&original));
+        std::fs::create_dir(path.with_extension("gpui-tmp")).unwrap();
+        cx.update(crate::sign_in::SignIn::init);
+        let window = cx.open_window(gpui::size(px(782.), px(775.)), |window, cx| {
+            SettingsWindow::new(Page::Shortcuts, window, cx)
+        });
+
+        window
+            .update(cx, |settings, window, cx| {
+                for key in ["ctrl-s", "delete"] {
+                    settings.shortcuts_start_listening("screenshotArea", window, cx);
+                    assert!(
+                        settings.shortcuts_capture_key(&gpui::Keystroke::parse(key).unwrap(), cx)
+                    );
+                    if key == "ctrl-s" {
+                        assert!(
+                            settings.shortcuts_capture_key(
+                                &gpui::Keystroke::parse("enter").unwrap(),
+                                cx
+                            )
+                        );
+                    }
+                    assert_eq!(store::hotkeys_raw(), original);
+                    assert_eq!(settings.pages.hotkeys, original, "{key}");
+                    assert!(settings.pages.shortcut_saved.is_none());
+                    assert_eq!(
+                        settings.pages.shortcut_save_failed,
+                        Some(ShortcutSaveTarget::Binding("screenshotArea")),
+                        "{key}"
+                    );
+                }
+                std::fs::remove_dir(path.with_extension("gpui-tmp")).unwrap();
+                settings.shortcuts_start_listening("screenshotArea", window, cx);
+                settings.shortcuts_capture_key(&gpui::Keystroke::parse("ctrl-s").unwrap(), cx);
+                assert!(
+                    settings.shortcuts_capture_key(&gpui::Keystroke::parse("enter").unwrap(), cx)
+                );
+                assert_eq!(settings.pages.hotkeys, store::hotkeys_raw());
+                assert!(!settings.pages.hotkeys.contains_key("stopRecording"));
+                assert_eq!(
+                    settings.shortcut_binding("screenshotArea"),
+                    Some(hotkey("KeyS", false, true, false, false))
+                );
+                let saved = settings.pages.shortcut_saved.as_ref().unwrap();
+                assert_eq!(saved.action, "screenshotArea");
+                assert_eq!(saved.moved_from, Some("stopRecording"));
+                assert!(settings.pages.shortcut_save_failed.is_none());
+
+                settings.shortcuts_start_listening("screenshotArea", window, cx);
+                settings.shortcuts_capture_key(&gpui::Keystroke::parse("delete").unwrap(), cx);
+                assert!(settings.pages.hotkeys.is_empty());
+                assert!(store::hotkeys_raw().is_empty());
+                assert!(settings.pages.shortcut_save_failed.is_none());
+
+                assert!(store::set_hotkeys_raw(&original));
+                settings.pages.hotkeys = store::hotkeys_raw();
+                settings.shortcuts_start_listening("screenshotArea", window, cx);
+                settings.shortcuts_capture_key(&gpui::Keystroke::parse("ctrl-s").unwrap(), cx);
+                assert!(store::set_hotkeys_raw(&Map::new()));
+                assert!(
+                    settings.shortcuts_capture_key(&gpui::Keystroke::parse("enter").unwrap(), cx)
+                );
+                let saved = settings.pages.shortcut_saved.as_ref().unwrap();
+                assert_eq!(saved.moved_from, None);
+                assert_eq!(settings.pages.hotkeys, store::hotkeys_raw());
+            })
+            .unwrap();
+        store::set_test_tauri_store_path(None);
     }
 
     #[test]
