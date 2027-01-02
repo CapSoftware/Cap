@@ -24,7 +24,7 @@ const MANIFEST_VERSION: u32 = 2;
 /// Recovery probes completed .m4s files on disk, so hot flushes need not rewrite the whole manifest per segment.
 const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
 
-type ManifestSignature = (usize, u32, Duration, Option<u64>);
+type ManifestSignature = (usize, u32, Duration, u64, usize);
 
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
@@ -79,12 +79,16 @@ struct AudioSegmentMux {
     current_index: u32,
 
     completed_segments: Vec<AudioSegmentInfo>,
+    completed_duration_total: Duration,
+    completed_file_size_total: u64,
+    completed_file_size_some_count: usize,
 
     frames_since_segment_scan: u32,
 
     segment_tx: SegmentSender,
     init_notified: bool,
-    last_in_progress_manifest_write: Mutex<Option<(Instant, ManifestSignature)>>,
+    last_in_progress_manifest_attempt: Mutex<Option<Instant>>,
+    last_successful_manifest_signature: Mutex<Option<ManifestSignature>>,
 }
 
 impl MuxTarget for AudioSegmentMux {
@@ -254,10 +258,14 @@ impl DashAudioSegmentEncoder {
             initial_padding,
             current_index: 1,
             completed_segments: Vec::new(),
+            completed_duration_total: Duration::ZERO,
+            completed_file_size_total: 0,
+            completed_file_size_some_count: 0,
             frames_since_segment_scan: 0,
             segment_tx: SegmentSender::default(),
             init_notified: false,
-            last_in_progress_manifest_write: Mutex::new(None),
+            last_in_progress_manifest_attempt: Mutex::new(None),
+            last_successful_manifest_signature: Mutex::new(None),
         };
         let segment_tx = mux.segment_tx.clone();
 
@@ -379,8 +387,17 @@ impl AudioSegmentMux {
         notify_segment(&self.segment_tx, event);
     }
 
+    fn record_completed_segment(&mut self, segment: AudioSegmentInfo) {
+        self.completed_duration_total += segment.duration;
+        if let Some(file_size) = segment.file_size {
+            self.completed_file_size_total += file_size;
+            self.completed_file_size_some_count += 1;
+        }
+        self.completed_segments.push(segment);
+    }
+
     fn flush_pending_segments(&mut self) {
-        let first_index = self.current_index;
+        let mut collected = 0;
         loop {
             let index = self.current_index;
             let segment_path = self.base_path.join(format!("segment_{index:03}.m4s"));
@@ -396,12 +413,13 @@ impl AudioSegmentMux {
             sync_file(&segment_path);
             let duration = self.presentation_duration(index, metadata.duration);
 
-            self.completed_segments.push(AudioSegmentInfo {
+            self.record_completed_segment(AudioSegmentInfo {
                 path: segment_path.clone(),
                 index,
                 duration,
                 file_size: Some(metadata.file_size),
             });
+            collected += 1;
             self.notify_segment(SegmentCompletedEvent {
                 path: segment_path,
                 index,
@@ -413,10 +431,10 @@ impl AudioSegmentMux {
             self.current_index += 1;
         }
 
-        if self.current_index != first_index {
+        let wrote = self.write_in_progress_manifest_throttled();
+        if !wrote && collected > 0 {
             sync_dir(&self.base_path);
         }
-        self.write_in_progress_manifest_throttled();
     }
 
     fn presentation_duration(&self, index: u32, duration: Duration) -> Duration {
@@ -433,7 +451,11 @@ impl AudioSegmentMux {
             .join(format!("segment_{:03}.m4s", self.current_index))
     }
 
-    fn write_in_progress_manifest(&self) {
+    fn write_in_progress_manifest(&self) -> bool {
+        *self
+            .last_in_progress_manifest_attempt
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
         let mut segments: Vec<SegmentEntry> = self
             .completed_segments
             .iter()
@@ -477,16 +499,18 @@ impl AudioSegmentMux {
         match atomic_write_json(&manifest_path, &manifest) {
             Ok(()) => {
                 *self
-                    .last_in_progress_manifest_write
+                    .last_successful_manifest_signature
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                    Some((Instant::now(), self.manifest_signature()));
+                    Some(self.manifest_signature());
+                true
             }
             Err(e) => {
                 tracing::warn!(
                     "Failed to write audio in-progress manifest to {}: {e}",
                     manifest_path.display()
                 );
+                false
             }
         }
     }
@@ -495,30 +519,34 @@ impl AudioSegmentMux {
         (
             self.completed_segments.len(),
             self.current_index,
-            self.completed_segments.iter().map(|s| s.duration).sum(),
-            self.completed_segments.iter().map(|s| s.file_size).sum(),
+            self.completed_duration_total,
+            self.completed_file_size_total,
+            self.completed_file_size_some_count,
         )
     }
 
-    fn write_in_progress_manifest_throttled(&self) {
+    fn write_in_progress_manifest_throttled(&self) -> bool {
         let signature = self.manifest_signature();
-        let last = *self
-            .last_in_progress_manifest_write
+        let last_success = *self
+            .last_successful_manifest_signature
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if last_success == Some(signature) {
+            return false;
+        }
+        let last_attempt = *self
+            .last_in_progress_manifest_attempt
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // The first segment's listed duration excludes AAC priming only this encoder knows, so list it promptly.
-        let due = match last {
-            None => true,
-            Some((written_at, last_signature)) => {
-                signature != last_signature
-                    && (last_signature.0 == 0 && signature.0 >= 1
-                        || Instant::now().saturating_duration_since(written_at)
-                            >= IN_PROGRESS_MANIFEST_MIN_INTERVAL)
-            }
-        };
-        if due {
-            self.write_in_progress_manifest();
-        }
+        let first_completion =
+            last_success.map_or(0, |last_signature| last_signature.0) == 0 && signature.0 >= 1;
+        let due = first_completion
+            || last_attempt.is_none_or(|attempted_at| {
+                Instant::now().saturating_duration_since(attempted_at)
+                    >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
+            });
+        due && self.write_in_progress_manifest()
     }
 
     fn finish(
@@ -544,8 +572,9 @@ impl AudioSegmentMux {
             self.write_in_progress_manifest();
             return Err(error.into());
         }
-        self.finalize_manifest(packets_lost == 0)
-            .inspect_err(|_| self.write_in_progress_manifest())?;
+        self.finalize_manifest(packets_lost == 0).inspect_err(|_| {
+            self.write_in_progress_manifest();
+        })?;
         if packets_lost != 0 {
             return Err(FinishError::PacketsLost(packets_lost));
         }
@@ -630,7 +659,7 @@ impl AudioSegmentMux {
             };
             let duration = self.presentation_duration(index, metadata.duration);
             sync_file(&segment_path);
-            self.completed_segments.push(AudioSegmentInfo {
+            self.record_completed_segment(AudioSegmentInfo {
                 path: segment_path.clone(),
                 index,
                 duration,
@@ -1093,7 +1122,7 @@ mod tests {
         let manifest_path = base_path.join("manifest.json");
         let initial = std::fs::read(&manifest_path).unwrap();
         encoder.mux.with_target(|mux| {
-            mux.completed_segments.push(AudioSegmentInfo {
+            mux.record_completed_segment(AudioSegmentInfo {
                 path: base_path.join("segment_001.m4s"),
                 index: 1,
                 duration: Duration::from_secs(3),
@@ -1105,7 +1134,7 @@ mod tests {
         let first = std::fs::read(&manifest_path).unwrap();
         assert_ne!(first, initial);
         encoder.mux.with_target(|mux| {
-            mux.completed_segments.push(AudioSegmentInfo {
+            mux.record_completed_segment(AudioSegmentInfo {
                 path: base_path.join("segment_002.m4s"),
                 index: 2,
                 duration: Duration::from_secs(3),
@@ -1134,7 +1163,7 @@ mod tests {
         .unwrap();
         let manifest_path = base_path.join("manifest.json");
         encoder.mux.with_target(|mux| {
-            mux.completed_segments.push(AudioSegmentInfo {
+            mux.record_completed_segment(AudioSegmentInfo {
                 path: base_path.join("segment_001.m4s"),
                 index: 1,
                 duration: Duration::from_secs(3),
@@ -1145,7 +1174,7 @@ mod tests {
         });
         let first = std::fs::read(&manifest_path).unwrap();
         encoder.mux.with_target(|mux| {
-            mux.completed_segments.push(AudioSegmentInfo {
+            mux.record_completed_segment(AudioSegmentInfo {
                 path: base_path.join("segment_002.m4s"),
                 index: 2,
                 duration: Duration::from_secs(3),
@@ -1156,11 +1185,14 @@ mod tests {
         });
         assert_eq!(std::fs::read(&manifest_path).unwrap(), first);
         encoder.mux.with_target(|mux| {
-            *mux.last_in_progress_manifest_write
+            *mux.last_in_progress_manifest_attempt
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
-                .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
-                .map(|written_at| (written_at, (1, 2, Duration::from_secs(3), Some(10))));
+                .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+            *mux.last_successful_manifest_signature
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some((1, 2, Duration::from_secs(3), 10, 1));
             mux.flush_pending_segments();
         });
         let manifest: serde_json::Value =
@@ -1212,7 +1244,7 @@ mod tests {
         }
         assert_eq!(writes, 1);
         encoder.mux.with_target(|mux| {
-            mux.completed_segments.push(AudioSegmentInfo {
+            mux.record_completed_segment(AudioSegmentInfo {
                 path: base_path.join("segment_001.m4s"),
                 index: 1,
                 duration: Duration::from_secs(3),

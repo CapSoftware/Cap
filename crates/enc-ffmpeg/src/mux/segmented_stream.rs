@@ -344,11 +344,15 @@ struct SegmentLedger {
     base_path: PathBuf,
     current_index: u32,
     completed_segments: Vec<VideoSegmentInfo>,
+    completed_duration_total: Duration,
+    completed_file_size_total: u64,
+    completed_file_size_some_count: usize,
     codec_info: CodecInfo,
     segment_tx: SegmentSender,
     init_notified: bool,
     cancelled: Arc<AtomicBool>,
-    last_in_progress_manifest_write: Mutex<Option<(Instant, ManifestSignature)>>,
+    last_in_progress_manifest_attempt: Mutex<Option<Instant>>,
+    last_successful_manifest_signature: Mutex<Option<ManifestSignature>>,
 }
 
 impl MuxTarget for SegmentMux {
@@ -667,7 +671,7 @@ const MANIFEST_VERSION: u32 = 5;
 /// Recovery rediscovers fsynced segment files missing from a lagging manifest, so hot flushes need not rewrite it per segment.
 const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
 
-type ManifestSignature = (usize, u32, Duration, Option<u64>);
+type ManifestSignature = (usize, u32, Duration, u64, usize);
 
 #[derive(Serialize)]
 struct Manifest {
@@ -955,11 +959,15 @@ impl SegmentedVideoEncoder {
                 base_path: base_path.clone(),
                 current_index: 1,
                 completed_segments: Vec::new(),
+                completed_duration_total: Duration::ZERO,
+                completed_file_size_total: 0,
+                completed_file_size_some_count: 0,
                 codec_info,
                 segment_tx: segment_tx.clone(),
                 init_notified: false,
                 cancelled: Arc::default(),
-                last_in_progress_manifest_write: Mutex::new(None),
+                last_in_progress_manifest_attempt: Mutex::new(None),
+                last_successful_manifest_signature: Mutex::new(None),
             }),
             initial_manifest_pending: true,
             encoder_tail_lost: false,
@@ -1523,7 +1531,9 @@ impl SegmentMux {
         }
         ledger
             .finalize_manifest(encoder_tail_lost)
-            .inspect_err(|_| ledger.write_in_progress_manifest())?;
+            .inspect_err(|_| {
+                ledger.write_in_progress_manifest();
+            })?;
 
         Ok(())
     }
@@ -1558,15 +1568,25 @@ impl SegmentLedger {
         notify_segment(&self.segment_tx, event);
     }
 
+    fn record_completed_segment(&mut self, segment: VideoSegmentInfo) {
+        self.completed_duration_total += segment.duration;
+        if let Some(file_size) = segment.file_size {
+            self.completed_file_size_total += file_size;
+            self.completed_file_size_some_count += 1;
+        }
+        self.completed_segments.push(segment);
+    }
+
     fn flush_pending_segments(&mut self) {
-        self.collect_pending_segments();
-        if !self.is_cancelled() {
-            self.write_in_progress_manifest_throttled();
+        let collected = self.collect_pending_segments();
+        let wrote = !self.is_cancelled() && self.write_in_progress_manifest_throttled();
+        if !wrote && collected > 0 {
+            sync_dir(&self.base_path);
         }
     }
 
-    fn collect_pending_segments(&mut self) {
-        let first_index = self.current_index;
+    fn collect_pending_segments(&mut self) -> usize {
+        let mut collected = 0;
         loop {
             let index = self.current_index;
             let segment_path = self.base_path.join(format!("segment_{index:03}.m4s"));
@@ -1580,22 +1600,23 @@ impl SegmentLedger {
                 }
             };
             if self.is_cancelled() {
-                return;
+                return collected;
             }
             // The manifest is fsynced, so the fragment must be durable before
             // it is declared complete or a power loss leaves a torn file the
             // manifest still vouches for.
             sync_file(&segment_path);
             if self.is_cancelled() {
-                return;
+                return collected;
             }
 
-            self.completed_segments.push(VideoSegmentInfo {
+            self.record_completed_segment(VideoSegmentInfo {
                 path: segment_path.clone(),
                 index,
                 duration: metadata.duration,
                 file_size: Some(metadata.file_size),
             });
+            collected += 1;
             self.notify_segment(SegmentCompletedEvent {
                 path: segment_path,
                 index,
@@ -1606,9 +1627,7 @@ impl SegmentLedger {
             });
             self.current_index += 1;
         }
-        if self.current_index != first_index {
-            sync_dir(&self.base_path);
-        }
+        collected
     }
 
     fn current_segment_path(&self) -> PathBuf {
@@ -1616,7 +1635,8 @@ impl SegmentLedger {
             .join(format!("segment_{:03}.m4s", self.current_index))
     }
 
-    fn write_in_progress_manifest(&self) {
+    fn write_in_progress_manifest(&self) -> bool {
+        *lock(&self.last_in_progress_manifest_attempt) = Some(Instant::now());
         let mut segments: Vec<SegmentEntry> = self
             .completed_segments
             .iter()
@@ -1665,9 +1685,12 @@ impl SegmentLedger {
                 "Failed to write in-progress manifest to {}: {e}",
                 manifest_path.display()
             );
+            false
         } else if !self.is_cancelled() {
-            *lock(&self.last_in_progress_manifest_write) =
-                Some((Instant::now(), self.manifest_signature()));
+            *lock(&self.last_successful_manifest_signature) = Some(self.manifest_signature());
+            true
+        } else {
+            false
         }
     }
 
@@ -1675,25 +1698,23 @@ impl SegmentLedger {
         (
             self.completed_segments.len(),
             self.current_index,
-            self.completed_segments.iter().map(|s| s.duration).sum(),
-            self.completed_segments.iter().map(|s| s.file_size).sum(),
+            self.completed_duration_total,
+            self.completed_file_size_total,
+            self.completed_file_size_some_count,
         )
     }
 
-    fn write_in_progress_manifest_throttled(&self) {
+    fn write_in_progress_manifest_throttled(&self) -> bool {
         let signature = self.manifest_signature();
-        let last = *lock(&self.last_in_progress_manifest_write);
-        let due = match last {
-            None => true,
-            Some((written_at, last_signature)) => {
-                signature != last_signature
-                    && Instant::now().saturating_duration_since(written_at)
-                        >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
-            }
-        };
-        if due {
-            self.write_in_progress_manifest();
+        if *lock(&self.last_successful_manifest_signature) == Some(signature) {
+            return false;
         }
+        let last_attempt = *lock(&self.last_in_progress_manifest_attempt);
+        let due = last_attempt.is_none_or(|attempted_at| {
+            Instant::now().saturating_duration_since(attempted_at)
+                >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
+        });
+        due && self.write_in_progress_manifest()
     }
 
     fn finalize_pending_tmp_files(&self) {
@@ -1811,7 +1832,7 @@ impl SegmentLedger {
                 }
             };
             sync_file(&segment_path);
-            self.completed_segments.push(VideoSegmentInfo {
+            self.record_completed_segment(VideoSegmentInfo {
                 path: segment_path.clone(),
                 index,
                 duration: metadata.duration,
@@ -4611,6 +4632,9 @@ mod tests {
             base_path,
             current_index: 1,
             completed_segments: Vec::new(),
+            completed_duration_total: Duration::ZERO,
+            completed_file_size_total: 0,
+            completed_file_size_some_count: 0,
             codec_info: CodecInfo {
                 width: 320,
                 height: 240,
@@ -4623,12 +4647,13 @@ mod tests {
             segment_tx: SegmentSender::default(),
             init_notified: false,
             cancelled: Arc::default(),
-            last_in_progress_manifest_write: Mutex::new(None),
+            last_in_progress_manifest_attempt: Mutex::new(None),
+            last_successful_manifest_signature: Mutex::new(None),
         }
     }
 
     fn push_dummy_segment(ledger: &mut SegmentLedger, index: u32) {
-        ledger.completed_segments.push(VideoSegmentInfo {
+        ledger.record_completed_segment(VideoSegmentInfo {
             path: ledger.base_path.join(format!("segment_{index:03}.m4s")),
             index,
             duration: Duration::from_secs(2),
@@ -4669,9 +4694,9 @@ mod tests {
         push_dummy_segment(&mut ledger, 2);
         ledger.flush_pending_segments();
         assert_eq!(std::fs::read(&manifest_path).unwrap(), first);
-        *lock(&ledger.last_in_progress_manifest_write) = Instant::now()
-            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
-            .map(|written_at| (written_at, first_signature));
+        *lock(&ledger.last_in_progress_manifest_attempt) =
+            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *lock(&ledger.last_successful_manifest_signature) = Some(first_signature);
         ledger.flush_pending_segments();
         let retried = std::fs::read(&manifest_path).unwrap();
         assert_ne!(retried, first);
@@ -4707,19 +4732,43 @@ mod tests {
         assert_eq!(writes, 1);
         let written_signature = ledger.manifest_signature();
         push_dummy_segment(&mut ledger, 1);
+        assert_eq!(
+            ledger.manifest_signature(),
+            (1, 2, Duration::from_secs(2), 123_456, 1)
+        );
         writes += u32::from(flush(&mut ledger));
         assert_eq!(writes, 1);
-        *lock(&ledger.last_in_progress_manifest_write) = Instant::now()
-            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
-            .map(|written_at| (written_at, written_signature));
+        *lock(&ledger.last_in_progress_manifest_attempt) =
+            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *lock(&ledger.last_successful_manifest_signature) = Some(written_signature);
         writes += u32::from(flush(&mut ledger));
         assert_eq!(writes, 2);
         let written_signature = ledger.manifest_signature();
-        *lock(&ledger.last_in_progress_manifest_write) = Instant::now()
-            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
-            .map(|written_at| (written_at, written_signature));
+        *lock(&ledger.last_in_progress_manifest_attempt) =
+            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *lock(&ledger.last_successful_manifest_signature) = Some(written_signature);
         writes += u32::from(flush(&mut ledger));
         assert_eq!(writes, 2);
+    }
+
+    #[test]
+    fn failed_manifest_write_backs_off_until_interval() {
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut ledger = dummy_ledger(base_path.clone());
+        push_dummy_segment(&mut ledger, 1);
+        std::fs::create_dir(base_path.join("manifest.json.tmp")).unwrap();
+        ledger.flush_pending_segments();
+        let attempt = *lock(&ledger.last_in_progress_manifest_attempt);
+        assert!(attempt.is_some());
+        assert_eq!(*lock(&ledger.last_successful_manifest_signature), None);
+        ledger.flush_pending_segments();
+        assert_eq!(*lock(&ledger.last_in_progress_manifest_attempt), attempt);
+        *lock(&ledger.last_in_progress_manifest_attempt) =
+            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        ledger.flush_pending_segments();
+        assert_ne!(*lock(&ledger.last_in_progress_manifest_attempt), attempt);
+        assert_eq!(*lock(&ledger.last_successful_manifest_signature), None);
     }
 
     #[test]

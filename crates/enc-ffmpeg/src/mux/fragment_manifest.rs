@@ -17,7 +17,7 @@ const MANIFEST_TYPE: &str = "m4s_segments";
 /// Recovery rediscovers fsynced segment files missing from a lagging manifest, so hot flushes need not rewrite it per segment.
 const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
 
-type ManifestSignature = (usize, u32, Duration, Option<u64>);
+type ManifestSignature = (usize, u32, Duration, u64, usize);
 
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
@@ -98,11 +98,15 @@ pub struct FragmentManifestTracker {
     segment_duration: Duration,
     current_index: u32,
     completed_segments: Vec<VideoSegmentInfo>,
+    completed_duration_total: Duration,
+    completed_file_size_total: u64,
+    completed_file_size_some_count: usize,
     frames_since_segment_scan: u32,
     codec_info: CodecInfo,
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     init_notified: bool,
-    last_in_progress_manifest_write: Mutex<Option<(Instant, ManifestSignature)>>,
+    last_in_progress_manifest_attempt: Mutex<Option<Instant>>,
+    last_successful_manifest_signature: Mutex<Option<ManifestSignature>>,
 }
 
 impl FragmentManifestTracker {
@@ -121,11 +125,15 @@ impl FragmentManifestTracker {
             segment_duration,
             current_index: 1,
             completed_segments: Vec::new(),
+            completed_duration_total: Duration::ZERO,
+            completed_file_size_total: 0,
+            completed_file_size_some_count: 0,
             frames_since_segment_scan: 0,
             codec_info,
             segment_tx: None,
             init_notified: false,
-            last_in_progress_manifest_write: Mutex::new(None),
+            last_in_progress_manifest_attempt: Mutex::new(None),
+            last_successful_manifest_signature: Mutex::new(None),
         }
     }
 
@@ -196,8 +204,17 @@ impl FragmentManifestTracker {
         }
     }
 
+    fn record_completed_segment(&mut self, segment: VideoSegmentInfo) {
+        self.completed_duration_total += segment.duration;
+        if let Some(file_size) = segment.file_size {
+            self.completed_file_size_total += file_size;
+            self.completed_file_size_some_count += 1;
+        }
+        self.completed_segments.push(segment);
+    }
+
     pub fn flush_pending_segments(&mut self) {
-        let first_index = self.current_index;
+        let mut collected = 0;
         loop {
             let index = self.current_index;
             let segment_path = self.base_path.join(format!("segment_{index:03}.m4s"));
@@ -212,12 +229,13 @@ impl FragmentManifestTracker {
             };
             sync_file(&segment_path);
 
-            self.completed_segments.push(VideoSegmentInfo {
+            self.record_completed_segment(VideoSegmentInfo {
                 path: segment_path.clone(),
                 index,
                 duration: metadata.duration,
                 file_size: Some(metadata.file_size),
             });
+            collected += 1;
             self.notify_segment(SegmentCompletedEvent {
                 path: segment_path,
                 index,
@@ -229,10 +247,10 @@ impl FragmentManifestTracker {
             self.current_index += 1;
         }
 
-        if self.current_index != first_index {
+        let wrote = self.write_in_progress_manifest_throttled();
+        if !wrote && collected > 0 {
             sync_dir(&self.base_path);
         }
-        self.write_in_progress_manifest_throttled();
     }
 
     fn current_segment_path(&self) -> PathBuf {
@@ -240,7 +258,11 @@ impl FragmentManifestTracker {
             .join(format!("segment_{:03}.m4s", self.current_index))
     }
 
-    fn write_in_progress_manifest(&self) {
+    fn write_in_progress_manifest(&self) -> bool {
+        *self
+            .last_in_progress_manifest_attempt
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
         let mut segments: Vec<SegmentEntry> = self
             .completed_segments
             .iter()
@@ -285,16 +307,18 @@ impl FragmentManifestTracker {
         match atomic_write_json(&manifest_path, &manifest) {
             Ok(()) => {
                 *self
-                    .last_in_progress_manifest_write
+                    .last_successful_manifest_signature
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                    Some((Instant::now(), self.manifest_signature()));
+                    Some(self.manifest_signature());
+                true
             }
             Err(e) => {
                 tracing::warn!(
                     "Failed to write in-progress manifest to {}: {e}",
                     manifest_path.display()
                 );
+                false
             }
         }
     }
@@ -303,28 +327,30 @@ impl FragmentManifestTracker {
         (
             self.completed_segments.len(),
             self.current_index,
-            self.completed_segments.iter().map(|s| s.duration).sum(),
-            self.completed_segments.iter().map(|s| s.file_size).sum(),
+            self.completed_duration_total,
+            self.completed_file_size_total,
+            self.completed_file_size_some_count,
         )
     }
 
-    fn write_in_progress_manifest_throttled(&self) {
+    fn write_in_progress_manifest_throttled(&self) -> bool {
         let signature = self.manifest_signature();
-        let last = *self
-            .last_in_progress_manifest_write
+        let last_success = *self
+            .last_successful_manifest_signature
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let due = match last {
-            None => true,
-            Some((written_at, last_signature)) => {
-                signature != last_signature
-                    && Instant::now().saturating_duration_since(written_at)
-                        >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
-            }
-        };
-        if due {
-            self.write_in_progress_manifest();
+        if last_success == Some(signature) {
+            return false;
         }
+        let last_attempt = *self
+            .last_in_progress_manifest_attempt
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let due = last_attempt.is_none_or(|attempted_at| {
+            Instant::now().saturating_duration_since(attempted_at)
+                >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
+        });
+        due && self.write_in_progress_manifest()
     }
 
     pub fn finalize(&mut self, _end_timestamp: Duration) {
@@ -446,7 +472,7 @@ impl FragmentManifestTracker {
                 }
             };
             sync_file(&segment_path);
-            self.completed_segments.push(VideoSegmentInfo {
+            self.record_completed_segment(VideoSegmentInfo {
                 path: segment_path.clone(),
                 index,
                 duration: metadata.duration,
@@ -652,7 +678,7 @@ mod tests {
         tracker.write_initial_manifest();
         let manifest_path = base.join("manifest.json");
         let initial = std::fs::read(&manifest_path).unwrap();
-        tracker.completed_segments.push(VideoSegmentInfo {
+        tracker.record_completed_segment(VideoSegmentInfo {
             path: base.join("segment_001.m4s"),
             index: 1,
             duration: Duration::from_secs(2),
@@ -661,7 +687,7 @@ mod tests {
         tracker.current_index = 2;
         tracker.write_in_progress_manifest_throttled();
         assert_eq!(std::fs::read(&manifest_path).unwrap(), initial);
-        tracker.completed_segments.push(VideoSegmentInfo {
+        tracker.record_completed_segment(VideoSegmentInfo {
             path: base.join("segment_002.m4s"),
             index: 2,
             duration: Duration::from_secs(2),
@@ -682,7 +708,7 @@ mod tests {
         let manifest_path = base.join("manifest.json");
         let initial = std::fs::read(&manifest_path).unwrap();
         let initial_signature = tracker.manifest_signature();
-        tracker.completed_segments.push(VideoSegmentInfo {
+        tracker.record_completed_segment(VideoSegmentInfo {
             path: base.join("segment_001.m4s"),
             index: 1,
             duration: Duration::from_secs(2),
@@ -692,11 +718,14 @@ mod tests {
         tracker.flush_pending_segments();
         assert_eq!(std::fs::read(&manifest_path).unwrap(), initial);
         *tracker
-            .last_in_progress_manifest_write
+            .last_in_progress_manifest_attempt
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
-            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
-            .map(|written_at| (written_at, initial_signature));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *tracker
+            .last_successful_manifest_signature
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(initial_signature);
         tracker.flush_pending_segments();
         let retried_bytes = std::fs::read(&manifest_path).unwrap();
         let retried: serde_json::Value = serde_json::from_slice(&retried_bytes).unwrap();
@@ -704,11 +733,14 @@ mod tests {
         assert_eq!(retried["segments"].as_array().unwrap().len(), 2);
         let written_signature = tracker.manifest_signature();
         *tracker
-            .last_in_progress_manifest_write
+            .last_in_progress_manifest_attempt
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
-            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
-            .map(|written_at| (written_at, written_signature));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *tracker
+            .last_successful_manifest_signature
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(written_signature);
         tracker.flush_pending_segments();
         assert_eq!(std::fs::read(&manifest_path).unwrap(), retried_bytes);
     }
