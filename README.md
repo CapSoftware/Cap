@@ -192,6 +192,8 @@ Cap uses [Tinybird](https://www.tinybird.co) for viewer telemetry dashboards. Se
 
 Cap is built in public. Issues, pull requests, design feedback, bug reports, docs fixes, and bounties are welcome.
 
+We review bug fixes and performance improvements first. New features usually take longer to review. If you're making Cap faster, please include before-and-after benchmarks.
+
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 - Mark your pull request **Ready for review** to run the full engine and recording checks and performance tests that apply to your changes.
 - Join the community on [Discord](https://cap.link/discord).

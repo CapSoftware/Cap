@@ -6,12 +6,6 @@
 
 Cap is an open source and privacy focused alternative to Loom. It's a video messaging tool that allows you to record, edit and share videos in seconds.
 
-The development of Cap is still in its early stages, so please bare with us as we build out this guide.
-
-### What is this guide?
-
-This guide is for anyone who wants to contribute to Cap. It's a work in progress, and will be updated regularly.
-
 ### How can I contribute?
 
 There are many ways to contribute to Cap. You can:
@@ -19,6 +13,17 @@ There are many ways to contribute to Cap. You can:
 - [Report a bug](https://github.com/CapSoftware/cap/issues/new)
 - [Suggest a feature (via Discord)](https://discord.com/invite/y8gdQ3WRN3)
 - Submit a PR
+
+## What we review first
+
+We prioritise **bug fixes and performance improvements**. New features usually take longer to review. If you're planning a feature, [share the idea on Discord](https://cap.link/discord) first so we can talk it through before you spend time building it.
+
+Keep each PR focused on one change. Check for similar open PRs and tell us which tests you ran.
+
+- **Bug fixes** — Tell us how to reproduce the bug, what you expected and what happened. Add a regression test where you can.
+- **Performance improvements** — Include before-and-after benchmarks and the steps to repeat them. Use the same machine, build settings and input for both runs. Tell us your hardware, OS and what you measured.
+
+For the GPUI desktop app, show us where users will notice the difference. For example, export the same recording with the same settings a few times on `main` and on your branch. Share the timings and check that the video and audio still look and sound right. If you only timed one function, say so and explain when Cap calls it.
 
 ## Running Cap
 
