@@ -24,11 +24,14 @@ export function useCapSelection({
 	enabled = true,
 	totalCount,
 	view,
+	hiddenId = null,
 }: {
 	pageIds: readonly Video.VideoId[];
 	enabled?: boolean;
 	totalCount?: number;
 	view?: SelectAllView;
+	/** A Cap the list hides (one still uploading), never part of "Select all". */
+	hiddenId?: Video.VideoId | null;
 }) {
 	const [selected, setSelectedState] = useState<Video.VideoId[]>([]);
 	const [matchingCount, setMatchingCount] = useState<number | null>(null);
@@ -96,8 +99,9 @@ export function useCapSelection({
 		setIsSelectingAll(true);
 		const requestedFrom = selectedRef.current;
 		try {
-			const { ids, truncated } = await listCapIdsInView(view);
+			const { ids: matching, truncated } = await listCapIdsInView(view);
 			if (selectedRef.current !== requestedFrom) return;
+			const ids = matching.filter((id) => id !== hiddenId);
 			setSelectedState(ids);
 			setMatchingCount(ids.length);
 			setMatchingTruncated(truncated);
@@ -106,7 +110,7 @@ export function useCapSelection({
 		} finally {
 			setIsSelectingAll(false);
 		}
-	}, [view]);
+	}, [view, hiddenId]);
 
 	useEffect(() => {
 		if (matchingCount !== null && selected.length !== matchingCount)

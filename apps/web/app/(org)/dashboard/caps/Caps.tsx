@@ -115,12 +115,13 @@ export const Caps = ({
 	const moveLocation = { type: "personal" } as const;
 
 	const [isUploading, uploadingCapId] = useUploadingStatus();
+	const hiddenId =
+		!isArchivedView && isUploading && uploadingCapId
+			? (uploadingCapId as Video.VideoId)
+			: null;
 	const listedVideos = useMemo(
-		() =>
-			!isArchivedView && isUploading && uploadingCapId
-				? data.filter((video) => video.id !== uploadingCapId)
-				: data,
-		[data, isArchivedView, isUploading, uploadingCapId],
+		() => (hiddenId ? data.filter((video) => video.id !== hiddenId) : data),
+		[data, hiddenId],
 	);
 	const leavingCaps = useLeavingCaps(listedVideos);
 	const visibleVideos = leavingCaps.present;
@@ -137,8 +138,11 @@ export const Caps = ({
 	);
 	const selection = useCapSelection({
 		pageIds,
-		totalCount: count,
+		// The Cap still uploading is hidden from the list, so it is not counted
+		// or selected.
+		totalCount: count - (data.length - listedVideos.length),
 		view: selectAllView,
+		hiddenId,
 	});
 	const selectedCaps = selection.selected;
 	const setSelectedCaps = selection.setSelected;
