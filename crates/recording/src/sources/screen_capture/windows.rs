@@ -2,13 +2,16 @@ use crate::{
     AudioFrame, SetupCtx, output_pipeline,
     screen_capture::{
         CropBounds, ScreenCaptureConfig, ScreenCaptureFormat, cadence::FrameCadenceGate,
+        fitted_placement,
     },
 };
+use ::windows::Win32::Foundation::RECT;
 use ::windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Texture2D,
 };
 use ::windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use ::windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use anyhow::anyhow;
 use cap_media_info::{AudioInfo, VideoInfo};
 use cap_timestamp::{PerformanceCounterTimestamp, Timestamp};
@@ -18,7 +21,10 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use scap_ffmpeg::*;
-use scap_targets::{Display, DisplayId, Window, WindowId, bounds::PhysicalSize};
+use scap_targets::{
+    Display, DisplayId, Window, WindowId,
+    bounds::{PhysicalPosition, PhysicalSize},
+};
 use std::{
     sync::{
         Arc, Mutex,
@@ -175,13 +181,60 @@ struct FrameScalerState {
     context: ffmpeg::software::scaling::Context,
     source_width: u32,
     source_height: u32,
+    placement: (u32, u32, u32, u32),
 }
 
 unsafe impl Send for FrameScalerState {}
 
+/// A window resized during the recording is fitted into the video with its
+/// shape kept. It still fills the video when their shapes are only set apart by
+/// the rounding to even sizes, which takes up to 1 px off the window and 1.5 px
+/// off the video.
+fn window_placement(
+    width: u32,
+    height: u32,
+    video_width: u32,
+    video_height: u32,
+) -> (u32, u32, u32, u32) {
+    let within_rounding = |a: u32, b: u32, video_a: u32, video_b: u32| {
+        f64::from(a) * f64::from(video_b) < (f64::from(video_a) + 1.5) * (f64::from(b) + 1.0)
+    };
+    if within_rounding(width, height, video_width, video_height)
+        && within_rounding(height, width, video_height, video_width)
+    {
+        return (video_width, video_height, 0, 0);
+    }
+    fitted_placement(width, height, video_width, video_height)
+}
+
+/// The part of the screen the video covers while it shows `window`: more than
+/// the window itself once a resize leaves black bars around it.
+pub(crate) fn window_frame_bounds(window: CropBounds, video: (u32, u32)) -> CropBounds {
+    let size = window.size();
+    let Some(frame) = even_capture_size(size.width() as i32, size.height() as i32) else {
+        return window;
+    };
+    let (width, height, x, y) = window_placement(
+        frame.width() as u32,
+        frame.height() as u32,
+        video.0,
+        video.1,
+    );
+    let scale_x = frame.width() / f64::from(width);
+    let scale_y = frame.height() / f64::from(height);
+    CropBounds::new(
+        PhysicalPosition::new(
+            window.position().x() - f64::from(x) * scale_x,
+            window.position().y() - f64::from(y) * scale_y,
+        ),
+        PhysicalSize::new(f64::from(video.0) * scale_x, f64::from(video.1) * scale_y),
+    )
+}
+
 struct WindowsFrameScaler {
     target_width: u32,
     target_height: u32,
+    is_window: bool,
     pixel_format: scap_direct3d::PixelFormat,
     d3d_device: ID3D11Device,
     state: Option<FrameScalerState>,
@@ -191,12 +244,14 @@ impl WindowsFrameScaler {
     fn new(
         target_width: u32,
         target_height: u32,
+        is_window: bool,
         pixel_format: scap_direct3d::PixelFormat,
         d3d_device: ID3D11Device,
     ) -> Self {
         Self {
             target_width,
             target_height,
+            is_window,
             pixel_format,
             d3d_device,
             state: None,
@@ -211,36 +266,6 @@ impl WindowsFrameScaler {
     fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
         let src_width = frame.width();
         let src_height = frame.height();
-
-        let needs_reinit = self
-            .state
-            .as_ref()
-            .is_none_or(|s| s.source_width != src_width || s.source_height != src_height);
-
-        if needs_reinit {
-            let src_pixel = match self.pixel_format {
-                scap_direct3d::PixelFormat::R8G8B8A8Unorm => ffmpeg::format::Pixel::RGBA,
-                scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
-            };
-
-            let context = ffmpeg::software::scaling::Context::get(
-                src_pixel,
-                src_width,
-                src_height,
-                src_pixel,
-                self.target_width,
-                self.target_height,
-                ffmpeg::software::scaling::Flags::BILINEAR,
-            )
-            .ok()?;
-
-            self.state = Some(FrameScalerState {
-                context,
-                source_width: src_width,
-                source_height: src_height,
-            });
-        }
-
         let buffer = frame.as_buffer().ok()?;
         let src_data = buffer.data();
         let src_stride = buffer.stride() as usize;
@@ -272,33 +297,8 @@ impl WindowsFrameScaler {
 
         drop(buffer);
 
-        let state = self.state.as_mut()?;
-        let mut dst_frame =
-            allocate_screen_frame(src_pixel, self.target_width, self.target_height).ok()?;
-        state.context.run(&src_frame, &mut dst_frame).ok()?;
-
-        let dst_stride = dst_frame.stride(0);
+        let pixel_data = self.fit_to_video(&src_frame)?;
         let dst_row_length = (self.target_width * 4) as usize;
-        let total_bytes = dst_row_length * self.target_height as usize;
-        let mut pixel_data = Vec::new();
-        pixel_data.try_reserve_exact(total_bytes).ok()?;
-        pixel_data.resize(total_bytes, 0);
-        let dst_data = dst_frame.data(0);
-
-        for row in 0..self.target_height as usize {
-            let s_start = row * dst_stride;
-            let d_start = row * dst_row_length;
-            let copy_len = dst_row_length.min(
-                dst_data
-                    .len()
-                    .saturating_sub(s_start)
-                    .min(pixel_data.len().saturating_sub(d_start)),
-            );
-            if copy_len > 0 {
-                pixel_data[d_start..d_start + copy_len]
-                    .copy_from_slice(&dst_data[s_start..s_start + copy_len]);
-            }
-        }
 
         let dxgi_format = match self.pixel_format {
             scap_direct3d::PixelFormat::R8G8B8A8Unorm => {
@@ -347,6 +347,69 @@ impl WindowsFrameScaler {
             pixel_format: self.pixel_format,
         }))
     }
+
+    fn fit_to_video(&mut self, source: &ffmpeg::frame::Video) -> Option<Vec<u8>> {
+        let (src_width, src_height) = (source.width(), source.height());
+        let needs_reinit = self
+            .state
+            .as_ref()
+            .is_none_or(|s| s.source_width != src_width || s.source_height != src_height);
+
+        if needs_reinit {
+            let placement = if self.is_window {
+                window_placement(src_width, src_height, self.target_width, self.target_height)
+            } else {
+                (self.target_width, self.target_height, 0, 0)
+            };
+            let context = ffmpeg::software::scaling::Context::get(
+                source.format(),
+                src_width,
+                src_height,
+                source.format(),
+                placement.0,
+                placement.1,
+                ffmpeg::software::scaling::Flags::BILINEAR,
+            )
+            .ok()?;
+
+            self.state = Some(FrameScalerState {
+                context,
+                source_width: src_width,
+                source_height: src_height,
+                placement,
+            });
+        }
+
+        let state = self.state.as_mut()?;
+        let (width, height, x, y) = state.placement;
+        let mut dst_frame = allocate_screen_frame(source.format(), width, height).ok()?;
+        state.context.run(source, &mut dst_frame).ok()?;
+
+        let dst_stride = dst_frame.stride(0);
+        let dst_row_length = (self.target_width * 4) as usize;
+        let total_bytes = dst_row_length * self.target_height as usize;
+        let mut pixel_data = Vec::new();
+        pixel_data.try_reserve_exact(total_bytes).ok()?;
+        pixel_data.resize(total_bytes, 0);
+        let dst_data = dst_frame.data(0);
+
+        for row in 0..height as usize {
+            let s_start = row * dst_stride;
+            let d_start = (y as usize + row) * dst_row_length + x as usize * 4;
+            let copy_len = (width as usize * 4).min(
+                dst_data
+                    .len()
+                    .saturating_sub(s_start)
+                    .min(pixel_data.len().saturating_sub(d_start)),
+            );
+            if copy_len > 0 {
+                pixel_data[d_start..d_start + copy_len]
+                    .copy_from_slice(&dst_data[s_start..s_start + copy_len]);
+            }
+        }
+
+        Some(pixel_data)
+    }
 }
 
 pub struct VideoFrame {
@@ -364,16 +427,21 @@ impl output_pipeline::VideoFrame for VideoFrame {
 /// floored to even. WGC delivers the window's frames at the item's size, which
 /// differs from the window rect (invisible resize borders, odd dimensions), so
 /// sizing the output from the rect sends every frame through the CPU scaler.
+/// Windows Server 2022 still counts the borders in the item, but delivers its
+/// frames without them, so there the size of the visible part is used.
 /// The odd row or column is trimmed on the GPU (`Settings::even_dimensions`),
 /// which keeps the frames exactly this size.
 pub fn window_capture_size(window: &WindowId) -> Option<PhysicalSize> {
-    let size = Window::from_id_direct(window)?
-        .raw_handle()
-        .try_as_capture_item()
-        .ok()?
-        .Size()
-        .ok()?;
-    even_capture_size(size.Width, size.Height)
+    let window = Window::from_id_direct(window)?;
+    let window = window.raw_handle();
+    let item = window.try_as_capture_item().ok()?.Size().ok()?;
+    let mut rect = RECT::default();
+    let is_rect = unsafe { GetWindowRect(window.inner(), &mut rect) }.is_ok()
+        && (item.Width, item.Height) == (rect.right - rect.left, rect.bottom - rect.top);
+    match window.physical_size().filter(|_| is_rect) {
+        Some(visible) => even_capture_size(visible.width() as i32, visible.height() as i32),
+        None => even_capture_size(item.Width, item.Height),
+    }
 }
 
 // Windows Graphics Capture refuses any refresh that lands sooner than
@@ -1076,6 +1144,7 @@ impl output_pipeline::VideoSource for VideoSource {
         let frame_scaler = Arc::new(Mutex::new(WindowsFrameScaler::new(
             expected_width,
             expected_height,
+            window_id.is_some(),
             Direct3DCapture::PIXEL_FORMAT,
             d3d_device.clone(),
         )));
@@ -2515,6 +2584,74 @@ mod capture_target_tests {
     }
 
     #[test]
+    fn a_window_recording_leaves_out_the_invisible_borders() {
+        use ::windows::{
+            Win32::UI::{
+                HiDpi::{PROCESS_PER_MONITOR_DPI_AWARE, SetProcessDpiAwareness},
+                WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, ShowWindow, WINDOW_EX_STYLE,
+                    WS_OVERLAPPEDWINDOW,
+                },
+            },
+            core::w,
+        };
+
+        // In a process of its own: the DPI awareness has to be set before anything
+        // that depends on it, and other tests open windows too.
+        const KEY: &str = "CAP_TEST_WINDOW_CAPTURE_SIZE";
+        if std::env::var_os(KEY).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sources::screen_capture::windows::capture_target_tests::a_window_recording_leaves_out_the_invisible_borders",
+                    "--nocapture",
+                ])
+                .env(KEY, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("window size checked"),
+                "{output:?}"
+            );
+            return;
+        }
+
+        let hwnd = unsafe {
+            SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE).expect("set the DPI awareness");
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Cap window size test"),
+                WS_OVERLAPPEDWINDOW,
+                100,
+                100,
+                801,
+                601,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create a window");
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        let window: WindowId = (hwnd.0 as usize).to_string().parse().unwrap();
+        let visible = Window::from_id_direct(&window)
+            .and_then(|window| window.raw_handle().physical_size())
+            .expect("the visible size");
+        let size = window_capture_size(&window).expect("size");
+        unsafe { DestroyWindow(hwnd) }.expect("close the window");
+
+        assert!(visible.width() < 801.0 && visible.height() < 601.0);
+        assert_eq!(
+            Some(size),
+            even_capture_size(visible.width() as i32, visible.height() as i32)
+        );
+        println!("window size checked");
+    }
+
+    #[test]
     fn a_window_target_captures_the_window_rather_than_a_crop_of_the_display() {
         let window: WindowId = "1234".parse().unwrap();
         assert!(crop_for_target(Some(&window), Some(bounds())).is_none());
@@ -2536,6 +2673,7 @@ mod frame_scaler_tests {
         },
         core::{IUnknown, Interface},
     };
+    use std::ops::Range;
 
     fn warp_device() -> ID3D11Device {
         let mut device = None;
@@ -2556,12 +2694,96 @@ mod frame_scaler_tests {
         device.expect("WARP device")
     }
 
+    /// The columns and rows a white frame fills in the video, along its middle.
+    fn filled(
+        is_window: bool,
+        frame: (u32, u32),
+        video: (u32, u32),
+    ) -> (Range<usize>, Range<usize>) {
+        let pixel_format = Direct3DCapture::PIXEL_FORMAT;
+        let mut frame = ffmpeg::frame::Video::new(pixel_format.as_ffmpeg(), frame.0, frame.1);
+        frame.data_mut(0).fill(255);
+        let mut scaler =
+            WindowsFrameScaler::new(video.0, video.1, is_window, pixel_format, warp_device());
+        let pixels = scaler.fit_to_video(&frame).expect("a scaled frame");
+        let (width, height) = (video.0 as usize, video.1 as usize);
+        assert_eq!(pixels.len(), width * height * 4);
+        let white = |x: usize, y: usize| pixels[(y * width + x) * 4] == 255;
+        let span = |white: Vec<usize>| white[0]..white[0] + white.len();
+        (
+            span((0..width).filter(|x| white(*x, height / 2)).collect()),
+            span((0..height).filter(|y| white(width / 2, *y)).collect()),
+        )
+    }
+
+    #[test]
+    fn a_window_resized_during_a_recording_keeps_its_shape() {
+        for (window, video, placed) in [
+            ((900, 540), (540, 900), (0..540, 288..612)),
+            ((200, 400), (200, 200), (50..150, 0..200)),
+            ((800, 98), (800, 100), (0..800, 1..99)),
+        ] {
+            assert_eq!(filled(true, window, video), placed);
+        }
+    }
+
+    #[test]
+    fn a_window_of_the_videos_shape_fills_it_despite_rounding() {
+        for (window, video) in [
+            ((3840, 2160), (1920, 1080)),
+            ((2558, 1438), (1920, 1078)),
+            ((2560, 206), (1920, 154)),
+            ((400, 224), (1920, 1080)),
+        ] {
+            assert_eq!(
+                filled(true, window, video),
+                (0..video.0 as usize, 0..video.1 as usize)
+            );
+        }
+    }
+
+    #[test]
+    fn a_display_that_changes_resolution_fills_the_video() {
+        assert_eq!(filled(false, (1440, 900), (1920, 1080)), (0..1920, 0..1080));
+    }
+
+    #[test]
+    fn the_pointer_is_placed_where_the_video_shows_the_window() {
+        for (window, video) in [
+            ((540, 900), (540, 900)),
+            ((900, 540), (540, 900)),
+            ((201, 401), (200, 200)),
+            ((400, 225), (1920, 1080)),
+        ] {
+            let captured = (window.0 & !1, window.1 & !1);
+            let (columns, rows) = filled(true, captured, video);
+            let frame = window_frame_bounds(
+                CropBounds::new(
+                    PhysicalPosition::new(120.0, 80.0),
+                    PhysicalSize::new(f64::from(window.0), f64::from(window.1)),
+                ),
+                video,
+            );
+            let in_video = |x: u32, y: u32| {
+                let x = (f64::from(120 + x) - frame.position().x()) / frame.size().width();
+                let y = (f64::from(80 + y) - frame.position().y()) / frame.size().height();
+                (
+                    (x * f64::from(video.0)).round() as usize,
+                    (y * f64::from(video.1)).round() as usize,
+                )
+            };
+            assert_eq!(in_video(0, 0), (columns.start, rows.start));
+            assert_eq!(in_video(captured.0, captured.1), (columns.end, rows.end));
+        }
+    }
+
     #[test]
     fn scaled_frames_are_created_on_the_recreated_device() {
         let recreated = warp_device();
         let scaler = Arc::new(Mutex::new(WindowsFrameScaler::new(
             64,
             36,
+            false,
             Direct3DCapture::PIXEL_FORMAT,
             warp_device(),
         )));

@@ -156,12 +156,19 @@ fn macos_window_crop(
 fn windows_window_crop(
     window: &scap_targets::WindowId,
     display: &scap_targets::Display,
+    frame_size: Option<(u32, u32)>,
 ) -> Option<CursorCropBounds> {
+    use crate::sources::screen_capture::window_frame_bounds;
+
     let window_bounds = scap_targets::Window::from_id_direct(window)?
         .raw_handle()
         .physical_bounds()?;
+    let frame = match frame_size {
+        Some(size) => window_frame_bounds(window_bounds, size),
+        None => window_bounds,
+    };
     let display_bounds = display.raw_handle().physical_bounds()?;
-    Some(window_crop_on_display(window_bounds, display_bounds))
+    Some(window_crop_on_display(frame, display_bounds))
 }
 
 #[cfg(windows)]
@@ -961,7 +968,7 @@ pub fn spawn_cursor_recorder(
             let window_crop = target
                 .window
                 .as_ref()
-                .and_then(|window| windows_window_crop(window, &display));
+                .and_then(|window| windows_window_crop(window, &display, target.frame_size));
             #[cfg(target_os = "macos")]
             let window_crop = target
                 .window

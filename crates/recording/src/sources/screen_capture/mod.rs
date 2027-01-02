@@ -351,6 +351,27 @@ fn constrain_capture_size(size: PhysicalSize, max_size: Option<(u32, u32)>) -> P
     PhysicalSize::new(constrained_width as f64, constrained_height as f64)
 }
 
+#[cfg(any(target_os = "linux", windows))]
+fn fitted_placement(
+    width: u32,
+    height: u32,
+    video_width: u32,
+    video_height: u32,
+) -> (u32, u32, u32, u32) {
+    let scale = (f64::from(video_width) / f64::from(width.max(1)))
+        .min(f64::from(video_height) / f64::from(height.max(1)));
+    let fit = |value: u32, limit: u32| {
+        (((f64::from(value) * scale).round() as u32).min(limit) & !1).max(2)
+    };
+    let (fit_width, fit_height) = (fit(width, video_width), fit(height, video_height));
+    (
+        fit_width,
+        fit_height,
+        (video_width - fit_width) / 2,
+        (video_height - fit_height) / 2,
+    )
+}
+
 impl<T: ScreenCaptureFormat> std::fmt::Debug for ScreenCaptureConfig<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScreenCaptureSource")
