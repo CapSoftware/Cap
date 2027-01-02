@@ -44,6 +44,9 @@ fn starter_helpers_keep_their_contract() {
     assert_eq!(normalize_word("Um,"), "um");
     assert_eq!(normalize_word("\"Don't!\""), "don't");
     assert_eq!(normalize_word("..."), "");
+    for text in ["", "?!", "’", "'", "📢", "İ", "１２", "…世界。", "  hi!"] {
+        assert_eq!(has_word_content(text), !normalize_word(text).is_empty());
+    }
     assert!(is_hesitation_filler("Uh."));
     assert!(is_hesitation_filler("hmm"));
     assert!(!is_hesitation_filler("ummmm"));

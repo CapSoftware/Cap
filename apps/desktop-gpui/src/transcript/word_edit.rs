@@ -1,14 +1,10 @@
 use cap_project::caption_words::caption_text_from_words;
-use cap_project::disfluency::normalize_word;
+use cap_project::disfluency::has_word_content as is_spoken;
 use cap_project::{CaptionWord, CaptionsData};
 
 use super::model::{Word, word_sources};
 
 pub(crate) const LOCATE_WINDOW: f64 = 1.0;
-
-fn is_spoken(text: &str) -> bool {
-    !normalize_word(text).is_empty()
-}
 
 /// Rewrites transcript word `word` as `text` in the source-time captions.
 ///
@@ -19,8 +15,7 @@ fn is_spoken(text: &str) -> bool {
 /// span evenly. Empty text drops the word from the captions only: the video is
 /// never cut by an edit. `false` when nothing changed.
 pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> bool {
-    let (words, sources) = word_sources(captions);
-    let (Some(current), Some(members)) = (words.get(word), sources.get(word)) else {
+    let Some((current, members)) = word_sources(captions, word) else {
         return false;
     };
     let tokens: Vec<&str> = text.split_whitespace().collect();
@@ -39,9 +34,9 @@ pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> boo
     let end = spoken.iter().fold(start, |end, span| end.max(span.1));
     let replacements = retime(&tokens, &spoken, start, end);
 
-    let mut removing = members.clone();
-    removing.sort_unstable();
     let (head_segment, head_index) = members[0];
+    let mut removing = members;
+    removing.sort_unstable();
     let insert_at = head_index
         - removing
             .iter()

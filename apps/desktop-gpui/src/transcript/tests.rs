@@ -2316,6 +2316,76 @@ fn correcting_a_word_keeps_its_timing_and_reaches_the_rendered_captions() {
 }
 
 #[test]
+fn editing_a_sorted_word_replaces_only_its_folded_sources() {
+    let mut data = captions(&[
+        ("…", 0.0, 0.2),
+        ("Later", 2.0, 2.2),
+        (" ", 0.3, 0.4),
+        ("’tis", 0.5, 0.6),
+        (" it ", 1.0, 1.1),
+        ("'s", 1.0, 1.3),
+        ("!", 1.0, 1.8),
+        ("next", 1.0, 1.4),
+        ("invalid", f64::NAN, 2.0),
+    ]);
+    let before = flatten_words(&data);
+    assert_eq!(before.len(), 4);
+    assert_eq!(before[0].text, "’tis");
+    assert_eq!(before[1].text, "it's!");
+    assert_eq!(before[1].end, f64::from(1.3f32));
+
+    assert!(!super::word_edit::replace_word(&mut data, 1, "it's!"));
+    assert!(!super::word_edit::replace_word(&mut data, 4, "missing"));
+    assert!(super::word_edit::replace_word(&mut data, 1, "done"));
+    let mut expected = before;
+    expected[1].text = "done".into();
+    assert_eq!(flatten_words(&data), expected);
+    assert_eq!(data.segments[0].text, "… Later’tis done");
+    assert_eq!(data.segments[1].text, "next invalid");
+}
+
+#[test]
+fn punctuation_without_a_spoken_word_has_no_editable_sources() {
+    let mut data = captions(&[("!", 0.0, 0.2), ("🔥", 0.2, 0.4), ("…", 0.4, 0.6)]);
+    assert!(flatten_words(&data).is_empty());
+    assert!(!super::word_edit::replace_word(&mut data, 0, "hello"));
+}
+
+#[test]
+#[ignore = "performance benchmark"]
+fn bench_transcript_word_edit() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let phrase = [
+        "Right,", "so", "the", "audio", "and", "the", "video", "stay", "in", "sync", ".",
+    ];
+    for repeats in [100, 1000, 3000] {
+        let words = spoken(&phrase.repeat(repeats));
+        let mut data = captions(&borrowed(&words));
+        let middle = repeats * 5;
+        let mut samples = Vec::new();
+        for iteration in 0..25 {
+            let text = if iteration % 2 == 0 {
+                "Okay,"
+            } else {
+                "Right,"
+            };
+            let start = Instant::now();
+            assert!(super::word_edit::replace_word(
+                black_box(&mut data),
+                middle,
+                text
+            ));
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        eprintln!("{} words, median edit {:?}", repeats * 10, samples[12]);
+        assert_eq!(flatten_words(&data)[middle].text, "Okay,");
+    }
+}
+
+#[test]
 fn a_word_with_attached_punctuation_is_replaced_whole_and_keeps_its_span() {
     let durations = [5.0];
     let mut project = project(

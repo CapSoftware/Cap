@@ -6,6 +6,10 @@ fn trim_word(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
 }
 
+pub fn has_word_content(text: &str) -> bool {
+    !trim_word(text).is_empty()
+}
+
 pub fn normalize_word(text: &str) -> String {
     trim_word(text).to_lowercase()
 }
