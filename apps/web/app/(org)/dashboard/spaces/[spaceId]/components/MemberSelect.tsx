@@ -41,6 +41,7 @@ interface MemberSelectProps {
 	disabled?: boolean;
 	className?: string;
 	selected: TagOption[];
+	options?: TagOption[];
 	onSelect: (selected: TagOption[]) => void;
 	canManageMembers?: boolean;
 	showEmptyIfNoMembers?: boolean;
@@ -54,6 +55,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 			className = "",
 			placeholder = "Add Member...",
 			selected = [],
+			options,
 			onSelect,
 			canManageMembers,
 			showEmptyIfNoMembers = false,
@@ -67,29 +69,26 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 		const containerRef = useRef<HTMLDivElement>(null);
 		const triggerWidth = useRef<number>(0);
 		const triggerRef = useRef<HTMLDivElement>(null);
-		const { activeOrganization } = useDashboardContext();
+		const { activeOrganization, user } = useDashboardContext();
 
-		// Generate options from organization members if no external options provided
-		const { user } = useDashboardContext();
+		const availableMembers = options
+			? options.filter((m) => m.value !== user?.id)
+			: activeOrganization?.members
+					.filter((m) => m.user?.id !== user?.id)
+					.map((m) => {
+						const member = m as unknown as OrganizationMember;
+						const userObj = member.user;
+						return {
+							value: userObj.id,
+							label: userObj.name || userObj.email,
+							image: userObj.image || undefined,
+						};
+					});
 
-		const trueActiveOrgMembers = activeOrganization?.members.filter(
-			(m) => m.user?.id !== user?.id,
-		);
-
-		// Only show members that can be added (not already selected and not the current user)
 		const orgMemberOptions =
-			trueActiveOrgMembers
-				?.filter((m) => !selected.some((s) => s.value === m.user?.id))
-				.map((m) => {
-					// Cast to our known type for proper type safety
-					const member = m as unknown as OrganizationMember;
-					const userObj = member.user;
-					return {
-						value: userObj.id,
-						label: userObj.name || userObj.email,
-						image: userObj.image || undefined,
-					};
-				}) || [];
+			availableMembers?.filter(
+				(m) => !selected.some((s) => s.value === m.value),
+			) || [];
 
 		useEffect(() => {
 			if (triggerRef.current) {
@@ -119,7 +118,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				aria-disabled={disabled}
 				{...props}
 			>
-				{!showEmptyIfNoMembers && trueActiveOrgMembers?.length === 0 && (
+				{!showEmptyIfNoMembers && availableMembers?.length === 0 && (
 					<EmptyMessage
 						message="No members in your organization"
 						showUpgradeButton={true}
@@ -128,7 +127,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				)}
 
 				{/* Empty state when no members in organization */}
-				{showEmptyIfNoMembers && trueActiveOrgMembers?.length === 0 && (
+				{showEmptyIfNoMembers && availableMembers?.length === 0 && (
 					<div className="py-3">
 						<EmptyMessage
 							message="No members in your organization"
@@ -140,8 +139,8 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 
 				{/* Empty state when no members added to space */}
 				{showEmptyIfNoMembers &&
-					trueActiveOrgMembers &&
-					trueActiveOrgMembers.length > 0 &&
+					availableMembers &&
+					availableMembers.length > 0 &&
 					selected.length === 0 && (
 						<EmptyMessage
 							message="No members have been added to this space"
