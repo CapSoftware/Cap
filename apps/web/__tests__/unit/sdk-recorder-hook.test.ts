@@ -68,6 +68,7 @@ const initial: RecorderOptions = {
 let root: Root;
 let container: HTMLDivElement;
 let tracks: Track[];
+let failPart: boolean;
 let now: number;
 let intervals: Map<number, () => void>;
 const render = async (options = initial) => {
@@ -78,10 +79,11 @@ beforeEach(() => {
 	current = undefined;
 	tracks = [];
 	now = 1000;
+	failPart = false;
 	intervals = new Map();
 	let nextInterval = 0;
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-	vi.spyOn(Date, "now").mockImplementation(() => now);
+	vi.spyOn(performance, "now").mockImplementation(() => now);
 	vi.stubGlobal("setInterval", (callback: () => void) => {
 		const id = ++nextInterval;
 		intervals.set(id, callback);
@@ -102,6 +104,8 @@ beforeEach(() => {
 	});
 	createUpload.mockClear();
 	vi.stubGlobal("fetch", async (url: string) => {
+		if (failPart && url === "https://storage.test/part")
+			return new Response(null, { status: 500 });
 		if (url.endsWith("/initiate")) return Response.json({ uploadId: "upload" });
 		if (url.endsWith("/presign-part"))
 			return Response.json({
@@ -129,6 +133,43 @@ const start = async () => {
 };
 
 describe("SDK React recorder ownership", () => {
+	it("does not start a microphone-only take when camera access fails", async () => {
+		const denied = new DOMException("Camera access denied", "NotAllowedError");
+		const capture = vi
+			.spyOn(navigator.mediaDevices, "getUserMedia")
+			.mockRejectedValueOnce(denied);
+		await render({ createUpload, mode: "camera" });
+
+		await act(async () => {
+			await expect(value().start()).rejects.toBe(denied);
+		});
+		expect(value().phase).toBe("error");
+		expect(capture).toHaveBeenCalledOnce();
+
+		await start();
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
+	});
+
+	it("records only the microphone when the camera is switched off on purpose", async () => {
+		await render({ createUpload, mode: "camera", camera: { enabled: false } });
+		await start();
+
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["audio"]);
+	});
+
+	it("keeps recording the screen when the webcam is missing", async () => {
+		vi.spyOn(navigator.mediaDevices, "getUserMedia").mockRejectedValueOnce(
+			new DOMException("Camera not found", "NotFoundError"),
+		);
+		await render({ createUpload, mode: "fullscreen" });
+		await start();
+
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
+	});
+
 	it.each([
 		["server", { apiBase: "https://other.cap.test" }],
 		["camera", { camera: { enabled: true, deviceId: "second-camera" } }],
@@ -165,6 +206,45 @@ describe("SDK React recorder ownership", () => {
 		expect(value().phase).toBe("idle");
 		expect(value().videoId).toBeNull();
 		expect(value().durationMs).toBe(0);
+	});
+
+	it("clears the previous result when the next recording asks for permission", async () => {
+		await render();
+		await start();
+		await act(async () => {
+			await value().stop();
+		});
+		expect(value().phase).toBe("complete");
+		expect(value().videoId).toBe("first-video");
+		expect(value().durationMs).toBe(2000);
+		await start();
+		expect(value().phase).toBe("recording");
+		expect(value().videoId).toBeNull();
+		expect(value().durationMs).toBe(0);
+		now = 4500;
+		await act(async () => {
+			for (const interval of intervals.values()) interval();
+		});
+		expect(value().durationMs).toBe(1500);
+	});
+
+	it("does not publish the video id of a failed part", async () => {
+		await render();
+		await start();
+		failPart = true;
+		await act(async () => {
+			await expect(value().stop()).rejects.toThrow("Failed to upload part 1");
+		});
+		expect(value().phase).toBe("error");
+		expect(value().videoId).toBeNull();
+		failPart = false;
+		await act(async () => value().start());
+		expect(value().durationMs).toBe(0);
+		expect(value().videoId).toBeNull();
+		await act(async () => {
+			await value().stop();
+		});
+		expect(value().videoId).toBe("first-video");
 	});
 
 	it("retains the same capture across equivalent rerenders and limit-only changes", async () => {

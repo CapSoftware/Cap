@@ -25,6 +25,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import * as z from "zod";
+import { createSpace } from "@/actions/organization/create-space";
 import { updateSpace } from "@/actions/organization/update-space";
 import { FileInput } from "@/components/FileInput";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
@@ -32,7 +33,6 @@ import { useDashboardContext } from "../../Contexts";
 import type { OrganizationSettings } from "../../dashboard-data";
 import { MemberSelect } from "../../spaces/[spaceId]/components/MemberSelect";
 import { PublicCollectionField } from "../PublicCollectionField";
-import { createSpace } from "./server";
 
 interface SpaceDialogProps {
 	open: boolean;
@@ -79,6 +79,7 @@ const SpaceDialog = ({
 				<div className="px-6 py-5 max-h-[70vh] overflow-y-auto">
 					<NewSpaceForm
 						formRef={formRef}
+						isSubmitting={isSubmitting}
 						setCreateLoading={setIsSubmitting}
 						onSpaceCreated={onSpaceUpdated || onClose}
 						onNameChange={setSpaceName}
@@ -114,6 +115,7 @@ const SpaceDialog = ({
 export interface NewSpaceFormProps {
 	onSpaceCreated: () => void;
 	formRef?: React.RefObject<HTMLFormElement | null>;
+	isSubmitting?: boolean;
 	setCreateLoading?: React.Dispatch<React.SetStateAction<boolean>>;
 	onNameChange?: (name: string) => void;
 	edit?: boolean;
@@ -131,10 +133,12 @@ export interface NewSpaceFormProps {
 const formSchema = z.object({
 	name: z
 		.string()
-		.min(1, "Space name is required")
-		.max(25, "Space name must be at most 25 characters"),
+		.max(25, "Space name must be at most 25 characters")
+		.refine((name) => name.trim().length > 0, "Space name is required"),
 	members: z.array(z.string()).optional(),
 });
+
+const MAX_ICON_BYTES = 1024 * 1024;
 
 const defaultSettings: OrganizationSettings = {
 	disableComments: false,
@@ -257,18 +261,6 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 	};
 
 	const handleFileChange = (file: File | null) => {
-		if (file) {
-			// Validate file size (1MB = 1024 * 1024 bytes)
-			if (file.size > 1024 * 1024) {
-				toast.error("File size must be less than 1MB");
-				return;
-			}
-			// Validate file type
-			if (!file.type.startsWith("image/")) {
-				toast.error("File must be an image");
-				return;
-			}
-		}
 		setSelectedFile(file);
 	};
 
@@ -278,6 +270,7 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 				className="space-y-4"
 				ref={props.formRef}
 				onSubmit={form.handleSubmit(async (values) => {
+					if (props.isSubmitting) return;
 					try {
 						if (selectedFile) {
 							setIsUploading(true);
@@ -410,6 +403,7 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 										name="icon"
 										initialPreviewUrl={space?.iconUrl || null}
 										notDraggingClassName="hover:bg-gray-3"
+										maxFileSizeBytes={MAX_ICON_BYTES}
 										onChange={handleFileChange}
 										disabled={isUploading}
 										isLoading={isUploading}
@@ -443,9 +437,21 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 														label: m.user.name || m.user.email,
 														image: m.user.image ?? undefined,
 													}))}
-												onSelect={(selected) =>
-													field.onChange(selected.map((opt) => opt.value))
-												}
+												onSelect={(selected) => {
+													// Members outside the active organization are not
+													// listed here, so a change must not drop them.
+													const listed = new Set<string>(
+														(activeOrganization?.members ?? []).map(
+															(m) => m.user.id,
+														),
+													);
+													field.onChange([
+														...(field.value ?? []).filter(
+															(id) => !listed.has(id),
+														),
+														...selected.map((opt) => opt.value),
+													]);
+												}}
 											/>
 										</FormControl>
 									)}

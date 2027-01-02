@@ -24,6 +24,5 @@ export * from "./components/Pagination";
 export * from "./components/Popover";
 export * from "./components/Select";
 export * from "./components/SkeletonPage";
-export * from "./components/SkeletonRows";
 export * from "./components/Switch";
 export * from "./components/Table";

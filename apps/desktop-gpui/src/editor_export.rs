@@ -382,6 +382,13 @@ fn screen_enhancement(enhance: bool) -> cap_project::ScreenEnhancement {
     }
 }
 
+/// The newest progress, and whether the sender is gone. The sender is looked
+/// at first, so what it sent just before it left is still read.
+pub(crate) fn latest_progress<T>(progress: &flume::Receiver<T>) -> (Option<T>, bool) {
+    let ended = progress.is_disconnected();
+    (progress.try_iter().last(), ended)
+}
+
 pub struct ExportUi {
     pub destination: ExportDestination,
     pub format: ExportFormatKind,
@@ -443,6 +450,11 @@ pub struct ExportUi {
     /// exporting sound once does not change what the next video export
     /// opens with.
     saved_format: ExportFormatKind,
+    /// The settings saved before a transparent background forced the page's
+    /// own. They stay what is saved until the user makes a choice, so
+    /// looking at one transparent project does not change every project's
+    /// defaults.
+    limited: Option<ExportPrefs>,
 }
 
 /// What the project renders from: its output size before any export scaling
@@ -502,7 +514,11 @@ impl ExportUi {
         }
         if let Some(org) = organizations.first() {
             self.organization_id = Some(org.id.clone());
-            self.persist();
+            // Signing in is not a choice on the page.
+            if let Some(saved) = self.limited.as_mut() {
+                saved.organization_id.clone_from(&self.organization_id);
+            }
+            self.save();
         }
     }
 
@@ -604,6 +620,23 @@ impl ExportUi {
                 _ => AudioExportFormat::Mp3,
             },
             saved_format: ExportFormatKind::from_slug(&prefs.format),
+            limited: None,
+        }
+    }
+
+    /// A transparent background only exports as a GIF to a file, at most
+    /// 1080p.
+    fn limit_to_transparent(&mut self) {
+        if !self.format.writes_video() {
+            return;
+        }
+        self.limited = Some(self.preferences());
+        self.format = ExportFormatKind::Gif;
+        if self.resolution == ExportResolution::P4k {
+            self.resolution = ExportResolution::P1080;
+        }
+        if self.destination == ExportDestination::Link {
+            self.set_destination(ExportDestination::File);
         }
     }
 
@@ -676,7 +709,14 @@ impl ExportUi {
         Self::load().set_enhance_quality(on);
     }
 
+    /// Every save after a choice on the page: from then on the page's own
+    /// settings are what is saved.
     fn persist(&mut self) {
+        self.limited = None;
+        self.save();
+    }
+
+    fn save(&mut self) {
         self.remember_video_format();
         let prefs = self.preferences();
         store::update(|state| state.export = Some(prefs));
@@ -711,6 +751,9 @@ impl ExportUi {
     }
 
     fn preferences(&self) -> ExportPrefs {
+        if let Some(saved) = &self.limited {
+            return saved.clone();
+        }
         let (file_quality, link_quality) = if self.destination == ExportDestination::Link {
             (self.other_quality, self.quality())
         } else {
@@ -856,6 +899,14 @@ fn format_duration(seconds: f64) -> String {
     } else {
         format!("{minutes}:{secs:02}")
     }
+}
+
+/// An empty list means it has not loaded yet, so the saved choice stands.
+fn link_organization(saved: Option<&str>, organizations: &[String]) -> Option<String> {
+    if organizations.is_empty() {
+        return saved.map(str::to_string);
+    }
+    crate::recordings_overlay::share_organization(saved, organizations)
 }
 
 pub(crate) fn export_file_name(pretty_name: &str, extension: &str) -> String {
@@ -1017,14 +1068,8 @@ impl EditorWindow {
         if !formats.contains(&ui.format) {
             ui.format = formats.first().copied().unwrap_or(ExportFormatKind::Mp4);
         }
-        if has_transparent_background(&self.project) && ui.format.writes_video() {
-            ui.format = ExportFormatKind::Gif;
-            if ui.resolution == ExportResolution::P4k {
-                ui.resolution = ExportResolution::P1080;
-            }
-            if ui.destination == ExportDestination::Link {
-                ui.set_destination(ExportDestination::File);
-            }
+        if has_transparent_background(&self.project) {
+            ui.limit_to_transparent();
         }
         if (ui.cursor_only || !ui.format.writes_video())
             && ui.destination == ExportDestination::Link
@@ -1049,7 +1094,7 @@ impl EditorWindow {
             if let Some(image) = ui.preview.take() {
                 let _ = window.drop_image(image);
             }
-            ui.persist();
+            ui.save();
         }
         self.export = None;
         cx.notify();
@@ -1525,10 +1570,7 @@ impl EditorWindow {
             });
 
             loop {
-                let mut latest: Option<(u32, u32)> = None;
-                while let Ok((rendered, total)) = progress_rx.try_recv() {
-                    latest = Some((rendered, total));
-                }
+                let (latest, ended) = latest_progress(&progress_rx);
                 if let Some((rendered, total)) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
@@ -1539,7 +1581,7 @@ impl EditorWindow {
                         cx.notify();
                     });
                 }
-                if progress_rx.is_disconnected() {
+                if ended {
                     break;
                 }
                 cx.background_executor()
@@ -1736,7 +1778,7 @@ impl EditorWindow {
             });
 
             loop {
-                let latest = progress_rx.try_iter().last();
+                let (latest, ended) = latest_progress(&progress_rx);
                 if let Some(progress) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
@@ -1747,7 +1789,7 @@ impl EditorWindow {
                         cx.notify();
                     });
                 }
-                if progress_rx.is_disconnected() {
+                if ended {
                     break;
                 }
                 cx.background_executor()
@@ -1919,7 +1961,7 @@ impl EditorWindow {
             });
 
             loop {
-                let latest = progress_rx.try_iter().last();
+                let (latest, ended) = latest_progress(&progress_rx);
                 if let Some(progress) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
@@ -1930,7 +1972,7 @@ impl EditorWindow {
                         cx.notify();
                     });
                 }
-                if progress_rx.is_disconnected() {
+                if ended {
                     break;
                 }
                 cx.background_executor()
@@ -2187,12 +2229,12 @@ impl EditorWindow {
         let project_path = self.project_path.clone();
         let mut project = self.project.clone();
         project.screen_enhancement = screen_enhancement(ui.enhance_quality);
-        let organization_id = ui.organization_id.clone().or_else(|| {
-            store::auth_snapshot()
-                .organizations
-                .first()
-                .map(|org| org.id.clone())
-        });
+        let organizations: Vec<String> = store::auth_snapshot()
+            .organizations
+            .into_iter()
+            .map(|org| org.id)
+            .collect();
+        let organization_id = link_organization(ui.organization_id.as_deref(), &organizations);
         ui.cancel = Arc::new(AtomicBool::new(false));
         let cancel = ui.cancel.clone();
         ui.phase = ExportPhase::Starting;
@@ -2266,10 +2308,7 @@ impl EditorWindow {
             });
 
             loop {
-                let mut latest: Option<(u32, u32)> = None;
-                while let Ok((rendered, total)) = progress_rx.try_recv() {
-                    latest = Some((rendered, total));
-                }
+                let (latest, ended) = latest_progress(&progress_rx);
                 if let Some((rendered, total)) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
@@ -2280,7 +2319,7 @@ impl EditorWindow {
                         cx.notify();
                     });
                 }
-                if progress_rx.is_disconnected() {
+                if ended {
                     break;
                 }
                 cx.background_executor()
@@ -2315,10 +2354,7 @@ impl EditorWindow {
                     });
 
                     loop {
-                        let mut latest: Option<f64> = None;
-                        while let Ok(progress) = upload_rx.try_recv() {
-                            latest = Some(progress);
-                        }
+                        let (latest, ended) = latest_progress(&upload_rx);
                         if let Some(progress) = latest {
                             let _ = this.update(cx, |this, cx| {
                                 if let Some(ui) = this.export.as_mut() {
@@ -2328,7 +2364,7 @@ impl EditorWindow {
                                 cx.notify();
                             });
                         }
-                        if upload_rx.is_disconnected() {
+                        if ended {
                             break;
                         }
                         cx.background_executor()
@@ -4240,6 +4276,8 @@ impl EditorWindow {
         let editor = theme.editor;
         let fraction = if ui.phase == ExportPhase::Uploading {
             Some(ui.upload_progress.clamp(0.0, 1.0))
+        } else if ui.phase == ExportPhase::Done {
+            Some(1.0)
         } else if ui.total_frames == 0 {
             None
         } else {
@@ -5163,6 +5201,61 @@ mod tests {
     }
 
     #[test]
+    fn the_last_export_progress_is_read_after_the_sender_has_left() {
+        let (sender, receiver) = flume::unbounded();
+        sender.send((99, 100)).unwrap();
+        assert_eq!(super::latest_progress(&receiver), (Some((99, 100)), false));
+        assert_eq!(super::latest_progress(&receiver), (None, false));
+        sender.send((100, 100)).unwrap();
+        drop(sender);
+        assert_eq!(super::latest_progress(&receiver), (Some((100, 100)), true));
+    }
+
+    #[test]
+    fn an_export_that_ends_between_two_looks_keeps_its_last_progress() {
+        for _ in 0..2000 {
+            let (sender, receiver) = flume::unbounded();
+            let export = std::thread::spawn(move || {
+                for rendered in 1..=100 {
+                    sender.send(rendered).unwrap();
+                }
+            });
+            let mut shown = 0;
+            loop {
+                let (latest, ended) = super::latest_progress(&receiver);
+                shown = latest.unwrap_or(shown);
+                if ended {
+                    break;
+                }
+            }
+            export.join().unwrap();
+            assert_eq!(shown, 100);
+        }
+    }
+
+    #[test]
+    fn a_link_goes_to_the_saved_organization_only_while_it_is_still_yours() {
+        let orgs = vec!["first".to_string(), "second".to_string()];
+        assert_eq!(
+            super::link_organization(Some("second"), &orgs).as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            super::link_organization(Some("gone"), &orgs).as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            super::link_organization(None, &orgs).as_deref(),
+            Some("first")
+        );
+        assert_eq!(super::link_organization(None, &[]), None);
+        assert_eq!(
+            super::link_organization(Some("saved"), &[]).as_deref(),
+            Some("saved")
+        );
+    }
+
+    #[test]
     fn force_ffmpeg_row_is_offered_on_macos_and_windows_only() {
         let expected = if cfg!(target_os = "macos") {
             Some("Skip hardware decoder (auto-fallback enabled)")
@@ -5559,6 +5652,37 @@ mod tests {
         };
         normalize_export_options(&mut reopened, false);
         assert_eq!(chosen(&reopened), (ExportResolution::P4k, 60));
+    }
+
+    #[test]
+    fn a_transparent_project_keeps_the_saved_export_settings_until_a_choice() {
+        let saved = ExportPrefs {
+            format: "Mp4".into(),
+            export_to: "link".into(),
+            resolution: "4K".into(),
+            fps: 60,
+            ..prefs()
+        };
+        let mut ui = ExportUi::from_preferences(saved.clone());
+        let before = ui.preferences();
+        ui.limit_to_transparent();
+        assert_eq!(ui.format, ExportFormatKind::Gif);
+        assert_eq!(ui.destination, ExportDestination::File);
+        assert_eq!(ui.resolution, ExportResolution::P1080);
+        ui.fps = 15;
+        assert_eq!(ui.preferences(), before);
+
+        ui.choose_resolution(ExportResolution::P720);
+        ui.limited = None;
+        let chosen = ui.preferences();
+        assert_eq!(
+            (
+                chosen.format.as_str(),
+                chosen.export_to.as_str(),
+                chosen.resolution.as_str()
+            ),
+            ("Gif", "file", "720p")
+        );
     }
 
     #[test]

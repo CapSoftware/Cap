@@ -63,6 +63,13 @@ export async function requestEmailCode({
 		return normalizedEmail;
 	}
 
+	if (response?.error === "EmailRateLimited") {
+		toast.error(
+			"Too many requests. Wait up to 10 minutes before requesting another code.",
+		);
+		return null;
+	}
+
 	if (response?.error === "SignupBlocked") {
 		const params = new URLSearchParams(window.location.search);
 		params.set("error", "SignupBlocked");

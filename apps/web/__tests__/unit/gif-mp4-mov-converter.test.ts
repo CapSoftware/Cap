@@ -8,6 +8,7 @@ import {
 	BlobSource,
 	EncodedPacketSink,
 	Input,
+	MP4,
 	QTFF,
 } from "mediabunny";
 import {
@@ -19,6 +20,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MediaFormatConverter } from "@/components/tools/MediaFormatConverter";
 import {
+	convertMp4ToMov,
 	evenDimension,
 	GIF_TO_MP4_UNSUPPORTED_MESSAGE,
 	gifFrameDurationUs,
@@ -190,6 +192,42 @@ it("copies every video and audio packet from an MP4 into a MOV", async () => {
 		.find((button) => button.textContent === "Download MOV")
 		?.click();
 	expect(downloadedName).toBe("clip.mov");
+});
+
+it("keeps every AAC packet through the last picture of an ordinary MOV", async () => {
+	const bytes = await readFile(
+		join(__dirname, "../fixtures/mp4-with-audio.mp4"),
+	);
+	const mov = await convertMp4ToMov(
+		new globalThis.Blob([new Uint8Array(bytes)]),
+		{
+			signal: new AbortController().signal,
+			onProgress: vi.fn(),
+		},
+	);
+	await convertWith(
+		"mov-to-mp4",
+		new File([new Uint8Array(await mov.arrayBuffer())], "camera.mov", {
+			type: "video/quicktime",
+		}),
+		"Convert to MP4",
+	);
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Conversion complete!"),
+	);
+	if (!(output instanceof globalThis.Blob)) throw new Error("Missing MP4");
+	expect(output.type).toBe("video/mp4");
+	const original = new Input({ source: new BlobSource(mov), formats: [QTFF] });
+	const result = new Input({ source: new BlobSource(output), formats: [MP4] });
+	try {
+		const [video, audio] = await trackPackets(original);
+		const [mp4Video, mp4Audio] = await trackPackets(result);
+		expectSamePackets(mp4Audio, audio);
+		expectSamePackets(mp4Video, video);
+	} finally {
+		original.dispose();
+		result.dispose();
+	}
 });
 
 it("explains when the browser can't convert GIFs", async () => {

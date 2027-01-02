@@ -172,6 +172,50 @@ describe("dashboard analytics cap access", () => {
 		);
 	});
 
+	it("loads your own cap from the organization it was recorded in", async () => {
+		mocks.query.mockResolvedValueOnce({ rows: [["cap-1", "org-2", "user-1"]] });
+
+		const response = await GET(request({ orgId: "org-1", capId: "cap-1" }));
+
+		expect(response.status).toBe(200);
+		expect(mocks.getOrgAnalyticsData).toHaveBeenCalledWith(
+			"org-2",
+			"7d",
+			undefined,
+			"cap-1",
+		);
+	});
+
+	it("keeps the active organization for a cap someone else owns", async () => {
+		mocks.query.mockResolvedValueOnce({
+			rows: [["cap-1", "org-2", "owner-2"]],
+		});
+
+		await GET(request({ orgId: "org-1", capId: "cap-1" }));
+
+		expect(mocks.getOrgAnalyticsData).toHaveBeenCalledWith(
+			"org-1",
+			"7d",
+			undefined,
+			"cap-1",
+		);
+	});
+
+	it("keeps the active organization when a space is chosen", async () => {
+		mocks.query
+			.mockResolvedValueOnce({ rows: [spaceRow("org-1", "member")] })
+			.mockResolvedValueOnce({ rows: [["cap-1", "org-2", "user-1"]] });
+
+		await GET(request({ orgId: "org-1", spaceId: "space-1", capId: "cap-1" }));
+
+		expect(mocks.getOrgAnalyticsData).toHaveBeenCalledWith(
+			"org-1",
+			"7d",
+			"space-1",
+			"cap-1",
+		);
+	});
+
 	it("rejects a cap that does not match the user or the organization", async () => {
 		const response = await GET(request({ orgId: "org-1", capId: "cap-2" }));
 

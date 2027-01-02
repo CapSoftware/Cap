@@ -2289,6 +2289,7 @@ pub struct EditorWindow {
     pub(crate) fields: HashMap<crate::editor_panels::FieldKey, Entity<ui::TextInputState>>,
     /// Whether a field is currently holding a `history.pause()`, and which.
     pub(crate) field_editing: Option<crate::editor_panels::FieldKey>,
+    pub(crate) caption_text_base: Option<Box<ProjectConfiguration>>,
     _text_events: Vec<gpui::Subscription>,
 
     // -- Config sidebar (E5a) -------------------------------------------------
@@ -2773,6 +2774,7 @@ impl EditorWindow {
         crate::theme::bind_window(window, cx);
         cx.on_release(|this: &mut Self, cx| {
             crate::screenshot_card::evict_images(this.camera_pictures_drawn.take(), cx);
+            crate::recordings_overlay::editor_closed(cx);
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
@@ -3079,6 +3081,7 @@ impl EditorWindow {
             preset_name_input,
             fields: HashMap::new(),
             field_editing: None,
+            caption_text_base: None,
             _text_events: text_events,
             sidebar: crate::editor_sidebar::SidebarState::new(&ProjectConfiguration::default()),
             cursor_capture: crate::store::GeneralSettings::load().custom_cursor_capture,
@@ -3797,6 +3800,9 @@ impl EditorWindow {
         self.history.amend_all(|entry| {
             landing.land(entry);
         });
+        if let Some(base) = self.caption_text_base.as_mut() {
+            landing.land(base);
+        }
         let Some(moved_cuts) = landed else {
             return;
         };
@@ -13276,6 +13282,19 @@ impl EditorWindow {
         )
     }
 
+    /// The style scope copies the whole project, so it is entered only when
+    /// the menu is open: this runs on every redraw, including playback.
+    fn render_scoped_sidebar_menu(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        self.sidebar.menu.as_ref()?;
+        self.with_style_controls(|this| this.render_sidebar_menu(cx))
+    }
+
+    /// As `render_scoped_sidebar_menu`, for the colour picker.
+    fn render_scoped_color_picker(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        self.sidebar.color_picker.as_ref()?;
+        self.with_style_controls(|this| this.render_color_picker_popover(cx))
+    }
+
     /// The colour picker popover: backdrop for click-away, the panel itself,
     /// and -- while a thumb is being dragged -- a window-wide capture layer,
     /// because gpui has no pointer capture and the drag would die the moment
@@ -15697,6 +15716,7 @@ impl Render for EditorWindow {
         self.prepare_frame_fields(window, cx);
         self.sync_crop_container(window);
         self.sidebar.release_retired_images(window);
+        self.release_stale_clip_thumbnails(window);
         let theme = self.theme;
         // The timeline's own bounds are what `secsPerPixel` divides by, and
         // this window is resizable, so read them off the viewport rather than
@@ -16211,7 +16231,7 @@ impl Render for EditorWindow {
                         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 }),
             )
-            .children(self.with_style_controls(|this| this.render_sidebar_menu(cx)))
+            .children(self.render_scoped_sidebar_menu(cx))
             .children(self.render_toolbar_menu(cx))
             .children(self.render_text_menu(cx))
             .children(self.render_frame_controls(window, cx))
@@ -16235,7 +16255,7 @@ impl Render for EditorWindow {
                     }),
                 )
             }))
-            .children(self.with_style_controls(|this| this.render_color_picker_popover(cx)))
+            .children(self.render_scoped_color_picker(cx))
             .children(self.render_presets_menu(cx))
             .children(self.render_style_presets_menu(cx))
             .children(self.render_preset_dialog(cx))
@@ -17826,6 +17846,60 @@ mod tests {
             let restored = editor.style_control_project();
             assert!(matches!(&restored, std::borrow::Cow::Owned(_)));
             assert_eq!(restored.background.padding, 77.5);
+        });
+    }
+
+    /// Closed style popovers render on every redraw; they must not copy the
+    /// project to find out there is nothing to draw.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn closed_style_popovers_do_not_copy_the_project(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let project_path = project.path().to_path_buf();
+        let (editor, cx) = cx
+            .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
+        editor.update_in(cx, |editor, _window, cx| {
+            let mut config = editor.project.clone();
+            config.timeline = Some(cap_project::TimelineConfiguration {
+                segments: Vec::new(),
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new(),
+                keyboard_segments: Vec::new(),
+                audio_segments: Vec::new(),
+                style_segments: vec![cap_project::StyleSegment {
+                    overrides: cap_project::StyleOverrides {
+                        background: Some(cap_project::BackgroundConfiguration {
+                            padding: 77.5,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }],
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            });
+            editor.project = config;
+            editor.sidebar.style_target = Some((0, crate::editor_sidebar::StyleGroup::Background));
+            editor.sidebar.menu = None;
+            editor.sidebar.color_picker = None;
+
+            crate::editor_sidebar::STYLE_PROJECT_CLONES.with(|clones| clones.set(0));
+            assert!(editor.render_scoped_sidebar_menu(cx).is_none());
+            assert!(editor.render_scoped_color_picker(cx).is_none());
+            assert_eq!(
+                crate::editor_sidebar::STYLE_PROJECT_CLONES.with(std::cell::Cell::get),
+                0
+            );
+            assert!(matches!(
+                editor.style_control_project(),
+                std::borrow::Cow::Owned(_)
+            ));
         });
     }
 

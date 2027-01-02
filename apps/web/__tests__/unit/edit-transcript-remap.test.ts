@@ -29,25 +29,13 @@ function referenceRemap(
 	const durationMs = Math.round(getEditSpecOutputDuration(spec) * 1000);
 	const keepRanges = spec.keepRanges;
 	const words: EditTranscriptWord[] = [];
-	let rangeIndex = 0;
 
 	for (const word of transcript.words) {
 		const midpointSeconds = (word.startMs + word.endMs) / 2000;
-		while (
-			rangeIndex < keepRanges.length &&
-			(keepRanges[rangeIndex]?.end ?? 0) < midpointSeconds
-		) {
-			rangeIndex++;
-		}
-
-		const range = keepRanges[rangeIndex];
-		if (
-			!range ||
-			midpointSeconds < range.start ||
-			midpointSeconds > range.end
-		) {
-			continue;
-		}
+		const range = keepRanges.find(
+			(range) => range.start <= midpointSeconds && midpointSeconds <= range.end,
+		);
+		if (!range) continue;
 
 		const clampedStartSeconds = Math.min(
 			Math.max(word.startMs / 1000, range.start),
@@ -433,16 +421,19 @@ describe("remapEditTranscriptThroughSpec benchmark", () => {
 					referenceRemap(transcript, spec);
 					remapEditTranscriptThroughSpec(transcript, spec);
 				}
-				const oldTimes: number[] = [];
-				const newTimes: number[] = [];
+				const referenceTimes: number[] = [];
+				const currentTimes: number[] = [];
 				for (let run = 0; run < runs; run++) {
 					let start = performance.now();
-					const oldResult = referenceRemap(transcript, spec);
-					oldTimes.push(performance.now() - start);
+					const referenceResult = referenceRemap(transcript, spec);
+					referenceTimes.push(performance.now() - start);
 					start = performance.now();
-					const newResult = remapEditTranscriptThroughSpec(transcript, spec);
-					newTimes.push(performance.now() - start);
-					expect(newResult.words.length).toBe(oldResult.words.length);
+					const currentResult = remapEditTranscriptThroughSpec(
+						transcript,
+						spec,
+					);
+					currentTimes.push(performance.now() - start);
+					expect(currentResult.words.length).toBe(referenceResult.words.length);
 				}
 				const summary = (times: number[]) => {
 					const sorted = [...times].sort((a, b) => a - b);
@@ -458,8 +449,8 @@ describe("remapEditTranscriptThroughSpec benchmark", () => {
 						rangeCount,
 						keptWords: expected.words.length,
 						runs,
-						old: summary(oldTimes),
-						new: summary(newTimes),
+						reference: summary(referenceTimes),
+						current: summary(currentTimes),
 					}),
 				);
 			}

@@ -442,7 +442,7 @@ async function findInvoiceUser(customerId: string) {
 		customerEmail = customer.email;
 	}
 
-	return findUserWithRetry(customerEmail as string, foundUserId);
+	return findUserWithRetry(customerEmail as string, foundUserId, 3, "throw");
 }
 
 async function findUserWithRetry(
@@ -733,6 +733,11 @@ export const POST = async (req: Request) => {
 					return await grantDeveloperCredits(session);
 				}
 
+				// A one-off purchase has no plan to put on the account.
+				if (!session.subscription) {
+					return NextResponse.json({ received: true });
+				}
+
 				const customer = await stripe().customers.retrieve(
 					session.customer as string,
 				);
@@ -804,11 +809,10 @@ export const POST = async (req: Request) => {
 
 				if (!dbUser) {
 					console.log(
-						"No user found after all retries. Returning 202 to allow retry.",
+						"No user found after all lookup attempts. Acknowledging so Stripe does not retry.",
+						{ customerId: customer.id },
 					);
-					return new Response("User not found, webhook will be retried", {
-						status: 202,
-					});
+					return new Response("User not found", { status: 202 });
 				}
 
 				console.log("Successfully found user:", {
@@ -981,6 +985,8 @@ export const POST = async (req: Request) => {
 				const dbUser = await findUserWithRetry(
 					customerEmail as string,
 					foundUserId,
+					3,
+					"throw",
 				);
 
 				const subscriptions = await stripe().subscriptions.list({
@@ -1021,11 +1027,10 @@ export const POST = async (req: Request) => {
 
 				if (!dbUser) {
 					console.log(
-						"No user found after all retries. Returning 202 to allow retry.",
+						"No user found after all lookup attempts. Acknowledging so Stripe does not retry.",
+						{ customerId: customer.id },
 					);
-					return new Response("User not found, webhook will be retried", {
-						status: 202,
-					});
+					return new Response("User not found", { status: 202 });
 				}
 
 				console.log("Successfully found user:", {
@@ -1056,14 +1061,14 @@ export const POST = async (req: Request) => {
 					inviteQuota,
 				});
 
-				// A pause event can arrive after the owner resumed or paused
-				// again, so a paused entitlement and its dates come from the
-				// subscription as Stripe has it now rather than from the event.
-				// Plans that are not paused keep using the event, as before.
-				const pauseInvolved =
+				// An event can arrive after a newer one, so the status and the
+				// pause dates come from the subscription as Stripe has it now.
+				// An ended event keeps its own status unless a pause is involved.
+				const useCurrentSubscription =
+					!ENDED_SUBSCRIPTION_STATUSES.has(subscription.status) ||
 					Boolean(subscription.pause_collection) ||
 					dbUser.stripeSubscriptionStatus === "paused";
-				const entitlementSource = pauseInvolved
+				const entitlementSource = useCurrentSubscription
 					? (currentSubscription ??
 						(await stripe().subscriptions.retrieve(subscription.id)))
 					: subscription;

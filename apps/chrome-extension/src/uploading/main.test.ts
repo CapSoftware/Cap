@@ -15,6 +15,7 @@ let listener: MessageListener;
 let storageListener: StorageListener;
 let dom: JSDOM;
 let polledStatus: RecordingStatus;
+let entries: FailedRecording[];
 const videoA = "video-a" as VideoId;
 const videoB = "video-b" as VideoId;
 const failed = {
@@ -42,6 +43,7 @@ beforeEach(async () => {
 	vi.resetModules();
 	vi.useFakeTimers();
 	polledStatus = failed;
+	entries = [entry];
 	dom = new JSDOM(
 		readFileSync(new URL("../../uploading.html", import.meta.url), "utf8"),
 		{ url: "https://extension.test/uploading.html?videoId=video-a" },
@@ -67,7 +69,7 @@ beforeEach(async () => {
 			},
 			local: {
 				get: (_keys: unknown, callback: (items: unknown) => void) =>
-					callback({ "cap-extension-failed-recordings": [entry] }),
+					callback({ "cap-extension-failed-recordings": entries }),
 			},
 			session: {
 				get: (_keys: unknown, callback: (items: unknown) => void) =>
@@ -215,5 +217,31 @@ it("ignores a poll for B while the page is tracking A", async () => {
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(document.getElementById("upload-title")?.textContent).toBe(
 		"Uploading your Cap",
+	);
+});
+
+it("asks for a choice in Settings when two saved sessions share a video id", async () => {
+	broadcast({
+		phase: "uploading",
+		videoId: videoA,
+		startedAt: 1,
+		updatedAt: 2,
+		durationMs: 1,
+	});
+	entries = [{ ...entry, sessionId: "session-other" }, entry];
+	broadcast(failed);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Settings",
+	);
+});
+
+it("reports when a recording is no longer available to download", async () => {
+	entries = [];
+	document.getElementById("download-recording")?.click();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		"The recorded data is no longer available.",
 	);
 });

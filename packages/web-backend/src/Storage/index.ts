@@ -63,6 +63,7 @@ type StorageObjectHead = RecordingObjectHead & {
 	ContentLength?: number;
 	ContentType?: string;
 	Metadata?: Record<string, string | undefined>;
+	LastModified?: Date;
 	RecordingContentSHA256?: string;
 };
 
@@ -518,6 +519,7 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 					ContentLength: result.ContentLength,
 					ContentType: result.ContentType,
 					Metadata: result.Metadata,
+					LastModified: result.LastModified,
 					ETag: result.ETag,
 				}),
 			),

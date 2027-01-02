@@ -93,6 +93,8 @@ export function useVoiceRecorder(options: {
 	}, []);
 
 	const cleanupStreams = useCallback(() => {
+		// A microphone switch still waiting for its stream must not outlive these.
+		micRunRef.current += 1;
 		if (levelTimerRef.current) window.clearInterval(levelTimerRef.current);
 		levelTimerRef.current = 0;
 		for (const track of micStreamRef.current?.getTracks() ?? []) track.stop();

@@ -314,12 +314,40 @@ pub enum RestoreBlocker {
 
 const TOUCH_EPSILON: f64 = 1e-6;
 
+/// How far a word's times can be off after the round trip through the `f32`
+/// caption words: a few steps of `f32` at that time, never under
+/// [`TOUCH_EPSILON`].
+fn f32_slack(word: &Range<f64>) -> f64 {
+    let at = word.start.abs().max(word.end.abs()).max(1.0);
+    (at * f64::from(f32::EPSILON) * 4.0).max(TOUCH_EPSILON)
+}
+
 pub fn restore_hole(
     timeline: &mut TimelineConfiguration,
     recording_durations: &[f64],
     removed_takes: &[cap_project::TimelineSegment],
     hole: Range<f64>,
     must_cover: f64,
+) -> Result<(), RestoreBlocker> {
+    restore_hole_takes(
+        timeline,
+        recording_durations,
+        removed_takes,
+        hole,
+        must_cover,
+        None,
+    )
+}
+
+/// [`restore_hole`] for a word: the gap around a word can take in a take
+/// deleted beside it, which only comes back when the word plays in it.
+fn restore_hole_takes(
+    timeline: &mut TimelineConfiguration,
+    recording_durations: &[f64],
+    removed_takes: &[cap_project::TimelineSegment],
+    hole: Range<f64>,
+    must_cover: f64,
+    word: Option<&Range<f64>>,
 ) -> Result<(), RestoreBlocker> {
     let offsets = recording_offsets(recording_durations);
     let clip_bounds = |clip: u32| {
@@ -401,6 +429,11 @@ pub fn restore_hole(
         if !(duration.is_finite() && duration > 0.0)
             || start < hole.start - TOUCH_EPSILON
             || end > hole.end + TOUCH_EPSILON
+            || word.is_some_and(|word| {
+                let slack = f32_slack(word);
+                let plays_in = start < word.end - slack && end > word.start + slack;
+                !(plays_in || (start + slack..end - slack).contains(&must_cover))
+            })
         {
             continue;
         }
@@ -443,9 +476,12 @@ pub fn restore_hole(
         index += 1;
     }
 
+    let reach = word.map_or(0.0, f32_slack);
     let covered = build_mappings(&next, recording_durations)
         .iter()
-        .any(|mapping| mapping.source_start <= must_cover && must_cover < mapping.source_end);
+        .any(|mapping| {
+            mapping.source_start - reach <= must_cover && must_cover < mapping.source_end
+        });
     if !covered {
         return Err(RestoreBlocker::NotAdjacent);
     }
@@ -507,7 +543,14 @@ pub fn restore_words(
             word.start
         };
         let hole = edl.hole_around(point).ok_or(RestoreBlocker::NotAdjacent)?;
-        restore_hole(&mut next, recording_durations, removed_takes, hole, point)?;
+        restore_hole_takes(
+            &mut next,
+            recording_durations,
+            removed_takes,
+            hole,
+            point,
+            Some(word),
+        )?;
         restored += 1;
     }
     *timeline = next;

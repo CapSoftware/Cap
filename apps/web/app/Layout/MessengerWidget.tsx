@@ -11,7 +11,10 @@ import {
 	fetchMessengerConversations,
 	sendMessengerUserMessage,
 } from "@/actions/messenger";
-import { MESSENGER_SUGGESTED_PROMPTS } from "@/lib/messenger/constants";
+import {
+	MESSENGER_SEND_UNCONFIRMED_MESSAGE,
+	MESSENGER_SUGGESTED_PROMPTS,
+} from "@/lib/messenger/constants";
 import {
 	MESSENGER_HIDDEN_POLL_MS,
 	useMessengerPoll,
@@ -39,8 +42,6 @@ interface ActiveConversation {
 type PanelView = "closed" | "loading" | "home" | "chat";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-const SEND_UNCONFIRMED_MESSAGE =
-	"We couldn't confirm that your message was sent. Check the chat before you try again.";
 
 function relativeTime(dateStr: string | null) {
 	if (!dateStr) return "";
@@ -432,16 +433,7 @@ function ChatView({
 			const hasNewReply = newAgentCount > agentMsgCountRef.current;
 			agentMsgCountRef.current = newAgentCount;
 
-			// When the refresh after a send failed, the local copy is still here and
-			// goes as soon as polling brings the saved message.
-			const saved = data.messages.filter(
-				(m) => !m.id.startsWith("optimistic-"),
-			);
-			const known = new Set(messages.map((m) => m.id));
-			const sentMessageArrived =
-				saved.length < data.messages.length &&
-				saved.some((m) => m.role === "user" && !known.has(m.id));
-			setMessages(sentMessageArrived ? saved : data.messages);
+			setMessages(data.messages);
 			setConversation(data.conversation);
 
 			if (hasNewReply) {
@@ -476,7 +468,7 @@ function ChatView({
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			}).catch(() => ({ error: SEND_UNCONFIRMED_MESSAGE }));
+			}).catch(() => ({ error: MESSENGER_SEND_UNCONFIRMED_MESSAGE }));
 			if ("error" in result) {
 				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 				setInput(text);

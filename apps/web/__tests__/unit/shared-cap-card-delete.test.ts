@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 		| undefined,
 	capCardProps: undefined as { onDelete?: () => void } | undefined,
 	editTitle: vi.fn(),
+	editDate: vi.fn(),
 }));
 
 vi.mock("@fortawesome/free-solid-svg-icons", () => ({
@@ -41,7 +42,7 @@ vi.mock("@/app/(org)/dashboard/caps/components/CapCard/CapCard", () => ({
 }));
 
 vi.mock("@/actions/videos/edit-title", () => ({ editTitle: mocks.editTitle }));
-vi.mock("@/actions/videos/edit-date", () => ({ editDate: vi.fn() }));
+vi.mock("@/actions/videos/edit-date", () => ({ editDate: mocks.editDate }));
 vi.mock("@/components/Tooltip", () => ({
 	Tooltip: ({ children }: { children: unknown }) => children,
 }));
@@ -53,7 +54,7 @@ const cap = {
 	id: "video-1",
 	ownerId: "owner-1",
 	name: "Demo",
-	createdAt: new Date("2026-11-01T00:00:00Z"),
+	createdAt: new Date("2026-11-01T00:00:00.250Z"),
 	totalComments: 0,
 	totalReactions: 0,
 	ownerName: "Owner",
@@ -132,6 +133,8 @@ describe("CapCardContent title edit", () => {
 		container = document.createElement("div");
 		document.body.append(container);
 		root = createRoot(container);
+		vi.mocked(toast.error).mockReset();
+		mocks.editDate.mockReset();
 		mocks.editTitle.mockReset();
 		mocks.editTitle.mockResolvedValue({ success: true });
 	});
@@ -146,11 +149,13 @@ describe("CapCardContent title edit", () => {
 	const title = () => titleButton()?.textContent;
 	const editor = () => container.querySelector("textarea");
 
-	const mount = () =>
+	const mount = (name = "Demo", createdAt = cap.createdAt) =>
 		act(() => {
 			root.render(
 				createElement(CapCardContent, {
-					cap: cap as unknown as Parameters<typeof CapCardContent>[0]["cap"],
+					cap: { ...cap, name, createdAt } as unknown as Parameters<
+						typeof CapCardContent
+					>[0]["cap"],
 					userId: "owner-1",
 					isOwner: true,
 					hideSharedStatus: true,
@@ -218,6 +223,88 @@ describe("CapCardContent title edit", () => {
 		expect(editor()?.value).toBe("Launch demo");
 	});
 
+	const press = (field: Element | null, key: string, keyCode = 0) =>
+		act(async () => {
+			field?.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key,
+					keyCode,
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+		});
+
+	it("focuses and selects the title, then saves it once on Enter", async () => {
+		mount();
+		act(() => titleButton()?.click());
+
+		expect(document.activeElement).toBe(editor());
+		expect(editor()?.selectionStart).toBe(0);
+		expect(editor()?.selectionEnd).toBe("Demo".length);
+
+		const saved = Promise.withResolvers<{ success: boolean }>();
+		mocks.editTitle.mockReturnValueOnce(saved.promise);
+		await press(await type("Launch demo"), "Enter");
+		expect(document.activeElement).toBe(editor());
+
+		await press(editor(), "Enter");
+		await act(async () => editor()?.blur());
+		await act(async () => saved.resolve({ success: true }));
+
+		expect(mocks.editTitle.mock.calls).toEqual([["video-1", "Launch demo"]]);
+		expect(editor()).toBeNull();
+		expect(title()).toBe("Launch demo");
+	});
+
+	it("doesn't save on the Enter that confirms composed text in Safari", async () => {
+		mount();
+		await press(await type("日本"), "Enter", 229);
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(editor()?.value).toBe("日本");
+	});
+
+	it("restores the title on Escape without saving", async () => {
+		mount();
+		await press(await type("Launch demo"), "Escape");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(editor()).toBeNull();
+		expect(title()).toBe("Demo");
+	});
+
+	it("closes an untouched title without saving it", async () => {
+		mount(" Demo ");
+		act(() => titleButton()?.click());
+		await act(async () => editor()?.blur());
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(editor()).toBeNull();
+	});
+
+	it("focuses the date and closes it without saving when it is untouched", async () => {
+		mount();
+		act(() =>
+			container
+				.querySelector<HTMLButtonElement>("button:not([title])")
+				?.click(),
+		);
+
+		const date = container.querySelector("input");
+		expect(date).not.toBeNull();
+		expect(document.activeElement).toBe(date);
+
+		mount("Demo", new Date("2026-11-02T00:00:00.250Z"));
+		await act(async () => {
+			date?.blur();
+			await import("moment");
+		});
+		expect(mocks.editDate).not.toHaveBeenCalled();
+		expect(toast.error).not.toHaveBeenCalled();
+		expect(container.querySelector("input")).toBeNull();
+	});
+
 	it("compares and restores against the last saved title", async () => {
 		mount();
 		await editTo("Launch demo");
@@ -267,5 +354,85 @@ describe("CapCardContent title edit", () => {
 
 		expect(mocks.editTitle.mock.calls).toEqual([["video-1", "Launch demo"]]);
 		expect(title()).toBe("Launch demo");
+	});
+
+	it("shows a title changed elsewhere once the page refreshes", async () => {
+		mount();
+		mount("Generated title");
+
+		expect(title()).toBe("Generated title");
+
+		await editTo("");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
+	});
+
+	it("keeps the draft when the title changes elsewhere during an edit", async () => {
+		mount();
+		await type("My draft");
+		mount("Generated title");
+
+		expect(editor()?.value).toBe("My draft");
+	});
+
+	it("closes an unchanged edit on a title changed elsewhere meanwhile", async () => {
+		mount();
+		act(() => {
+			titleButton()?.click();
+		});
+		mount("Generated title");
+		await editTo("Demo");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(editor()).toBeNull();
+		expect(title()).toBe("Generated title");
+	});
+
+	it("saves the old title again when typed after a save in flight", async () => {
+		let finish = () => {};
+		mocks.editTitle.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = () => resolve({ success: true });
+			}),
+		);
+		mount();
+		await editTo("Launch demo");
+		await type("Demo");
+		await act(async () => finish());
+		await editTo("Demo");
+
+		expect(mocks.editTitle.mock.calls).toEqual([
+			["video-1", "Launch demo"],
+			["video-1", "Demo"],
+		]);
+	});
+
+	it("keeps a title changed elsewhere when an edit only added spaces", async () => {
+		mount();
+		await type("Demo ");
+		mount("Generated title");
+		await editTo("Demo ");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
+	});
+
+	it("saves a padded title trimmed", async () => {
+		mount(" Demo ");
+		await editTo("Demo");
+
+		expect(mocks.editTitle).toHaveBeenCalledWith("video-1", "Demo");
+		expect(title()).toBe("Demo");
+	});
+
+	it("restores a title changed elsewhere when an edit is cleared", async () => {
+		mount();
+		await type("My draft");
+		mount("Generated title");
+		await editTo("");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
 	});
 });

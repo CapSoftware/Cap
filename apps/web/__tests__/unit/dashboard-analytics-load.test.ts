@@ -233,6 +233,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 describe("dashboard analytics loader", () => {
+	it("reads only the last 24 hours of raw events for the 24h range", async () => {
+		vi.setSystemTime(new Date("2026-01-08T23:00:00Z"));
+		await getOrgAnalyticsData("org-1", "24h");
+		const statements = mocks.tinybirdQuery.mock.calls.map(
+			([statement]) => statement as string,
+		);
+		expect(statements.length).toBeGreaterThan(0);
+		for (const statement of statements) {
+			expect(statement).toContain("FROM analytics_events");
+		}
+	});
 	it.each(["24h", "30d"] as const)(
 		"preserves %s range buckets",
 		async (range) => {

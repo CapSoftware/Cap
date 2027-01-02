@@ -363,6 +363,32 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		expect(state.inserts).toEqual([]);
 	});
 
+	it.each<Record<string, string>>([
+		{ productType: "commercialLicense" },
+		{ guestCheckout: "true" },
+	])(
+		"accepts a one-off purchase without touching the account (%j)",
+		async (metadata) => {
+			state.users = [
+				{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+			];
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_1",
+				email: "paid@example.com",
+				metadata: {},
+			});
+			stripeSubscriptions([]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				completed(metadata, { subscription: "" }),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(state.updates).toEqual([]);
+			expect(state.inserts).toEqual([]);
+			expect(mockStripe.customers.update).not.toHaveBeenCalled();
+		},
+	);
+
 	it("puts whoever claimed a gift on Pro from the creation event", async () => {
 		state.users = [
 			{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
@@ -476,6 +502,40 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			metadata: { userId: "user-2" },
 		});
 	});
+
+	it.each([
+		["checkout.session.completed", completed({})],
+		[
+			"customer.subscription.updated",
+			subscriptionEvent(
+				"customer.subscription.updated",
+				fakeSubscription("sub_1", "cus_1", 3),
+			),
+		],
+	])(
+		"acknowledges %s when no account matches the customer",
+		async (_, event) => {
+			vi.useFakeTimers();
+			stripeSubscriptions([fakeSubscription("sub_1", "cus_1", 3)]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_1",
+				email: "gone@example.com",
+				metadata: { userId: "user-gone" },
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(event);
+
+			const pending = POST(request());
+			await vi.runAllTimersAsync();
+			const response = await pending;
+			vi.useRealTimers();
+
+			expect(response.status).toBe(202);
+			expect(state.updates).toEqual([]);
+			expect(state.inserts).toEqual([]);
+			expect(mockStripe.customers.update).not.toHaveBeenCalled();
+		},
+	);
+
 	describe("an account that already has a live subscription", () => {
 		const owner = () => ({
 			id: "user-own",
@@ -638,6 +698,51 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			});
 		});
 
+		it("saves an update when the account can be looked up again", async () => {
+			vi.useFakeTimers();
+			const updated = fakeSubscription("sub_own", "cus_own", 7);
+			stripeSubscriptions([updated]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_own",
+				email: "owner@example.com",
+				metadata: { userId: "user-own" },
+			});
+			state.lookupError = new Error("connection lost");
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.updated", updated),
+			);
+
+			const pending = POST(request());
+			await vi.runAllTimersAsync();
+			const failed = await pending;
+			vi.useRealTimers();
+
+			expect(failed.status).toBe(400);
+			expect(state.updates).toEqual([]);
+
+			state.lookupError = null;
+			expect((await POST(request())).status).toBe(200);
+			expect(state.users[0]).toMatchObject({ inviteQuota: 7 });
+		});
+
+		it("acknowledges an update for a customer without an account", async () => {
+			vi.useFakeTimers();
+			state.users = [];
+			const updated = fakeSubscription("sub_own", "cus_own", 7);
+			stripeSubscriptions([updated]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.updated", updated),
+			);
+
+			const pending = POST(request());
+			await vi.runAllTimersAsync();
+			const response = await pending;
+			vi.useRealTimers();
+
+			expect(response.status).toBe(202);
+			expect(state.updates).toEqual([]);
+		});
+
 		describe("an update that arrives out of order", () => {
 			const ownCustomer = {
 				id: "cus_own",
@@ -713,6 +818,32 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 					inviteQuota: 5,
 				});
 			});
+
+			it.each([
+				["past_due", "active"],
+				["active", "past_due"],
+				["active", "unpaid"],
+			])(
+				"writes the current status when a %s update arrives after %s",
+				async (eventStatus, currentStatus) => {
+					stripeSubscriptions([
+						fakeSubscription("sub_own", "cus_own", 5, currentStatus),
+					]);
+					mockStripe.webhooks.constructEvent.mockReturnValue(
+						subscriptionEvent(
+							"customer.subscription.updated",
+							fakeSubscription("sub_own", "cus_own", 5, eventStatus),
+						),
+					);
+
+					expect((await POST(request())).status).toBe(200);
+					expect(mockStripe.subscriptions.retrieve).not.toHaveBeenCalled();
+					expect(state.users[0]).toMatchObject({
+						stripeSubscriptionId: "sub_own",
+						stripeSubscriptionStatus: currentStatus,
+					});
+				},
+			);
 
 			it("writes a canceled update without asking Stripe again", async () => {
 				stripeSubscriptions([]);

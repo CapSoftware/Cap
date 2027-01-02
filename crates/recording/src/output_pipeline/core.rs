@@ -557,6 +557,47 @@ impl SharedHealthSender {
     }
 }
 
+/// Reports the frames an encoder lost while it finished.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn report_lost_at_stop(
+    health_tx: &SharedHealthSender,
+    source: &str,
+    written: u64,
+    lost: u64,
+) {
+    if lost == 0 {
+        return;
+    }
+    warn!(source, written, lost, "Frames were lost at the stop");
+    health_tx.emit(PipelineHealthEvent::FramesLost {
+        source: source.to_string(),
+        displayed: written + lost,
+        lost_in_capture: 0,
+        lost_before_encoder: 0,
+        lost_in_encoder: lost,
+    });
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn frames_lost_at_the_stop_are_reported_once() {
+    let (tx, mut rx) = new_health_channel();
+    let health_tx = SharedHealthSender::new();
+    health_tx.set(tx);
+    report_lost_at_stop(&health_tx, "screen", 100, 0);
+    assert!(rx.try_recv().is_err());
+    report_lost_at_stop(&health_tx, "screen", 97, 3);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(PipelineHealthEvent::FramesLost {
+            displayed: 100,
+            lost_in_encoder: 3,
+            ..
+        })
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
 pub const DISK_SPACE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub struct DiskSpaceMonitor {
@@ -3253,6 +3294,14 @@ impl TaskPool {
                     .map(|v| v.and_then(|v| v)),
             ),
         ));
+    }
+
+    #[cfg(all(windows, test))]
+    pub(super) async fn join(self) -> anyhow::Result<()> {
+        for (_, task) in self.0 {
+            task.await??;
+        }
+        Ok(())
     }
 }
 
