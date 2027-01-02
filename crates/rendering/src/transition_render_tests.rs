@@ -841,3 +841,59 @@ async fn shapes_stay_on_top_and_draw_once_during_every_layered_transition() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_outgoing_image_prepared_for_another_size_stays_visible() {
+    let fixture = fixture(true).await;
+    let cursor = CursorEvents::default();
+    let zoom = ZoomTransformTimeline::from_project(
+        &fixture.project,
+        &cursor,
+        10.0,
+        XY::new(WIDTH, HEIGHT),
+    );
+    let side = |color, time, resolution| {
+        let frames = frames(color, time);
+        let uniforms = ProjectUniforms::new(
+            &fixture.constants,
+            &fixture.project,
+            60,
+            60,
+            resolution,
+            &cursor,
+            &frames,
+            10.0,
+            &zoom,
+        );
+        (frames, uniforms)
+    };
+
+    for (width, height) in [(WIDTH * 3 / 2, HEIGHT * 3 / 2), (WIDTH / 2, HEIGHT / 2)] {
+        let sides = Sides {
+            outgoing: side(RED, 1.0, XY::new(width, height)),
+            incoming: side(GREEN, 2.0, XY::new(WIDTH, HEIGHT)),
+        };
+        assert_ne!(sides.outgoing.1.output_size, sides.incoming.1.output_size);
+        let (prepared_width, prepared_height) = sides.outgoing.1.output_size;
+
+        let frame = render_transition(
+            &fixture,
+            &sides,
+            &cursor,
+            ClipTransitionType::CrossFade,
+            0.0,
+        )
+        .await;
+
+        let center = (prepared_width / 2, prepared_height / 2);
+        let inside = (
+            (center.0 - 1).min(frame.width - 2),
+            (center.1 - 1).min(frame.height - 2),
+        );
+        assert_eq!(
+            pixel(&frame, inside.0, inside.1),
+            YELLOW,
+            "image prepared for {width}x{height} vanished"
+        );
+    }
+}

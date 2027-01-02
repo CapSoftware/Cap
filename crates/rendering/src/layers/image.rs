@@ -92,7 +92,7 @@ struct ActiveTexture {
 struct ImageUniforms {
     center_size: [f32; 4],
     rotation_opacity_radius: [f32; 4],
-    flips: [f32; 4],
+    flips_output_size: [f32; 4],
 }
 
 struct CachedDraw {
@@ -161,11 +161,11 @@ fn visible_images(
                             * 0.005
                             * center_size[2].min(center_size[3]),
                     ],
-                    flips: [
+                    flips_output_size: [
                         u8::from(segment.flip_x) as f32,
                         u8::from(segment.flip_y) as f32,
-                        0.0,
-                        0.0,
+                        output_size.0 as f32,
+                        output_size.1 as f32,
                     ],
                 },
             ))
@@ -303,11 +303,48 @@ fn upload_texture(
     texture
 }
 
+fn image_pipeline(
+    device: &wgpu::Device,
+    shader: wgpu::ShaderModuleDescriptor<'_>,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(shader);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Image overlay pipeline"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
+}
+
 pub struct ImageLayer {
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     draws: Vec<wgpu::BindGroup>,
     draw_tracks: Vec<u32>,
+    cover_target: bool,
     cached_draws: Vec<CachedDraw>,
     cache: HashMap<PathBuf, CacheEntry>,
     active_textures: HashMap<PathBuf, ActiveTexture>,
@@ -316,32 +353,11 @@ pub struct ImageLayer {
 
 impl ImageLayer {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/image.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Image overlay pipeline"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let pipeline = image_pipeline(
+            device,
+            wgpu::include_wgsl!("../shaders/image.wgsl"),
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
         Self {
             pipeline,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -355,6 +371,7 @@ impl ImageLayer {
             }),
             draws: Vec::new(),
             draw_tracks: Vec::new(),
+            cover_target: false,
             cached_draws: Vec::new(),
             cache: HashMap::new(),
             active_textures: HashMap::new(),
@@ -538,6 +555,7 @@ impl ImageLayer {
     pub async fn prepare(&mut self, constants: &RenderVideoConstants, uniforms: &ProjectUniforms) {
         self.draws.clear();
         self.draw_tracks.clear();
+        self.cover_target = false;
         let mut previous_textures = std::mem::take(&mut self.active_textures);
         let Some(timeline) = &uniforms.project.timeline else {
             self.cache.clear();
@@ -628,6 +646,14 @@ impl ImageLayer {
         self.cached_draws.truncate(self.draws.len());
     }
 
+    pub fn cover_target(&mut self) {
+        self.cover_target = true;
+    }
+
+    fn vertices(&self) -> std::ops::Range<u32> {
+        if self.cover_target { 4..8 } else { 0..4 }
+    }
+
     pub fn has_content(&self) -> bool {
         !self.draws.is_empty()
     }
@@ -643,7 +669,7 @@ impl ImageLayer {
         pass.set_pipeline(&self.pipeline);
         for group in &self.draws {
             pass.set_bind_group(0, group, &[]);
-            pass.draw(0..3, 0..1);
+            pass.draw(self.vertices(), 0..1);
         }
     }
 
@@ -655,7 +681,7 @@ impl ImageLayer {
         for (group, draw_track) in self.draws.iter().zip(&self.draw_tracks) {
             if *draw_track == track {
                 pass.set_bind_group(0, group, &[]);
-                pass.draw(0..3, 0..1);
+                pass.draw(self.vertices(), 0..1);
             }
         }
     }
@@ -735,11 +761,21 @@ mod tests {
     }
 
     fn render_pixels(device: &wgpu::Device, queue: &wgpu::Queue, layer: &ImageLayer) -> Vec<u8> {
+        render_sized_pixels(device, queue, layer, (64, 64), wgpu::Color::TRANSPARENT)
+    }
+
+    fn render_sized_pixels(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer: &ImageLayer,
+        (width, height): (u32, u32),
+        clear: wgpu::Color,
+    ) -> Vec<u8> {
         let output = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Image overlay test output"),
             size: wgpu::Extent3d {
-                width: 64,
-                height: 64,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -751,7 +787,7 @@ mod tests {
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Image overlay test readback"),
-            size: 64 * 64 * 4,
+            size: u64::from(width * height * 4),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -764,7 +800,7 @@ mod tests {
                     view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -780,8 +816,8 @@ mod tests {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(256),
-                    rows_per_image: Some(64),
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
                 },
             },
             output.size(),
@@ -1008,6 +1044,150 @@ mod tests {
         let pixels = render_pixels(&device, &queue, &layer);
         assert_eq!(pixel(&pixels, 17, 17), [0; 4]);
         assert_pixel(pixel(&pixels, 32, 32), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn image_quads_match_full_target_coverage() {
+        const SIZE: (u32, u32) = (128, 64);
+        const REACH: &str = "const MAX_QUAD_REACH: f32 = 32768.0;";
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let source = include_str!("../shaders/image.wgsl");
+        assert!(source.contains(REACH));
+        let full_target = source.replace(REACH, "const MAX_QUAD_REACH: f32 = -1.0;");
+        let texture = upload_texture(
+            &device,
+            &queue,
+            &premultiplied_mips(
+                RgbaImage::from_fn(37, 23, |x, y| {
+                    image::Rgba([
+                        (x * 7) as u8,
+                        (y * 11) as u8,
+                        if (x + y) % 2 == 0 { 255 } else { 0 },
+                        if x % 5 == 0 { 96 } else { 255 },
+                    ])
+                }),
+                8192,
+            ),
+        );
+        let render = |shader: &str, image: &ImageSegment, blend, clear| {
+            let mut layer = ImageLayer::new(&device);
+            layer.pipeline = image_pipeline(
+                &device,
+                wgpu::ShaderModuleDescriptor {
+                    label: None,
+                    source: wgpu::ShaderSource::Wgsl(shader.into()),
+                },
+                blend,
+            );
+            let visible = visible_images(std::slice::from_ref(image), 30, 30, SIZE);
+            assert_eq!(visible.len(), 1);
+            layer.push_draw(&device, &texture, visible[0].1);
+            render_sized_pixels(&device, &queue, &layer, SIZE, clear)
+        };
+        let cases = [
+            ((0.5, 0.5), (0.25, 0.4), 0.0, 0.0),
+            ((0.3137, 0.6213), (0.2171, 0.3333), 27.3, 0.0),
+            ((0.71, 0.42), (0.31, 0.27), -133.7, 60.0),
+            ((0.5, 0.5), (0.4, 0.5), 90.0, 100.0),
+            ((0.01, 0.97), (0.3, 0.4), 45.0, 0.0),
+            ((1.05, -0.04), (0.35, 0.3), 12.0, 30.0),
+            ((0.4004, 0.5007), (0.006, 0.009), 33.0, 0.0),
+            ((0.5, 0.5), (3.0, 4.0), 71.0, 0.0),
+            ((-1999.5, 0.5), (4000.0, 0.8), 0.0, 0.0),
+            ((0.5, 0.5), (1000.0, 1000.0), 19.0, 0.0),
+        ];
+        for (index, (center, size, rotation, rounding)) in cases.into_iter().enumerate() {
+            for (flip_x, flip_y) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut image = segment("quad");
+                image.center = XY::new(center.0, center.1);
+                image.size = XY::new(size.0, size.1);
+                image.rotation = rotation;
+                image.rounding = rounding;
+                image.opacity = 0.7;
+                image.flip_x = flip_x;
+                image.flip_y = flip_y;
+                let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+                let background = wgpu::Color {
+                    r: 0.2,
+                    g: 0.4,
+                    b: 0.6,
+                    a: 1.0,
+                };
+                assert!(
+                    render(source, &image, blend, background)
+                        == render(&full_target, &image, blend, background),
+                    "case {index} flip {flip_x}/{flip_y} differs from full target coverage"
+                );
+            }
+        }
+
+        let mut sticker = segment("sticker");
+        sticker.size = XY::new(0.125, 0.25);
+        sticker.rotation = 30.0;
+        let rasterized = |shader: &str| {
+            render(shader, &sticker, None, wgpu::Color::WHITE)
+                .chunks_exact(4)
+                .filter(|pixel| *pixel != [255; 4])
+                .count()
+        };
+        assert_eq!(rasterized(&full_target), (SIZE.0 * SIZE.1) as usize);
+        let footprint = rasterized(source);
+        assert!(
+            (16 * 16..=24 * 24).contains(&footprint),
+            "a 16px sticker rasterized {footprint} pixels"
+        );
+    }
+
+    #[test]
+    fn covering_the_target_ignores_the_prepared_size() {
+        const SIZE: (u32, u32) = (128, 64);
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let texture = upload_texture(
+            &device,
+            &queue,
+            &[RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))],
+        );
+        let full_target = include_str!("../shaders/image.wgsl").replace(
+            "const MAX_QUAD_REACH: f32 = 32768.0;",
+            "const MAX_QUAD_REACH: f32 = -1.0;",
+        );
+        let mut image = segment("prepared");
+        image.size = XY::new(0.25, 0.25);
+        image.rotation = 30.0;
+        for prepared in [(64, 32), (192, 96)] {
+            let uniforms = visible_images(std::slice::from_ref(&image), 30, 30, prepared)[0].1;
+            let mut reference = ImageLayer::new(&device);
+            reference.pipeline = image_pipeline(
+                &device,
+                wgpu::ShaderModuleDescriptor {
+                    label: None,
+                    source: wgpu::ShaderSource::Wgsl(full_target.as_str().into()),
+                },
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            );
+            reference.push_draw(&device, &texture, uniforms);
+            let expected =
+                render_sized_pixels(&device, &queue, &reference, SIZE, wgpu::Color::TRANSPARENT);
+            assert!(expected.iter().any(|channel| *channel != 0));
+
+            let mut layer = ImageLayer::new(&device);
+            layer.push_draw(&device, &texture, uniforms);
+            layer.cover_target();
+            assert!(
+                render_sized_pixels(&device, &queue, &layer, SIZE, wgpu::Color::TRANSPARENT)
+                    == expected,
+                "prepared {prepared:?} differs"
+            );
+            assert!(
+                render_tracks_pixels(&device, &queue, &layer, &[u32::MAX])
+                    == render_tracks_pixels(&device, &queue, &reference, &[u32::MAX]),
+                "prepared {prepared:?} differs when drawn by track"
+            );
+        }
     }
 
     #[test]
