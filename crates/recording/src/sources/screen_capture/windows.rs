@@ -2596,8 +2596,29 @@ mod capture_target_tests {
             core::w,
         };
 
+        // In a process of its own: the DPI awareness has to be set before anything
+        // that depends on it, and other tests open windows too.
+        const KEY: &str = "CAP_TEST_WINDOW_CAPTURE_SIZE";
+        if std::env::var_os(KEY).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sources::screen_capture::windows::capture_target_tests::a_window_recording_leaves_out_the_invisible_borders",
+                    "--nocapture",
+                ])
+                .env(KEY, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("window size checked"),
+                "{output:?}"
+            );
+            return;
+        }
+
         let hwnd = unsafe {
-            let _ = SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+            SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE).expect("set the DPI awareness");
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("STATIC"),
@@ -2627,6 +2648,7 @@ mod capture_target_tests {
             Some(size),
             even_capture_size(visible.width() as i32, visible.height() as i32)
         );
+        println!("window size checked");
     }
 
     #[test]
