@@ -30,16 +30,22 @@ fn slice_block(block: &Block, range: Range<usize>) -> Block {
     copy
 }
 
-fn fold(text: &str) -> (String, Vec<usize>) {
-    let mut folded = String::with_capacity(text.len());
-    let mut map = Vec::with_capacity(text.len() + 1);
+fn fold(text: &str, folded: &mut String, map: &mut Vec<usize>) {
+    folded.clear();
+    map.clear();
+    if text.is_ascii() {
+        folded.push_str(text);
+        folded.make_ascii_lowercase();
+        return;
+    }
+    folded.reserve(text.len());
+    map.reserve(text.len() + 1);
     for (index, c) in text.char_indices() {
         let start = folded.len();
         folded.extend(c.to_lowercase());
         map.extend(std::iter::repeat_n(index, folded.len() - start));
     }
     map.push(text.len());
-    (folded, map)
 }
 
 impl Editor {
@@ -165,34 +171,28 @@ impl Editor {
         if query.is_empty() {
             return Vec::new();
         }
-        let folded_query = if case_sensitive {
-            query.to_string()
-        } else {
-            query.to_lowercase()
-        };
+        let lowercase = (!case_sensitive).then(|| query.to_lowercase());
+        let query = lowercase.as_deref().unwrap_or(query);
         let mut matches = Vec::new();
+        let mut folded = String::new();
+        let mut map = Vec::new();
         for (index, block) in self.doc.blocks.iter().enumerate() {
-            let (haystack, map) = if case_sensitive {
-                (block.text.clone(), Vec::new())
+            let haystack = if case_sensitive {
+                &block.text
             } else {
-                fold(&block.text)
+                fold(&block.text, &mut folded, &mut map);
+                &folded
             };
             let to_original = |folded: usize| -> Option<usize> {
-                if case_sensitive {
+                if map.is_empty() {
                     return Some(folded);
                 }
                 let original = *map.get(folded)?;
                 let starts_char = folded == 0 || map.get(folded - 1) != Some(&original);
                 starts_char.then_some(original)
             };
-            let mut from = 0;
-            while let Some(found) = haystack
-                .get(from..)
-                .and_then(|rest| rest.find(&folded_query))
-            {
-                let start = from + found;
-                let end = start + folded_query.len();
-                from = end;
+            for (start, matched) in haystack.match_indices(query) {
+                let end = start + matched.len();
                 let (Some(original_start), Some(original_end)) =
                     (to_original(start), to_original(end))
                 else {
