@@ -3302,13 +3302,20 @@ impl EditorWindow {
                 });
             }
             FieldKey::CaptionText(index) => {
-                self.edit_caption_segment("caption-text", index, window, cx, move |segment| {
-                    if segment.text == text {
-                        return false;
-                    }
-                    segment.text = text;
-                    true
-                });
+                self.edit_caption_segment(
+                    "caption-text",
+                    index,
+                    window,
+                    cx,
+                    crate::transcription::write_caption_text_edit_to_source,
+                    move |segment| {
+                        if segment.text == text {
+                            return false;
+                        }
+                        segment.text = text;
+                        true
+                    },
+                );
             }
             FieldKey::AudioName(index) => {
                 self.edit_audio_segment("audio-name", index, window, cx, move |segment| {
@@ -3396,9 +3403,14 @@ impl EditorWindow {
                     return;
                 };
                 let start = matches!(key, FieldKey::CaptionStart(_));
-                self.edit_caption_segment("caption-timing", index, window, cx, move |segment| {
-                    commit_segment_timing(segment, start, &text, value)
-                });
+                self.edit_caption_segment(
+                    "caption-timing",
+                    index,
+                    window,
+                    cx,
+                    crate::transcription::write_caption_edit_to_source,
+                    move |segment| commit_segment_timing(segment, start, &text, value),
+                );
             }
             FieldKey::KeyboardStart(index) | FieldKey::KeyboardEnd(index) => {
                 if !final_commit {
@@ -3561,6 +3573,7 @@ impl EditorWindow {
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
+        write: fn(&mut cap_project::ProjectConfiguration, usize, &[f64]),
         change: impl FnOnce(&mut CaptionTrackSegment) -> bool,
     ) {
         let recording_durations = self
@@ -3577,11 +3590,7 @@ impl EditorWindow {
             if !change(segment) {
                 return false;
             }
-            crate::transcription::write_caption_edit_to_source(
-                project,
-                index,
-                &recording_durations,
-            );
+            write(project, index, &recording_durations);
             true
         });
     }

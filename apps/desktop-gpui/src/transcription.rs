@@ -3462,6 +3462,134 @@ pub fn write_caption_edit_to_source(
     }
 }
 
+/// [`write_caption_edit_to_source`] for an edit of a caption's text. On one
+/// piece of a caption a cut split (`<id>::edl<n>`), only that piece's words
+/// are rewritten, so the caption keeps its timing and the words its other
+/// pieces show.
+pub fn write_caption_text_edit_to_source(
+    project: &mut ProjectConfiguration,
+    index: usize,
+    recording_durations: &[f64],
+) {
+    if !write_caption_piece_text(project, index, recording_durations) {
+        write_caption_edit_to_source(project, index, recording_durations);
+    }
+}
+
+/// The split piece half of [`write_caption_text_edit_to_source`]: `false`
+/// when the item is not one piece of a split caption drawn where the current
+/// projection puts it.
+fn write_caption_piece_text(
+    project: &mut ProjectConfiguration,
+    index: usize,
+    recording_durations: &[f64],
+) -> bool {
+    let (Some(timeline), Some(captions)) = (project.timeline.as_ref(), project.captions.as_mut())
+    else {
+        return false;
+    };
+    let Some(item) = timeline.caption_segments.get(index) else {
+        return false;
+    };
+    let Some(nth) = item
+        .id
+        .rsplit_once("::edl")
+        .and_then(|(_, nth)| nth.parse::<usize>().ok())
+    else {
+        return false;
+    };
+    let source_id = source_caption_id(&item.id);
+    let Some(source) = captions
+        .segments
+        .iter_mut()
+        .find(|segment| segment.id == source_id)
+    else {
+        return false;
+    };
+    let Some(piece) = cap_project::caption_pieces(source, timeline, recording_durations)
+        .into_iter()
+        .nth(nth)
+    else {
+        return false;
+    };
+    let Some(drawn) =
+        derive_caption_track_segments(std::slice::from_ref(source), timeline, recording_durations)
+            .into_iter()
+            .find(|segment| {
+                segment.id == item.id && segment.start == item.start && segment.end == item.end
+            })
+    else {
+        return false;
+    };
+    let kept_text = if source.words.is_empty() {
+        source.text = item.text.clone();
+        None
+    } else if item.text.split_whitespace().next().is_none() {
+        // Cleared, the piece keeps its words, and shows them again, so the
+        // editor, a save and an export agree.
+        Some(drawn.text)
+    } else {
+        replace_caption_piece_words(source, &piece, &item.text);
+        None
+    };
+    if let Some(text) = kept_text
+        && let Some(item) = project
+            .timeline
+            .as_mut()
+            .and_then(|timeline| timeline.caption_segments.get_mut(index))
+    {
+        item.text = text;
+    }
+    true
+}
+
+/// Puts `text` in place of the words `piece` shows. Same word count keeps
+/// their timings; otherwise the words are spread inside the piece, so every
+/// typed word shows where it was typed. The caller never passes text with
+/// no words, so the piece never drops out of the track mid-edit and moves
+/// the edit onto the next caption.
+fn replace_caption_piece_words(
+    source: &mut CaptionSegment,
+    piece: &cap_project::CaptionPiece,
+    text: &str,
+) {
+    if text.split_whitespace().next().is_none() {
+        return;
+    }
+    let old: Vec<CaptionWord> = piece
+        .words
+        .iter()
+        .filter_map(|index| source.words.get(*index).cloned())
+        .collect();
+    let (start, end) = old
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(start, end), word| {
+            (
+                start.min(f64::from(word.start)),
+                end.max(f64::from(
+                    word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
+                )),
+            )
+        });
+    let (start, end) = (
+        f64::from(f32_at_or_after(start.max(piece.source_start))),
+        f64::from(f32_at_or_before(end.min(piece.source_end))),
+    );
+    if old.is_empty() || start >= end {
+        return;
+    }
+    let mut replacement = Some(sync_caption_words_with_text(text, &old, start, end));
+    let words = std::mem::take(&mut source.words);
+    for (index, word) in words.into_iter().enumerate() {
+        if piece.words.binary_search(&index).is_err() {
+            source.words.push(word);
+        } else if let Some(replacement) = replacement.take() {
+            source.words.extend(replacement);
+        }
+    }
+    source.text = caption_text_from_words(&source.words);
+}
+
 /// A caption typed in by hand rather than transcribed: no word timings, and
 /// the `caption-` id both this app and the 0.6.0 editor give one.
 pub fn is_manual_caption(segment: &CaptionSegment) -> bool {
@@ -4126,6 +4254,132 @@ mod tests {
                     .words
                     .windows(2)
                     .all(|pair| pair[0].end <= pair[1].start)
+            );
+        }
+    }
+
+    #[test]
+    fn text_edits_on_one_piece_of_a_split_caption_keep_the_other_pieces() {
+        let split_project = |caption: CaptionSegment| ProjectConfiguration {
+            timeline: Some(timeline(serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 1.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 2.0, "end": 3.0 }
+                ],
+                "zoomSegments": []
+            }))),
+            captions: Some(CaptionsData {
+                segments: vec![caption],
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let durations = [4.0];
+        let edit = |project: &mut ProjectConfiguration, index: usize, text: &str| {
+            project.timeline.as_mut().unwrap().caption_segments[index].text = text.into();
+            write_caption_text_edit_to_source(project, index, &durations);
+            cap_project::synchronize_captions(project, &durations);
+        };
+        let track = |project: &ProjectConfiguration| {
+            project
+                .timeline
+                .as_ref()
+                .unwrap()
+                .caption_segments
+                .iter()
+                .map(|segment| {
+                    (
+                        segment.id.clone(),
+                        segment.text.clone(),
+                        segment.start,
+                        segment.end,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for text in ["Hello there", "Hello over there", "Hi", "  "] {
+            let mut project = split_project(caption(
+                "caption",
+                0.4,
+                2.3,
+                &[
+                    ("hello", 0.4, 0.6),
+                    ("there", 0.7, 0.9),
+                    ("world", 2.1, 2.3),
+                ],
+            ));
+            cap_project::synchronize_captions(&mut project, &durations);
+            let before = track(&project);
+            assert_eq!(before.len(), 2);
+
+            edit(&mut project, 0, text);
+            let after = track(&project);
+            assert_eq!(after.len(), 2, "{text:?}");
+            let expected = if text.trim().is_empty() {
+                "hello there"
+            } else {
+                text
+            };
+            assert_eq!(after[0].1, expected);
+            assert_eq!(after[1], before[1], "{text:?}");
+            let source = &project.captions.as_ref().unwrap().segments[0];
+            assert_eq!((source.start, source.end), (0.4, 2.3));
+            assert!(source.words.iter().all(|word| word.start < word.end));
+            assert!(
+                source
+                    .words
+                    .windows(2)
+                    .all(|pair| pair[0].end <= pair[1].start)
+            );
+
+            edit(&mut project, 1, "World!");
+            let after = track(&project);
+            assert_eq!(after[0].1, expected);
+            assert_eq!(after[1].1, "World!");
+            assert_eq!((after[1].2, after[1].3), (before[1].2, before[1].3));
+        }
+
+        // Cleared, then the old text typed back before the track is derived
+        // again (the editor derives only when the source changed).
+        let mut project = split_project(caption(
+            "caption",
+            0.4,
+            2.3,
+            &[
+                ("hello", 0.4, 0.6),
+                ("there", 0.7, 0.9),
+                ("world", 2.1, 2.3),
+            ],
+        ));
+        cap_project::synchronize_captions(&mut project, &durations);
+        let before = track(&project);
+        project.timeline.as_mut().unwrap().caption_segments[0].text = String::new();
+        write_caption_text_edit_to_source(&mut project, 0, &durations);
+        assert_eq!(track(&project), before);
+        edit(&mut project, 0, "hello there");
+        assert_eq!(track(&project), before);
+
+        let mut project = split_project(CaptionSegment {
+            id: "caption-1".into(),
+            start: 0.4,
+            end: 2.3,
+            text: "note".into(),
+            words: Vec::new(),
+            recording_clip: None,
+        });
+        cap_project::synchronize_captions(&mut project, &durations);
+        let before = track(&project);
+        assert_eq!(before.len(), 2);
+        edit(&mut project, 0, "a longer note");
+        let after = track(&project);
+        assert_eq!(after.len(), 2);
+        for (after, before) in after.iter().zip(&before) {
+            assert_eq!(after.1, "a longer note");
+            assert_eq!(
+                (&after.0, after.2, after.3),
+                (&before.0, before.2, before.3)
             );
         }
     }
