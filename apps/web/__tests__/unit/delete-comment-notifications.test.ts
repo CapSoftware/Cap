@@ -29,21 +29,35 @@ import { deleteComment } from "@/actions/videos/delete-comment";
 const commentId = Comment.CommentId.make("reaction");
 const videoId = Video.VideoId.make("video");
 
-beforeEach(() => {
-	mocks.getCurrentUser.mockResolvedValue({ id: "viewer" });
+const seedExistingComment = (
+	parentCommentId: Comment.CommentId | null = null,
+	storedVideoId: Video.VideoId = videoId,
+) => {
 	mocks.query.mockReset();
 	mocks.query.mockResolvedValue({ rows: [{ affectedRows: 1, insertId: 0 }] });
 	mocks.query.mockResolvedValueOnce({
-		rows: [[commentId, videoId, null, null]],
+		rows: [[commentId, storedVideoId, parentCommentId, null, null]],
 	});
+};
+
+beforeEach(() => {
+	mocks.getCurrentUser.mockResolvedValue({ id: "viewer" });
+	mocks.revalidatePath.mockReset();
+	seedExistingComment(null);
 });
 
 describe("deleted comment notifications", () => {
 	it.each([null, Comment.CommentId.make("")])(
-		"removes the reaction notification for a root with parent %j",
-		async (parentId) => {
+		"removes the reaction notification for a root with stored parent %j scoped by videoId",
+		async (storedParentId) => {
+			seedExistingComment(storedParentId);
+
 			await expect(
-				deleteComment({ commentId, videoId, parentId }),
+				deleteComment({
+					commentId,
+					videoId,
+					parentId: Comment.CommentId.make("wrong-client-parent"),
+				}),
 			).resolves.toEqual({ success: true });
 
 			expect(mocks.query).toHaveBeenCalledWith(
@@ -53,32 +67,35 @@ describe("deleted comment notifications", () => {
 			);
 			expect(mocks.query).toHaveBeenCalledWith(
 				expect.stringContaining(
-					"where (`notifications`.`type` in (?, ?) and JSON_EXTRACT(`notifications`.`data`, '$.comment.id') = ?)",
+					"where (`notifications`.`videoId` = ? and `notifications`.`type` in (?, ?) and JSON_EXTRACT(`notifications`.`data`, '$.comment.id') = ?)",
 				),
-				["comment", "reaction", commentId],
+				[videoId, "comment", "reaction", commentId],
 				"execute",
 			);
 			expect(mocks.revalidatePath).toHaveBeenCalledWith(`/s/${videoId}`);
 		},
 	);
 
-	it("removes reply notifications for replies to a deleted root", async () => {
+	it("removes reply notifications for replies to a deleted root scoped by videoId", async () => {
 		await deleteComment({ commentId, videoId, parentId: null });
 
 		expect(mocks.query).toHaveBeenCalledWith(
 			expect.stringContaining(
-				"where (`notifications`.`type` = ? and JSON_EXTRACT(`notifications`.`data`, '$.parentCommentId') = ?)",
+				"where (`notifications`.`videoId` = ? and `notifications`.`type` = ? and JSON_EXTRACT(`notifications`.`data`, '$.parentCommentId') = ?)",
 			),
-			["reply", commentId],
+			[videoId, "reply", commentId],
 			"execute",
 		);
 	});
 
-	it("still removes only the reply notification when deleting a reply", async () => {
+	it("uses the stored parentCommentId and stored videoId even when client inputs disagree", async () => {
+		const actualVideoId = Video.VideoId.make("actual-video");
+		seedExistingComment(Comment.CommentId.make("parent"), actualVideoId);
+
 		await deleteComment({
 			commentId,
-			videoId,
-			parentId: Comment.CommentId.make("parent"),
+			videoId: Video.VideoId.make("spoofed-video"),
+			parentId: null,
 		});
 
 		const deletes = mocks.query.mock.calls.filter(([query]) =>
@@ -86,11 +103,14 @@ describe("deleted comment notifications", () => {
 		);
 		expect(deletes).toEqual([
 			[
-				expect.stringContaining("'$.comment.id'"),
-				["reply", commentId],
+				expect.stringContaining(
+					"where (`notifications`.`videoId` = ? and `notifications`.`type` = ? and JSON_EXTRACT(`notifications`.`data`, '$.comment.id') = ?)",
+				),
+				[actualVideoId, "reply", commentId],
 				"execute",
 			],
 		]);
+		expect(mocks.revalidatePath).toHaveBeenCalledWith(`/s/${actualVideoId}`);
 	});
 
 	it("does not delete notifications for a missing or unowned comment", async () => {
