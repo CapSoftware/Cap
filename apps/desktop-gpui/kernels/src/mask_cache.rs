@@ -126,21 +126,20 @@ pub fn retain_masks<T: Clone>(
 
 pub fn finish_mask_build<T: Clone>(
     current: &[MaskEntry<T>],
-    completed: Vec<MaskEntry<T>>,
+    mut completed: Vec<MaskEntry<T>>,
 ) -> Vec<MaskEntry<T>> {
-    let requests: Vec<_> = completed
-        .iter()
-        .map(|entry| entry.request.clone())
-        .collect();
-    let matches = match_masks(current, &requests);
+    let mut used = vec![false; current.len()];
+    for entry in &mut completed {
+        if let Some(index) = current
+            .iter()
+            .enumerate()
+            .position(|(index, candidate)| !used[index] && candidate.request == entry.request)
+        {
+            used[index] = true;
+            entry.value = current[index].value.clone();
+        }
+    }
     completed
-        .into_iter()
-        .zip(matches)
-        .map(|(entry, matched)| match matched {
-            Some(index) if current[index].request == entry.request => current[index].clone(),
-            _ => entry,
-        })
-        .collect()
 }
 
 pub fn retired_mask_values<'a, T, K: Eq + Hash>(
@@ -308,6 +307,34 @@ mod tests {
         assert!(should_cancel_mask_build(&original, &inconsistent));
         assert!(should_cancel_mask_build(&inconsistent, &original));
         assert!(should_cancel_mask_build(&[], &original));
+    }
+
+    #[test]
+    fn completed_masks_keep_request_storage_and_consume_exact_matches_once() {
+        let request = requests(1).pop().unwrap();
+        let mut current = cached(&[request.clone(), request.clone()]);
+        current[1].value = None;
+        let completed = cached(&[request.clone(), request.clone(), request]);
+        let ids = completed
+            .iter()
+            .map(|entry| entry.request.id.as_ptr())
+            .collect::<Vec<_>>();
+        let extra = completed[2].value.clone().unwrap();
+
+        let installed = finish_mask_build(&current, completed);
+
+        assert!(Arc::ptr_eq(
+            installed[0].value.as_ref().unwrap(),
+            current[0].value.as_ref().unwrap()
+        ));
+        assert!(installed[1].value.is_none());
+        assert!(Arc::ptr_eq(installed[2].value.as_ref().unwrap(), &extra));
+        assert!(
+            installed
+                .iter()
+                .map(|entry| entry.request.id.as_ptr())
+                .eq(ids)
+        );
     }
 
     #[test]
