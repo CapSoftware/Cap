@@ -131,12 +131,25 @@ fn c_copies_the_colour_under_the_magnifier_as_hex() {
     let frame = image::RgbaImage::from_raw(2, 1, vec![0x61, 0x35, 0x2C, 255, 255, 255, 255, 255])
         .unwrap();
     let image = RenderImage::new(smallvec::smallvec![image::Frame::new(frame)]);
-    assert_eq!(pixel_hex(&image, (0.5, 0.5), (2., 1.)).as_deref(), Some("#2C3561"));
-    assert_eq!(pixel_hex(&image, (1.5, 0.5), (2., 1.)).as_deref(), Some("#FFFFFF"));
-    assert_eq!(pixel_hex(&image, (2.5, 0.5), (2., 1.)), None);
+    assert_eq!(
+        color::Format::Hex
+            .sample(&image, (0.5, 0.5), (2., 1.), color::Sample::Pixel)
+            .as_deref(),
+        Some("#2C3561")
+    );
+    assert_eq!(
+        color::Format::Hex
+            .sample(&image, (1.5, 0.5), (2., 1.), color::Sample::Pixel)
+            .as_deref(),
+        Some("#FFFFFF")
+    );
+    assert_eq!(
+        color::Format::Hex.sample(&image, (2.5, 0.5), (2., 1.), color::Sample::Pixel),
+        None
+    );
     assert_eq!(
         tr::capture_overlay::magnifier::hex_hint("#2C3561"),
-        "#2C3561 · C copies"
+        "#2C3561 · C copy · D text · V average · X format"
     );
 }
 

@@ -5856,7 +5856,7 @@ text_help = "拖过文字或点击窗口，复制其中的文字"
 text_keys = "方向键微移 1 pt · Esc 取消"
 
 [capture_overlay.magnifier]
-hex_hint = "{hex} · 按 C 复制"
+hex_hint = "{hex} · C 复制 · D 文字 · V 平均 · X 格式"
 hex_copied = "已复制 {hex}"
 
 [main.after_capture]

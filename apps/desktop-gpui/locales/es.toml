@@ -5856,7 +5856,7 @@ text_help = "Arrastra sobre el texto o haz clic en una ventana para copiar su te
 text_keys = "Las flechas mueven 1 pt · Esc cancela"
 
 [capture_overlay.magnifier]
-hex_hint = "{hex} · C copia"
+hex_hint = "{hex} · C copiar · D texto · V media · X formato"
 hex_copied = "{hex} copiado"
 
 [main.after_capture]
