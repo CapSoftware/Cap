@@ -109,6 +109,118 @@ pub(super) fn neighbour_marker(placed: &[PlacedMarker], time: f64, forward: bool
     }
 }
 
+pub(super) enum MarkerPress {
+    Select(usize),
+    Add(TimelineMarker),
+}
+
+pub(super) fn marker_press(
+    timeline: &TimelineConfiguration,
+    markers: &[TimelineMarker],
+    placed: &[PlacedMarker],
+    time: f64,
+) -> Option<MarkerPress> {
+    let epsilon = 0.5 / EDITOR_PREVIEW_FPS as f64;
+    let nearby = |at: f64| {
+        let start = placed.partition_point(|flag| at - flag.time >= epsilon);
+        placed[start..]
+            .iter()
+            .take_while(move |flag| flag.time - at < epsilon)
+    };
+    if !timeline.text_segments.is_empty()
+        && let Some(cap_project::TimelineFrameMapping::Hold { source, output_end }) =
+            timeline.get_frame_mapping(time)
+    {
+        let clip = source.segment;
+        let first = timeline
+            .marker_segment_index(clip.recording_clip, source.source_time)
+            .unwrap_or(source.segment_index);
+        let drawn_at = timeline
+            .output_time_for_source(clip.recording_clip, source.source_time)
+            .unwrap_or(output_end);
+        // A split preserves the frame neighbourhood. A trim or crossfade can
+        // put unrelated frames just as close to the flag on the ruler.
+        let continuous = |left: usize, right: usize| {
+            (left.min(right)..left.max(right)).all(|index| {
+                let a = &timeline.segments[index];
+                let b = &timeline.segments[index + 1];
+                a.recording_clip == b.recording_clip
+                    && a.end == b.start
+                    && timeline.effective_transition(index + 1).is_none()
+            })
+        };
+        // The hold freezes the incoming frame. The outgoing clip may show
+        // that same source instant even when its marker draws on an earlier trim.
+        let shared_outgoing = timeline
+            .effective_transition(source.segment_index)
+            .and_then(|transition| {
+                let elapsed = (source.source_time - clip.start) / clip.timescale;
+                if elapsed >= transition.duration {
+                    return None;
+                }
+                let index = source.segment_index - 1;
+                let outgoing = &timeline.segments[index];
+                let time = outgoing.end - (transition.duration - elapsed) * outgoing.timescale;
+                (outgoing.recording_clip == clip.recording_clip
+                    && (time - source.source_time).abs() < 1e-9)
+                    .then_some(index)
+            });
+        let closest = [(drawn_at, first), (output_end, source.segment_index)]
+            .into_iter()
+            .flat_map(|(at, segment)| {
+                nearby(at).filter_map(move |flag| {
+                    let marker = markers.get(flag.index)?;
+                    if marker.recording_clip != clip.recording_clip {
+                        return None;
+                    }
+                    let index =
+                        timeline.marker_segment_index(marker.recording_clip, marker.time)?;
+                    let target = &timeline.segments[segment];
+                    let delta = (marker.time - source.source_time).abs();
+                    let repeated = segment == first
+                        && (target.start..target.end).contains(&marker.time)
+                        && delta < epsilon * target.timescale;
+                    let shared = segment == source.segment_index && shared_outgoing == Some(index);
+                    (repeated || shared || continuous(index, segment)).then_some((
+                        segment != first && (drawn_at - output_end).abs() > 1e-9,
+                        (flag.time - at).abs(),
+                        delta,
+                        flag.index,
+                    ))
+                })
+            })
+            // A crossfade can put both trims at the same ruler position.
+            // Only a distinct hold-end position is a fallback.
+            .min_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.total_cmp(&b.1))
+                    .then_with(|| a.2.total_cmp(&b.2))
+            });
+        return Some(match closest {
+            Some((_, _, _, index)) => MarkerPress::Select(index),
+            None => MarkerPress::Add(TimelineMarker::new(clip.recording_clip, source.source_time)),
+        });
+    }
+    if let Some(marker) = nearby(time).next() {
+        return Some(MarkerPress::Select(marker.index));
+    }
+    let (recording_clip, source) = timeline.source_for_output_time(time)?;
+    let closest = timeline
+        .output_time_for_source(recording_clip, source)
+        .and_then(|at| {
+            nearby(at)
+                .map(|marker| ((marker.time - at).abs(), marker.index))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        });
+    if let Some((_, index)) = closest {
+        return Some(MarkerPress::Select(index));
+    }
+    Some(MarkerPress::Add(TimelineMarker::new(
+        recording_clip,
+        source,
+    )))
+}
+
 /// Splits the clip under each output time. Splits never move footage, so
 /// the times stay valid as the clips are cut one after another.
 pub(super) fn split_clips_at(timeline: &mut TimelineConfiguration, times: &[f64]) -> bool {
@@ -307,30 +419,23 @@ impl EditorWindow {
             return;
         }
         let time = time.clamp(0.0, self.total_duration());
-        let epsilon = 0.5 / EDITOR_PREVIEW_FPS as f64;
-        if let Some(existing) = self
-            .markers
-            .placed
-            .iter()
-            .find(|placed| (placed.time - time).abs() < epsilon)
-        {
-            let id = self.project.markers[existing.index].id.clone();
-            self.select_marker(Some(id), cx);
-            return;
-        }
-        let Some((recording_clip, source)) = self
-            .project
-            .timeline
-            .as_ref()
-            .and_then(|timeline| timeline.source_for_output_time(time))
-        else {
+        let Some(press) = self.project.timeline.as_ref().and_then(|timeline| {
+            marker_press(timeline, &self.project.markers, &self.markers.placed, time)
+        }) else {
             return;
         };
-        let marker = TimelineMarker::new(recording_clip, source);
-        let id = marker.id.clone();
-        self.project.markers.push(marker);
-        self.markers_changed("marker-add", window, cx);
-        self.select_marker(Some(id), cx);
+        match press {
+            MarkerPress::Select(index) => {
+                let id = self.project.markers[index].id.clone();
+                self.select_marker(Some(id), cx);
+            }
+            MarkerPress::Add(marker) => {
+                let id = marker.id.clone();
+                self.project.markers.push(marker);
+                self.markers_changed("marker-add", window, cx);
+                self.select_marker(Some(id), cx);
+            }
+        }
     }
 
     pub(super) fn jump_to_marker(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -1551,6 +1656,429 @@ mod tests {
         assert!((far - 7.0).abs() < secs_per_pixel * 2., "{far}");
         let near = marker_press_time(x_of(2.0) + 3., viewport, transform, 10., 2.0);
         assert_eq!(near, 2.0);
+    }
+
+    #[test]
+    fn drawn_markers_are_selectable_without_round_tripping_the_pointer() {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+            ],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 0.1, "end": 4.2, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        for (source, press) in [(0.1, 4.2), (10., 10.005)] {
+            let markers = [TimelineMarker::new(0, source)];
+            let placed = timeline.place_markers(&markers);
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, press),
+                Some(MarkerPress::Select(0))
+            ));
+            timeline.text_segments.clear();
+        }
+    }
+
+    #[test]
+    fn a_second_press_selects_the_marker_instead_of_adding_another() {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+            ],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 2.0, "end": 5.0, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        for expected_time in [2.0, 3.0] {
+            let Some(MarkerPress::Add(marker)) = marker_press(&timeline, &[], &[], 3.0) else {
+                panic!("the first press adds a marker");
+            };
+            assert_eq!((marker.recording_clip, marker.time), (0, expected_time));
+            let markers = [marker];
+            let placed = timeline.place_markers(&markers);
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, 3.0),
+                Some(MarkerPress::Select(0))
+            ));
+            timeline.text_segments.clear();
+        }
+    }
+
+    #[test]
+    fn closing_title_prefers_the_end_marker_over_a_nearby_frame() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 10.0, "end": 13.0, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 9.995), TimelineMarker::new(0, 10.0)];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[1].time, 13.0);
+        for press in [10.0, 11.0, 13.0] {
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, press),
+                Some(MarkerPress::Select(1))
+            ));
+        }
+    }
+
+    #[test]
+    fn repeated_footage_prefers_the_held_source_over_a_nearby_marker() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 2.0 },
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+            ],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 3.99609375, "end": 7.0, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        let markers = [
+            TimelineMarker::new(0, 2.0),
+            TimelineMarker::new(0, 1.99609375),
+        ];
+        let placed = timeline.place_markers(&markers);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 5.0),
+            Some(MarkerPress::Select(1))
+        ));
+    }
+
+    #[test]
+    fn a_marker_before_a_title_does_not_claim_the_held_frame() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 2.0, "end": 5.0, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 1.995)];
+        let placed = timeline.place_markers(&markers);
+        let Some(MarkerPress::Add(marker)) = marker_press(&timeline, &markers, &placed, 2.0) else {
+            panic!("the earlier marker is on the other side of the title");
+        };
+        assert_eq!(marker.time, 2.0);
+    }
+
+    #[test]
+    fn a_hold_at_a_cut_ignores_the_previous_clips_end_marker() {
+        for (recording, start) in [(1, 0.0), (0, 8.0)] {
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 1.0 },
+                    { "recordingSegment": recording, "timescale": 1.0, "start": start, "end": start + 2.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 2.0 },
+                ],
+                "zoomSegments": [],
+                "textSegments": [{ "start": 3.0, "end": 7.0, "layout": "fullscreen" }],
+            }))
+            .unwrap();
+            let markers = [
+                TimelineMarker::new(recording, start + 2.0),
+                TimelineMarker::new(0, 0.005),
+            ];
+            let placed = timeline.place_markers(&markers);
+            assert_eq!(placed[1].time, 7.0);
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, 5.0),
+                Some(MarkerPress::Select(1))
+            ));
+            let previous = &markers[..1];
+            let Some(MarkerPress::Add(marker)) =
+                marker_press(&timeline, previous, &timeline.place_markers(previous), 5.0)
+            else {
+                panic!("the previous clip's end is not the held frame");
+            };
+            assert_eq!((marker.recording_clip, marker.time), (0, 0.0));
+        }
+    }
+
+    #[test]
+    fn hold_hits_use_the_same_rounding_and_end_tolerance_as_placement() {
+        for (segments, start, end, marker) in [
+            (
+                serde_json::json!([
+                    {"recordingSegment": 1, "start": 0.0, "end": 1.0, "timescale": 1.0},
+                    {"recordingSegment": 0, "start": 0.0, "end": 2.0, "timescale": 1.0}
+                ]),
+                1.3,
+                4.0,
+                0.3,
+            ),
+            (
+                serde_json::json!([{"start": 0.0, "end": 10.0, "timescale": 1.0}]),
+                10.0,
+                13.0,
+                10.0000005,
+            ),
+        ] {
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": segments,
+                "zoomSegments": [],
+                "textSegments": [{"start": start, "end": end, "layout": "fullscreen"}],
+            }))
+            .unwrap();
+            let markers = [TimelineMarker::new(0, marker)];
+            let placed = timeline.place_markers(&markers);
+            assert_eq!(placed[0].time, end);
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, start + 1.0),
+                Some(MarkerPress::Select(0))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_close_source_in_a_distant_trim_does_not_claim_the_hold() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 2.00390625, "end": 3.00390625, "timescale": 1.0},
+                {"start": 0.0, "end": 10.0, "timescale": 1.0}
+            ],
+            "zoomSegments": [],
+            "textSegments": [{"start": 3.0, "end": 6.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let mut markers = vec![TimelineMarker::new(0, 2.00390625)];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[0].time, 0.0);
+        let Some(MarkerPress::Add(marker)) = marker_press(&timeline, &markers, &placed, 4.0) else {
+            panic!("the marker on the earlier trim is six seconds away");
+        };
+        markers.push(marker);
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[1].time, 6.0);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 4.0),
+            Some(MarkerPress::Select(1))
+        ));
+    }
+
+    #[test]
+    fn repeated_footage_uses_the_speed_where_the_markers_are_drawn() {
+        for (first_speed, speed, offset, hit) in [
+            (1.0, 0.5, 0.005, true),
+            (1.0, 2.0, 0.012, false),
+            (2.0, 1.0, 0.012, true),
+            (0.5, 1.0, 0.005, false),
+        ] {
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": first_speed, "start": 0.0, "end": first_speed },
+                    { "recordingSegment": 0, "timescale": speed, "start": 0.0, "end": 2.0 },
+                ],
+                "zoomSegments": [],
+                "textSegments": [{ "start": 1.0, "end": 3.0, "layout": "fullscreen" }],
+            }))
+            .unwrap();
+            let markers = [TimelineMarker::new(0, offset)];
+            let placed = timeline.place_markers(&markers);
+            let press = marker_press(&timeline, &markers, &placed, 2.0);
+            assert!(matches!(
+                (hit, press),
+                (true, Some(MarkerPress::Select(0))) | (false, Some(MarkerPress::Add(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn rounded_trim_still_finds_a_marker_near_the_title_end() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 2.0, "end": 10.0 }],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 0.3, "end": 4.205, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 2.301)];
+        let placed = timeline.place_markers(&markers);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 4.2),
+            Some(MarkerPress::Select(0))
+        ));
+    }
+
+    #[test]
+    fn a_hold_on_repeated_footage_recognizes_a_flag_across_a_split() {
+        for (speed, hit) in [(1.0, true), (0.5, false), (2.0, true)] {
+            let split = 2.0 / speed;
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": [
+                    {"start": 0.0, "end": 2.0, "timescale": speed},
+                    {"start": 2.0, "end": 4.0, "timescale": 1.0},
+                    {"start": 0.0, "end": 10.0, "timescale": 1.0}
+                ],
+                "zoomSegments": [],
+                "textSegments": [{"start": split + 4.0, "end": split + 7.0, "layout": "fullscreen"}],
+            }))
+            .unwrap();
+            let markers = [TimelineMarker::new(0, 1.995)];
+            let placed = timeline.place_markers(&markers);
+            assert_eq!(placed[0].time, 1.995 / speed);
+            let press = marker_press(&timeline, &markers, &placed, split + 5.0);
+            assert!(matches!(
+                (hit, press),
+                (true, Some(MarkerPress::Select(0))) | (false, Some(MarkerPress::Add(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn coincident_hold_lookups_choose_the_nearest_flag_across_the_crossfade() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 3.0, "timescale": 1.0},
+                {"start": 1.01171875, "end": 7.0, "timescale": 4.0}
+            ],
+            "transitions": [{"segmentIndex": 1, "duration": 0.5, "type": "cross-fade"}],
+            "zoomSegments": [],
+            "textSegments": [{"start": 2.99609375, "end": 6.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [
+            TimelineMarker::new(0, 2.9990234375),
+            TimelineMarker::new(0, 3.001953125),
+        ];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(timeline.output_time_for_source(0, 2.99609375), Some(6.0));
+        assert_eq!(placed[0].index, 1);
+        for press in [5.0, 6.0] {
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, press),
+                Some(MarkerPress::Select(1))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_hold_prefers_the_flag_near_placement_over_the_crossfade_fallback() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 2.0048828125, "timescale": 1.0},
+                {"start": 0.0, "end": 4.0, "timescale": 2.0},
+                {"start": 2.0, "end": 4.0, "timescale": 1.0}
+            ],
+            "transitions": [{"segmentIndex": 2, "duration": 1.0, "type": "cross-fade"}],
+            "zoomSegments": [],
+            "textSegments": [{"start": 3.0048828125, "end": 6.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [
+            TimelineMarker::new(0, 2.005859375),
+            TimelineMarker::new(0, 2.00390625),
+        ];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[0].time, 2.00390625);
+        assert_eq!(placed[1].time, 6.0029296875);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 5.0),
+            Some(MarkerPress::Select(1))
+        ));
+        let fallback = &markers[..1];
+        assert!(matches!(
+            marker_press(&timeline, fallback, &timeline.place_markers(fallback), 5.0),
+            Some(MarkerPress::Select(0))
+        ));
+    }
+
+    #[test]
+    fn a_hold_on_matching_crossfade_frames_selects_the_outgoing_flag() {
+        for (speed, incoming_start, held_time, hold_start) in [
+            (1.0, 2.0, 2.0, 3.001953125),
+            (0.5, 2.5, 2.5, 5.501953125),
+            (1.0, 2.0, 2.25, 3.501953125),
+        ] {
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": [
+                    {"start": 0.0, "end": held_time + 0.001953125, "timescale": 1.0},
+                    {"start": 1.0, "end": 3.0, "timescale": speed},
+                    {"start": incoming_start, "end": incoming_start + 2.0, "timescale": 1.0}
+                ],
+                "transitions": [{"segmentIndex": 2, "duration": 1.0, "type": "cross-fade"}],
+                "zoomSegments": [],
+                "textSegments": [{"start": hold_start, "end": 6.0, "layout": "fullscreen"}],
+            }))
+            .unwrap();
+            let markers = [TimelineMarker::new(0, held_time + 0.00390625)];
+            let placed = timeline.place_markers(&markers);
+            assert_eq!(placed[0].time, 6.0 + 0.00390625 / speed);
+            for press in [5.75, 6.0] {
+                assert!(matches!(
+                    marker_press(&timeline, &markers, &placed, press),
+                    Some(MarkerPress::Select(0))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_hold_on_a_crossfade_ignores_the_outgoing_flag_at_the_title_end() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 2.0, "timescale": 0.5},
+                {"start": 1.744, "end": 4.0, "timescale": 1.0}
+            ],
+            "transitions": [{"segmentIndex": 1, "duration": 0.5, "type": "cross-fade"}],
+            "zoomSegments": [],
+            "textSegments": [{"start": 3.5, "end": 6.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 1.75), TimelineMarker::new(0, 1.745)];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[1].time, 6.0);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 4.0),
+            Some(MarkerPress::Select(1))
+        ));
+
+        let outgoing = &markers[..1];
+        let Some(MarkerPress::Add(marker)) =
+            marker_press(&timeline, outgoing, &timeline.place_markers(outgoing), 4.0)
+        else {
+            panic!("the outgoing flag belongs to the other side of the crossfade");
+        };
+        assert_eq!(marker.time, 1.744);
+    }
+
+    #[test]
+    fn a_hold_selects_a_nearby_flag_drawn_on_an_overlapping_trim() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 2.0, "timescale": 1.0},
+                {"start": 1.997, "end": 4.0, "timescale": 1.0},
+                {"start": 0.0, "end": 4.0, "timescale": 1.0}
+            ],
+            "zoomSegments": [],
+            "textSegments": [{"start": 6.004, "end": 9.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 1.999)];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[0].time, 1.999);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 7.0),
+            Some(MarkerPress::Select(0))
+        ));
+    }
+
+    #[test]
+    fn a_hold_just_before_a_cut_ignores_a_flag_across_the_gap() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 2.0, "timescale": 1.0},
+                {"start": 2.003, "end": 4.0, "timescale": 1.0}
+            ],
+            "zoomSegments": [],
+            "textSegments": [{"start": 1.998, "end": 5.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 2.003)];
+        let placed = timeline.place_markers(&markers);
+        assert!((placed[0].time - 5.002).abs() < 1e-6);
+        let Some(MarkerPress::Add(marker)) = marker_press(&timeline, &markers, &placed, 3.0) else {
+            panic!("the next clip starts after the held frame");
+        };
+        assert!((marker.time - 1.998).abs() < 1e-6);
     }
 
     #[test]
