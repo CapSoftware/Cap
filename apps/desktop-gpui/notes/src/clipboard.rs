@@ -115,13 +115,10 @@ impl Editor {
     }
 
     pub fn paste_markdown(&mut self, markdown: &str) -> Change {
-        if let Some(url) = single_url(markdown)
-            && !self.selection.is_collapsed()
-        {
-            return self.set_link(Some(url.to_string()));
-        }
         let (start, end) = self.ordered();
-        if self.block(start.block).kind.is_code() && start.block == end.block {
+        if (self.block(start.block).kind.is_code() && start.block == end.block)
+            || (start != end && single_url(markdown).is_some())
+        {
             return self.paste_plain(markdown);
         }
         let parsed = Document::from_markdown(markdown);
@@ -142,8 +139,10 @@ impl Editor {
     }
 
     pub fn paste_plain(&mut self, text: &str) -> Change {
-        if let Some(url) = single_url(text)
-            && !self.selection.is_collapsed()
+        let (start, end) = self.ordered();
+        if start != end
+            && (start.block != end.block || self.block(start.block).kind.takes_marks())
+            && let Some(url) = single_url(text)
         {
             return self.set_link(Some(url.to_string()));
         }
@@ -151,7 +150,6 @@ impl Editor {
         if text.is_empty() {
             return self.delete_selection();
         }
-        let (start, end) = self.ordered();
         self.begin();
         let at = self.delete_between(start, end);
         let pending = self.pending.take();
