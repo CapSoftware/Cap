@@ -7,6 +7,7 @@ import {
 	getContentTransferFolderSubtree,
 	getContentTransferStorageBlockReason,
 	getContentTransferSubtreeVideoCounts,
+	matchesReviewedDestination,
 	planPersonalFolderDestinations,
 } from "@/lib/content-transfer";
 
@@ -81,6 +82,29 @@ describe("content transfer planning", () => {
 				create: true,
 			},
 		]);
+	});
+
+	it("reuses and validates the same child when only its parent ID casing changes", () => {
+		const projects = folder("projects", "Projects", "TEAM");
+		const [, plan] = planPersonalFolderDestinations({
+			sourceFolders: [
+				folder("root", "Team"),
+				folder("child", "Projects", "root"),
+			],
+			sourceRootFolderId: "root",
+			targetFolders: [folder("team", "Team"), projects],
+			makeId: () => "new",
+		});
+
+		expect(plan).toMatchObject({
+			destinationFolderId: "projects",
+			destinationParentId: "team",
+			create: false,
+		});
+		expect(matchesReviewedDestination(projects, plan)).toBe(true);
+		expect(
+			matchesReviewedDestination({ ...projects, parentId: "other" }, plan),
+		).toBe(false);
 	});
 
 	it("rejects cycles and ambiguous destination folders", () => {

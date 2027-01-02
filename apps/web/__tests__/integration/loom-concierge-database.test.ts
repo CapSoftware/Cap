@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@cap/database";
 import {
+	agentApiOperations,
+	folders,
 	importedVideos,
 	loomMigrationImports,
 	loomMigrationRequests,
 	organizationMembers,
 	organizations,
+	sharedVideos,
 	users,
 	videos,
 	videoUploads,
 } from "@cap/database/schema";
 import {
+	Folder,
 	Organisation,
 	type Storage as StorageDomain,
 	User,
@@ -25,8 +29,13 @@ import {
 	describe,
 	expect,
 	it,
+	onTestFinished,
 	vi,
 } from "vitest";
+import type {
+	ContentTransferPayload,
+	ContentTransferProgress,
+} from "@/lib/content-transfer";
 import {
 	type LoomMigrationResult,
 	unwrapLoomMigrationResult,
@@ -864,6 +873,662 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 		expect((await getRequest(requestId)).status).not.toBe("completed");
 		expect(fixture.sendEmail).not.toHaveBeenCalled();
 	});
+
+	async function makeLoomTransfer(state: "queued" | "running" = "running") {
+		const { Storage } = await import("@cap/web-backend/src/Storage/index");
+		const { runWorkflowPromise } = await import("@/lib/workflow-runtime");
+		const { transferOneVideo } = await import(
+			"@/workflows/transfer-organization-content"
+		);
+		const { ownerId, organizationId } = await makeOrganization();
+		const targetUserId = await addMember(organizationId, "member");
+		const videoId = Video.VideoId.make(id());
+		const sourceFolderId = Folder.FolderId.make(id());
+		const destinationFolderId = Folder.FolderId.make(id());
+		const personalFolderId = Folder.FolderId.make(id());
+		const operationId = id();
+		const item = {
+			videoId,
+			name: "Loom import",
+			sourceOwnerId: ownerId,
+			sourceMembershipId: id(),
+			sourceFolderId,
+			destinationFolderId,
+			bucketId: null,
+			storageIntegrationId: null,
+			sourceUploadPhase: null,
+		};
+		const deferred = {
+			status: "pending" as const,
+			rawFileKey: `previous-owner/${videoId}/raw-upload.webm`,
+		};
+		await db()
+			.insert(videos)
+			.values({
+				id: videoId,
+				ownerId,
+				orgId: organizationId,
+				metadata: { loomDeferredProcessing: deferred },
+			});
+		await db()
+			.insert(folders)
+			.values([
+				{
+					id: sourceFolderId,
+					createdById: ownerId,
+					organizationId,
+					spaceId: organizationId,
+					name: "Projects",
+				},
+				{
+					id: destinationFolderId,
+					createdById: targetUserId,
+					organizationId,
+					name: "Projects",
+				},
+				{
+					id: personalFolderId,
+					createdById: targetUserId,
+					organizationId,
+					name: "Personal",
+				},
+			]);
+		await db().insert(sharedVideos).values({
+			id: item.sourceMembershipId,
+			videoId,
+			folderId: sourceFolderId,
+			organizationId,
+			sharedByUserId: ownerId,
+		});
+		const { access } = await runWorkflowPromise(
+			Storage.getS3WritableAccessForUser(ownerId, organizationId),
+		);
+		const source = `${ownerId}/${videoId}/raw-upload.webm`;
+		const destination = `${targetUserId}/${videoId}/raw-upload.webm`;
+		const sourcePoster = `${ownerId}/${videoId}/screenshot/screen-capture.jpg`;
+		const poster = `${targetUserId}/${videoId}/screenshot/screen-capture.jpg`;
+		const result = `${targetUserId}/${videoId}/result.mp4`;
+		const put = (key: string, value: string) =>
+			runWorkflowPromise(access.putObject(key, value));
+		const list = async (owner: User.UserId) => {
+			const page = await runWorkflowPromise(
+				access.listObjects({ prefix: `${owner}/${videoId}/`, maxKeys: 100 }),
+			);
+			return (page.Contents ?? []).map((object) => object.Key);
+		};
+		await put(source, "original");
+		await put(sourcePoster, "imported");
+		onTestFinished(async () => {
+			await runWorkflowPromise(
+				access.deleteObjects(
+					[source, sourcePoster, destination, poster, result].map((Key) => ({
+						Key,
+					})),
+				),
+			);
+		});
+
+		await db().insert(importedVideos).values({
+			id: videoId,
+			orgId: organizationId,
+			source: "loom",
+			sourceId: loomId(),
+		});
+		const payload: ContentTransferPayload = {
+			version: 1,
+			organizationId,
+			requestedByUserId: ownerId,
+			source: { type: "organization" },
+			sourceRootFolderId: sourceFolderId,
+			sourceFolderIds: [sourceFolderId],
+			targetUserId,
+			targetEmail: "recipient@example.com",
+			folderPlan: [
+				{
+					sourceFolderId,
+					sourceParentId: null,
+					sourcePublic: false,
+					destinationFolderId,
+					destinationParentId: null,
+					name: "Projects",
+					color: "normal",
+					create: false,
+				},
+			],
+			videoPlan: [item],
+			createdAt: new Date().toISOString(),
+		};
+		const progress: ContentTransferProgress = {
+			phase: state === "queued" ? "queued" : "creating_folders",
+			totalVideos: 1,
+			processedVideos: 0,
+			transferredVideos: 0,
+			alreadyOwnedVideos: 0,
+			copiedObjects: 0,
+			currentVideoId: null,
+			removedSourceFolder: false,
+			cleanupWarnings: [],
+		};
+		await db().insert(agentApiOperations).values({
+			id: operationId,
+			userId: ownerId,
+			kind: "transfer_org_content",
+			resourceId: organizationId,
+			state,
+			payload,
+			result: progress,
+		});
+		const transfer = () =>
+			transferOneVideo(operationId, payload, item, progress);
+		return {
+			operationId,
+			organizationId,
+			videoId,
+			ownerId,
+			targetUserId,
+			item,
+			deferred,
+			transfer,
+			personalFolderId,
+			async moveToPersonalFolder() {
+				const { placeOwnedVideos } = await import(
+					"@/actions/folders/move-items"
+				);
+				signInAs(targetUserId);
+				await placeOwnedVideos({
+					organizationId,
+					videoIds: [videoId],
+					folderId: personalFolderId,
+					location: { type: "personal" },
+				});
+			},
+			source,
+			destination,
+			poster,
+			result,
+			list,
+			put,
+			remove: (key: string) => runWorkflowPromise(access.deleteObject(key)),
+		};
+	}
+
+	it("requires another review if the planner now reuses a folder it would have created", async () => {
+		const { ownerId, organizationId } = await makeOrganization();
+		const targetUserId = await addMember(organizationId, "member");
+		const sourceRootFolderId = Folder.FolderId.make(id());
+		await db()
+			.insert(folders)
+			.values([
+				{
+					id: sourceRootFolderId,
+					organizationId,
+					createdById: ownerId,
+					spaceId: organizationId,
+					name: "Projects",
+				},
+				{
+					id: Folder.FolderId.make(id()),
+					organizationId,
+					createdById: targetUserId,
+					name: "Projects",
+				},
+			]);
+		signInAs(ownerId);
+		const { getContentTransferPreview, startContentTransfer } = await import(
+			"@/actions/organization/content-transfer"
+		);
+		const planner = await import("@/lib/content-transfer");
+		const { planPersonalFolderDestinations } = planner;
+		const previousPlanner = vi
+			.spyOn(planner, "planPersonalFolderDestinations")
+			.mockImplementationOnce((input) =>
+				planPersonalFolderDestinations({ ...input, targetFolders: [] }),
+			);
+		onTestFinished(() => previousPlanner.mockRestore());
+		const input = {
+			source: { type: "organization" as const },
+			sourceRootFolderId,
+			targetUserId,
+		};
+		const preview = await getContentTransferPreview(input);
+		expect(preview.foldersToCreate).toBe(1);
+		await expect(
+			startContentTransfer({ ...input, previewToken: preview.previewToken }),
+		).rejects.toThrow("Review the transfer again");
+		const updated = await getContentTransferPreview(input);
+		expect(updated.foldersToReuse).toBe(1);
+		await expect(
+			startContentTransfer({ ...input, previewToken: updated.previewToken }),
+		).resolves.toHaveProperty("operationId");
+	});
+
+	it("stops an old worker before it writes files or releases the retry's reservation", async () => {
+		const {
+			videoId,
+			ownerId,
+			targetUserId,
+			operationId,
+			deferred,
+			transfer,
+			list,
+		} = await makeLoomTransfer();
+		const claims = await import("@/lib/claim-loom-original");
+		const reservation = { operationId, deferred };
+		const first = await claims.claimLoomOriginal(videoId, ownerId, reservation);
+		if (!first) throw new Error("Failed to reserve the original");
+		expect(
+			await claims.claimLoomOriginal(videoId, ownerId, reservation),
+		).toBeTruthy();
+		const stale = vi
+			.spyOn(claims, "claimLoomOriginal")
+			.mockResolvedValueOnce(first);
+		onTestFinished(() => stale.mockRestore());
+		await expect(transfer()).rejects.toThrow("Loom original changed");
+		expect(await list(targetUserId)).toEqual([]);
+		expect(await claims.claimLoomOriginal(videoId, ownerId)).toBeNull();
+		expect(
+			await claims.claimLoomOriginal(videoId, ownerId, {
+				operationId: id(),
+				deferred,
+			}),
+		).toBeNull();
+	});
+
+	it.for([
+		"unfiled",
+		"operator",
+		"recipient",
+		"deleted destination",
+		"public collection",
+	] as const)(
+		"respects the recipient's folder choice after reassignment (%s)",
+		async (choice) => {
+			const {
+				organizationId,
+				videoId,
+				ownerId,
+				targetUserId,
+				item,
+				operationId,
+				personalFolderId,
+				moveToPersonalFolder,
+			} = await makeLoomTransfer("queued");
+			const { reassignLoomImport } = await import("@/lib/loom-import-reassign");
+			const { transferOrganizationContentWorkflow } = await import(
+				"@/workflows/transfer-organization-content"
+			);
+			await expect(
+				reassignLoomImport({
+					organizationId,
+					videoId,
+					fromUserId: ownerId,
+					toUserId: targetUserId,
+					options:
+						choice === "unfiled" || choice === "recipient"
+							? undefined
+							: { folderId: personalFolderId },
+				}),
+			).resolves.toMatchObject({ status: "moved" });
+			if (choice === "recipient") await moveToPersonalFolder();
+			const publicCaps = async () => {
+				const { getPublicCollectionPageData } = await import(
+					"@/lib/public-collections"
+				);
+				return (
+					await getPublicCollectionPageData(personalFolderId, 1)
+				)?.videos.map(({ id }) => id);
+			};
+			if (choice === "deleted destination") {
+				await db()
+					.delete(folders)
+					.where(eq(folders.id, item.destinationFolderId));
+			}
+			if (choice === "public collection") {
+				await db()
+					.update(folders)
+					.set({ public: true })
+					.where(eq(folders.id, personalFolderId));
+				await db()
+					.update(videos)
+					.set({ public: true })
+					.where(eq(videos.id, videoId));
+				expect(await publicCaps()).toEqual([videoId]);
+			}
+			const placement = () =>
+				db()
+					.select({
+						ownerId: videos.ownerId,
+						folderId: videos.folderId,
+						shareId: sharedVideos.id,
+					})
+					.from(videos)
+					.leftJoin(sharedVideos, eq(sharedVideos.videoId, videos.id))
+					.where(eq(videos.id, videoId));
+			expect(await placement()).toEqual([
+				{
+					ownerId: targetUserId,
+					folderId: choice === "unfiled" ? null : personalFolderId,
+					shareId: null,
+				},
+			]);
+			await transferOrganizationContentWorkflow({ operationId });
+			if (choice === "public collection") {
+				expect(await publicCaps()).toEqual([videoId]);
+			}
+			expect(await placement()).toEqual([
+				{
+					ownerId: targetUserId,
+					folderId:
+						choice === "unfiled" ? item.destinationFolderId : personalFolderId,
+					shareId: null,
+				},
+			]);
+			const [operation] = await db()
+				.select()
+				.from(agentApiOperations)
+				.where(eq(agentApiOperations.id, operationId));
+			expect(operation).toMatchObject({
+				state: "succeeded",
+				result: {
+					removedSourceFolder: true,
+					copiedObjects: 0,
+					cleanupWarnings: [],
+				},
+			});
+		},
+	);
+
+	it.for(["renamed", "moved"] as const)(
+		"rejects a %s destination if a reassigned Cap needs it after folder setup",
+		async (change) => {
+			const {
+				organizationId,
+				videoId,
+				ownerId,
+				targetUserId,
+				personalFolderId,
+				item,
+				operationId,
+			} = await makeLoomTransfer("queued");
+			const { reassignLoomImport } = await import("@/lib/loom-import-reassign");
+			const { placeOwnedVideos } = await import("@/actions/folders/move-items");
+			const { transferOrganizationContentWorkflow } = await import(
+				"@/workflows/transfer-organization-content"
+			);
+			await expect(
+				reassignLoomImport({
+					organizationId,
+					videoId,
+					fromUserId: ownerId,
+					toUserId: targetUserId,
+					options: { folderId: personalFolderId },
+				}),
+			).resolves.toMatchObject({ status: "moved" });
+			await db()
+				.update(folders)
+				.set(
+					change === "renamed"
+						? { name: "Archive" }
+						: { parentId: personalFolderId },
+				)
+				.where(eq(folders.id, item.destinationFolderId));
+
+			const runtime = await import("@/lib/workflow-runtime");
+			const { runWorkflowPromise } = runtime;
+			const storage = vi
+				.spyOn(runtime, "runWorkflowPromise")
+				.mockImplementationOnce(async (effect) => {
+					signInAs(targetUserId);
+					await placeOwnedVideos({
+						organizationId,
+						videoIds: [videoId],
+						folderId: null,
+						location: { type: "personal" },
+					});
+					return runWorkflowPromise(effect);
+				});
+			onTestFinished(() => storage.mockRestore());
+
+			await expect(
+				transferOrganizationContentWorkflow({ operationId }),
+			).rejects.toThrow("destination folder changed after review");
+			const [video] = await db()
+				.select()
+				.from(videos)
+				.where(eq(videos.id, videoId));
+			expect(video?.folderId).toBeNull();
+			const source = await db()
+				.select()
+				.from(folders)
+				.where(eq(folders.id, item.sourceFolderId));
+			expect(source).toHaveLength(1);
+		},
+	);
+
+	it.for(["deleted", "public"] as const)(
+		"rejects a %s destination before copying media that needs placement",
+		async (scenario) => {
+			const { operationId, item, list, targetUserId, ownerId, source } =
+				await makeLoomTransfer("queued");
+			const { transferOrganizationContentWorkflow } = await import(
+				"@/workflows/transfer-organization-content"
+			);
+			if (scenario === "deleted") {
+				await db()
+					.delete(folders)
+					.where(eq(folders.id, item.destinationFolderId));
+			} else {
+				await db()
+					.update(folders)
+					.set({ public: true })
+					.where(eq(folders.id, item.destinationFolderId));
+			}
+			await expect(
+				transferOrganizationContentWorkflow({ operationId }),
+			).rejects.toThrow(/destination folder (was removed|changed)/);
+			expect(await list(ownerId)).toContain(source);
+			expect(await list(targetUserId)).toEqual([]);
+		},
+	);
+
+	it.for(["shared", "unshared"] as const)(
+		"places the backfilled Cap in the recipient's folder (%s)",
+		async (sharing) => {
+			const { organizationId, videoId, ownerId, targetUserId, item, transfer } =
+				await makeLoomTransfer();
+			const { backfillLoomImport } = await import("@/lib/loom-import-backfill");
+			const ownerFolderId = Folder.FolderId.make(id());
+			await db().insert(folders).values({
+				id: ownerFolderId,
+				organizationId,
+				createdById: ownerId,
+				name: "Owner imports",
+			});
+			const [member] = await db()
+				.select({ email: users.email })
+				.from(users)
+				.where(eq(users.id, targetUserId));
+			if (!member?.email) throw new Error("Missing recipient email");
+			const shared = () =>
+				db()
+					.select()
+					.from(sharedVideos)
+					.where(eq(sharedVideos.id, item.sourceMembershipId));
+			await expect(
+				backfillLoomImport(organizationId, {
+					videoId,
+					ownerEmail: member.email,
+					folderId:
+						sharing === "shared" ? item.destinationFolderId : ownerFolderId,
+				}),
+			).resolves.toMatchObject({
+				status: "updated",
+				changes: ["owner", "folder"],
+			});
+			expect(await shared()).toHaveLength(1);
+			if (sharing === "unshared") {
+				const { removeVideosFromOrganization } = await import(
+					"@/actions/organizations/remove-videos"
+				);
+				signInAs(targetUserId);
+				await expect(
+					removeVideosFromOrganization(organizationId, [videoId]),
+				).resolves.toMatchObject({ success: true });
+				expect(await shared()).toHaveLength(0);
+			}
+			await expect(transfer()).resolves.toMatchObject({
+				copiedObjects: 0,
+				cleanupWarnings: [],
+			});
+			expect(await shared()).toHaveLength(0);
+			const [video] = await db()
+				.select()
+				.from(videos)
+				.where(eq(videos.id, videoId));
+			expect(video?.folderId).toBe(item.destinationFolderId);
+		},
+	);
+
+	it.for(["kept", "deleted"] as const)(
+		"preserves a recipient's move during cleanup when the original folder is %s",
+		async (originalFolder) => {
+			const {
+				personalFolderId,
+				moveToPersonalFolder,
+				videoId,
+				ownerId,
+				targetUserId,
+				item,
+				transfer,
+				list,
+				destination,
+				poster,
+			} = await makeLoomTransfer();
+			const interrupted = new Error("Worker stopped before source cleanup");
+			const sync = vi
+				.spyOn(
+					await import("@/lib/sync-video-storage-names"),
+					"enqueueVideoStorageNameSync",
+				)
+				.mockRejectedValueOnce(interrupted);
+			onTestFinished(() => sync.mockRestore());
+			await expect(transfer()).rejects.toBe(interrupted);
+
+			await moveToPersonalFolder();
+			if (originalFolder === "deleted") {
+				await db()
+					.delete(folders)
+					.where(eq(folders.id, item.destinationFolderId));
+			}
+
+			await expect(transfer()).resolves.toMatchObject({
+				processedVideos: 1,
+				transferredVideos: 1,
+				alreadyOwnedVideos: 0,
+				copiedObjects: 2,
+				cleanupWarnings: [],
+			});
+			const [video] = await db()
+				.select()
+				.from(videos)
+				.where(eq(videos.id, videoId));
+			expect(video).toMatchObject({
+				ownerId: targetUserId,
+				folderId: personalFolderId,
+				metadata: {
+					loomDeferredProcessing: {
+						status: "pending",
+						rawFileKey: destination,
+					},
+				},
+			});
+			expect(await list(ownerId)).toEqual([]);
+			expect(await list(targetUserId)).toEqual([destination, poster]);
+		},
+	);
+
+	it.for(["started", "complete"] as const)(
+		"resumes source cleanup after recipient conversion is %s",
+		async (status) => {
+			const {
+				videoId,
+				ownerId,
+				targetUserId,
+				transfer,
+				source,
+				destination,
+				poster,
+				result,
+				put,
+				remove,
+				list,
+			} = await makeLoomTransfer();
+			const { getPendingLoomProcessing, startDeferredLoomProcessing } =
+				await import("@/lib/loom-deferred-processing");
+			fixture.start.mockClear();
+			const sync = vi.spyOn(
+				await import("@/lib/sync-video-storage-names"),
+				"enqueueVideoStorageNameSync",
+			);
+			onTestFinished(() => sync.mockRestore());
+			const interrupted = new Error("Worker stopped before source cleanup");
+			sync.mockImplementationOnce(async () => {
+				const [moved] = await db()
+					.select()
+					.from(videos)
+					.where(eq(videos.id, videoId));
+				expect(moved?.ownerId).toBe(targetUserId);
+				expect(
+					getPendingLoomProcessing(moved?.metadata, targetUserId, videoId),
+				).toBe(destination);
+				expect(
+					await startDeferredLoomProcessing({
+						videoId,
+						ownerId: targetUserId,
+						bucketId: null,
+						rawFileKey: destination,
+					}),
+				).toBe("started");
+				throw interrupted;
+			});
+			await expect(transfer()).rejects.toBe(interrupted);
+			if (status === "complete") {
+				await put(poster, "new screenshot");
+				await db()
+					.update(videos)
+					.set({
+						metadata: {
+							loomDeferredProcessing: { status, rawFileKey: destination },
+						},
+					})
+					.where(eq(videos.id, videoId));
+				await db()
+					.delete(videoUploads)
+					.where(eq(videoUploads.videoId, videoId));
+				await remove(destination);
+				const incomplete = await transfer();
+				expect(incomplete.cleanupWarnings).toHaveLength(1);
+				expect(await list(ownerId)).toContain(source);
+				await put(result, "converted");
+			}
+			await expect(transfer()).resolves.toMatchObject({
+				processedVideos: 1,
+				transferredVideos: 1,
+				alreadyOwnedVideos: 0,
+				copiedObjects: 2,
+				cleanupWarnings: [],
+			});
+			expect(await list(ownerId)).toEqual([]);
+			expect(await list(targetUserId)).toEqual([
+				status === "complete" ? result : destination,
+				poster,
+			]);
+			expect(fixture.start).toHaveBeenCalledTimes(1);
+			expect(fixture.start.mock.calls[0]?.[1]).toMatchObject([
+				{ videoId, userId: targetUserId, rawFileKey: destination },
+			]);
+		},
+	);
 
 	it("uploads restricted MP4 files to storage and starts processing", async () => {
 		const { ownerId, organizationId } = await makeOrganization({

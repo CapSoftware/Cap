@@ -1,3 +1,4 @@
+export const DEFERRED_PROCESSING_RECLAIM_MS = 30 * 60 * 1000;
 export const LOOM_REASSIGN_CLAIM_TTL_MS = 60 * 60 * 1000;
 
 export function getOwnerOriginalKey(

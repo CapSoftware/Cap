@@ -35,11 +35,25 @@ function write(table: unknown) {
 	return chain([{ affectedRows: 1 }], entry);
 }
 
-const fakeDb = {
-	select: () => chain(selectResults.shift() ?? []),
+const transaction = {
+	select: () => ({
+		from(table: unknown) {
+			const [, access, video, folder, membership] = selectResults;
+			if (table === Db.organizations) return chain(access);
+			if (table === Db.videos) return chain(video);
+			if (table === Db.folders) return chain(folder);
+			if (table === Db.sharedVideos) return chain(membership);
+			throw new Error("Unexpected transfer query");
+		},
+	}),
 	update: write,
 	delete: write,
-	transaction: (run: (tx: unknown) => Promise<unknown>) => run(fakeDb),
+};
+
+const fakeDb = {
+	select: () => chain(selectResults[0]),
+	update: write,
+	transaction: (run: (tx: unknown) => Promise<unknown>) => run(transaction),
 };
 
 const bucket = {
@@ -110,7 +124,18 @@ const payload: ContentTransferPayload = {
 	sourceFolderIds: ["source-folder"],
 	targetUserId,
 	targetEmail: "target@cap.test",
-	folderPlan: [],
+	folderPlan: [
+		{
+			sourceFolderId: item.sourceFolderId,
+			sourceParentId: null,
+			sourcePublic: false,
+			destinationFolderId: item.destinationFolderId,
+			destinationParentId: null,
+			name: "Projects",
+			color: "normal",
+			create: false,
+		},
+	],
 	videoPlan: [item],
 	createdAt: new Date(0).toISOString(),
 };
@@ -163,7 +188,7 @@ beforeEach(() => {
 		],
 		[{ ownerId: "admin", memberUserId: targetUserId, memberRole: "member" }],
 		[{ ownerId: sourceOwnerId, source: recordingSource, ...storage }],
-		[{ id: item.destinationFolderId }],
+		[{ id: item.destinationFolderId, name: "Projects", parentId: null }],
 		[{ id: item.sourceMembershipId, folderId: item.sourceFolderId }],
 	);
 });
@@ -211,6 +236,39 @@ describe("content transfer workflow", () => {
 			true,
 		);
 	});
+
+	it.each([null, "processing"])(
+		"does not copy a Loom original already claimed for conversion (upload %s)",
+		async (uploadPhase) => {
+			const rawFileKey = `${sourceOwnerId}/${videoId}/raw-upload.webm`;
+			objects.set(rawFileKey, 42);
+			const metadata = {
+				loomDeferredProcessing: {
+					status: "started",
+					startedAt: new Date().toISOString(),
+					rawFileKey,
+				},
+			};
+			for (const index of [0, 2]) {
+				const [row] = selectResults[index] as Array<Record<string, unknown>>;
+				selectResults[index] = [{ ...row, metadata, uploadPhase }];
+			}
+
+			await expect(
+				transferOneVideo(
+					"operation",
+					payload,
+					{ ...item, sourceUploadPhase: null },
+					progress,
+				),
+			).rejects.toBeInstanceOf(RetryableError);
+			expect(objects.get(rawFileKey)).toBe(42);
+			expect(objects.has(`${targetUserId}/${videoId}/raw-upload.webm`)).toBe(
+				false,
+			);
+			expect(writes.some((write) => write.table === Db.videos)).toBe(false);
+		},
+	);
 
 	it("retries instead of moving keys when the recording's media changes during the copy", async () => {
 		const { type, outputKey, thumbnailKey, previewKey } = recordingSource;

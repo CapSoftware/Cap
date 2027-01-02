@@ -1,3 +1,8 @@
+import {
+	DEFERRED_PROCESSING_RECLAIM_MS,
+	getOwnerOriginalKey,
+} from "@/lib/loom-original-key";
+
 export const CONTENT_TRANSFER_KIND = "transfer_org_content" as const;
 export const MAX_CONTENT_TRANSFER_VIDEOS = 10_000;
 export const MAX_CONTENT_TRANSFER_FOLDERS = 2_000;
@@ -76,6 +81,18 @@ export type ContentTransferProgress = {
 };
 
 const normalizeFolderName = (name: string) => name.trim().toLocaleLowerCase();
+const parentKey = (parentId: string | null) => parentId?.toLowerCase() ?? null;
+
+export function matchesReviewedDestination(
+	folder: Pick<ContentTransferFolder, "name" | "parentId">,
+	plan: ContentTransferFolderPlan | undefined,
+) {
+	return (
+		plan !== undefined &&
+		parentKey(folder.parentId) === parentKey(plan.destinationParentId) &&
+		normalizeFolderName(folder.name) === normalizeFolderName(plan.name)
+	);
+}
 
 export function buildContentTransferFolderRows<T extends ContentTransferFolder>(
 	folders: T[],
@@ -169,8 +186,7 @@ export function planPersonalFolderDestinations({
 		(a, b) =>
 			(rowsById.get(a.id)?.depth ?? 0) - (rowsById.get(b.id)?.depth ?? 0),
 	);
-	const targetByParent = new Map<string, ContentTransferFolder[]>();
-	const parentKey = (parentId: string | null) => parentId ?? "__root__";
+	const targetByParent = new Map<string | null, ContentTransferFolder[]>();
 	for (const folder of targetFolders) {
 		const key = parentKey(folder.parentId);
 		const siblings = targetByParent.get(key) ?? [];
@@ -301,6 +317,23 @@ export function getContentTransferStorageBlockReason({
 		return "The Cap uses a personal storage bucket owned by another user";
 	}
 	return null;
+}
+
+export function canReclaimLoomOriginal(
+	startedAt: string | undefined,
+	now = Date.now(),
+) {
+	return now - Date.parse(startedAt ?? "") > DEFERRED_PROCESSING_RECLAIM_MS;
+}
+
+export function getContentTransferLoomKeys(
+	rawFileKey: string,
+	{ videoId, sourceOwnerId }: ContentTransferVideoPlan,
+	targetUserId: string,
+) {
+	const source = getOwnerOriginalKey(rawFileKey, sourceOwnerId, videoId);
+	const destination = getOwnerOriginalKey(rawFileKey, targetUserId, videoId);
+	return source && destination ? { source, destination } : null;
 }
 
 export function moveContentTransferSourceKeys<T extends object>(
