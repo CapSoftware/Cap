@@ -1970,6 +1970,8 @@ impl Playback {
                 } else {
                     self.preview_speed.get()
                 };
+                let next_deadline = start
+                    + speed.presentation_time(frame_duration, clock_anchor_frame, frame_number);
                 if requested_speed != speed {
                     if speed > PreviewSpeed::NORMAL && requested_speed == PreviewSpeed::NORMAL {
                         make_room_for_slowdown(
@@ -1981,10 +1983,7 @@ impl Playback {
                             &mut largest_prefetched_frame_bytes,
                         );
                     }
-                    start += speed.wall_time(
-                        frame_duration,
-                        frame_number.saturating_sub(clock_anchor_frame),
-                    );
+                    start = next_deadline;
                     clock_anchor_frame = frame_number;
                     speed = requested_speed;
                     tracing::debug!(
@@ -1993,9 +1992,6 @@ impl Playback {
                         "preview speed changed"
                     );
                 }
-
-                let next_deadline = start
-                    + speed.presentation_time(frame_duration, clock_anchor_frame, frame_number);
 
                 if adopted.is_none() {
                     if start.saturating_duration_since(Instant::now()) > frame_duration

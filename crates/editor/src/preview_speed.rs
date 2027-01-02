@@ -298,6 +298,29 @@ mod tests {
     }
 
     #[test]
+    fn changing_preview_speed_keeps_the_transition_frame_on_its_tick() {
+        let interval = Duration::from_secs_f64(1.0 / 60.0);
+        for old in [PreviewSpeed(5), PreviewSpeed(6), PreviewSpeed(7)] {
+            for new in [PreviewSpeed::NORMAL, PreviewSpeed(8)] {
+                let mut frame = 0;
+                for tick in 1..=u32::from(old.0) {
+                    frame = old.next_frame(frame);
+                    let deadline = old.presentation_time(interval, 0, frame);
+                    assert_eq!(
+                        deadline + new.presentation_time(interval, frame, frame),
+                        interval * tick
+                    );
+                    let next = new.next_frame(frame);
+                    assert_eq!(
+                        deadline + new.presentation_time(interval, frame, next),
+                        interval * tick + new.wall_time(interval, next - frame)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn fractional_preview_deadlines_stay_within_one_frame_of_media_time() {
         let interval = Duration::from_secs_f64(1.0 / 60.0);
         for value in [1.25, 1.5, 1.75] {
