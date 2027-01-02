@@ -1405,13 +1405,17 @@ fn get_whisper_context(model_path: &str) -> Result<Arc<WhisperContext>, String> 
 /// back; elsewhere it is kept for the next run.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn release_whisper_context_after_transcription() {
-    *WHISPER_CONTEXT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = None;
+    release_whisper_context();
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn release_whisper_context_after_transcription() {}
+
+fn release_whisper_context() {
+    *WHISPER_CONTEXT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+}
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 struct CachedParakeetContext {
@@ -2863,7 +2867,7 @@ fn preload_parakeet(_model_dir: &str) -> Result<(), String> {
 pub(crate) fn release_live_models() {
     {
         let _guard = lock_transcription_worker_slot();
-        release_whisper_context_after_transcription();
+        release_whisper_context();
         release_parakeet_now();
         nano::release();
     }
@@ -2909,7 +2913,7 @@ pub(crate) fn release_live_models_if_idle() -> bool {
         Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Err(TryLockError::WouldBlock) => return false,
     };
-    release_whisper_context_after_transcription();
+    release_whisper_context();
     release_parakeet_now();
     nano::release();
     drop(guard);
