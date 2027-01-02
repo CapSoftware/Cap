@@ -100,29 +100,33 @@ fn strip_accent(c: char) -> char {
 }
 
 pub(crate) fn snippet(text: &str, start: usize, end: usize, radius: usize) -> String {
-    let before: Vec<(usize, char)> = text[..start].char_indices().collect();
-    let from = before
-        .len()
-        .checked_sub(radius)
-        .map(|i| before[i].0)
-        .unwrap_or(0);
+    let from = if radius == 0 {
+        start
+    } else {
+        text[..start]
+            .char_indices()
+            .rev()
+            .nth(radius - 1)
+            .map_or(0, |(i, _)| i)
+    };
     let after = &text[end..];
     let to = after
         .char_indices()
         .nth(radius)
         .map(|(i, _)| end + i)
         .unwrap_or(text.len());
-    let mut out = String::new();
+    let mut out = String::with_capacity(to - from);
     if from > 0 {
         out.push('\u{2026}');
     }
-    out.push_str(
-        text[from..to]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .as_str(),
-    );
+    let mut words = text[from..to].split_whitespace();
+    if let Some(first) = words.next() {
+        out.push_str(first);
+        for word in words {
+            out.push(' ');
+            out.push_str(word);
+        }
+    }
     if to < text.len() {
         out.push('\u{2026}');
     }
@@ -166,6 +170,17 @@ mod tests {
         assert_eq!(hit("José", "josé"), Some("José"));
         assert_eq!(hit("", "a"), None);
         assert_eq!(hit("abc", ""), None);
+    }
+
+    #[test]
+    fn snippet_limits_both_sides_by_characters_in_the_original_text() {
+        let text = "long 👋🏽   会議 é終!";
+        let start = text.find("会議").unwrap();
+        let end = start + "会議".len();
+        assert_eq!(snippet(text, start, end, 0), "…会議…");
+        assert_eq!(snippet(text, start, end, 4), "…🏽 会議 é終!");
+        assert_eq!(snippet(text, start, end, 5), "…👋🏽 会議 é終!");
+        assert_eq!(snippet(text, start, end, 40), "long 👋🏽 会議 é終!");
     }
 
     #[test]
