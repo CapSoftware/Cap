@@ -1270,6 +1270,7 @@ fn transcode_video_attempt(
         .map_err(|e| format!("Failed to write header: {e}"))?;
 
     let mut video_frame = ffmpeg::frame::Video::empty();
+    let mut frame_times = FrameTimes::new(video_time_base, fps);
     let mut copied_shape = None;
     let mut scaler: Option<ImportScaler> = None;
     let mut frames_processed = 0u64;
@@ -1325,7 +1326,7 @@ fn transcode_video_attempt(
                 if strict && video_frame.is_corrupt() {
                     return Err("Imported video contains a corrupt frame".to_string());
                 }
-                let timestamp = frame_timestamp(&video_frame, video_time_base);
+                let timestamp = frame_times.next(&video_frame);
                 let frame = convert_for_encode(
                     &video_frame,
                     &mut scaler,
@@ -1375,7 +1376,7 @@ fn transcode_video_attempt(
                 return Err("Imported video contains a corrupt frame".to_string());
             }
             frames_processed += 1;
-            let timestamp = frame_timestamp(&video_frame, video_time_base);
+            let timestamp = frame_times.next(&video_frame);
             let frame = convert_for_encode(
                 &video_frame,
                 &mut scaler,
@@ -2148,11 +2149,43 @@ fn kept_color_reads_back(
         && frame.color_range() != ffmpeg::color::Range::JPEG)
 }
 
-fn frame_timestamp(frame: &ffmpeg::frame::Video, time_base: ffmpeg::Rational) -> Duration {
-    let timestamp = frame.pts().unwrap_or(0);
-    let seconds = timestamp as f64 * f64::from(time_base.numerator())
-        / f64::from(time_base.denominator().max(1));
-    Duration::from_secs_f64(seconds.max(0.0))
+/// WMV files store only decode times, so a stream that may reorder its frames
+/// decodes to frames without a presentation time. Those take the decoder's best
+/// effort time. The ones it holds back until the end have neither and follow at
+/// the last distance, at most one frame, so that none runs past a later time.
+struct FrameTimes {
+    time_base: ffmpeg::Rational,
+    frame: i64,
+    step: i64,
+    last: Option<i64>,
+}
+
+impl FrameTimes {
+    fn new(time_base: ffmpeg::Rational, fps: u32) -> Self {
+        let frame = frame_duration_ticks(time_base, fps);
+        Self {
+            time_base,
+            frame,
+            step: frame,
+            last: None,
+        }
+    }
+
+    fn next(&mut self, frame: &ffmpeg::frame::Video) -> Duration {
+        let timestamp = frame
+            .pts()
+            .or(frame.timestamp())
+            .unwrap_or_else(|| self.last.map_or(0, |last| last.saturating_add(self.step)));
+        if let Some(last) = self.last
+            && timestamp > last
+        {
+            self.step = timestamp.saturating_sub(last).min(self.frame);
+        }
+        self.last = Some(timestamp);
+        let seconds = timestamp as f64 * f64::from(self.time_base.numerator())
+            / f64::from(self.time_base.denominator().max(1));
+        Duration::from_secs_f64(seconds.max(0.0))
+    }
 }
 
 /// The Y'CbCr matrix an imported display.mp4 is written and tagged with. The
@@ -4976,6 +5009,46 @@ mod tests {
             )
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_wmv_whose_frames_have_no_presentation_time_keeps_its_pace() {
+        ffmpeg::init().unwrap();
+        let root = temp_dir("wmv-decode-times");
+        let source = root.join("source.wmv");
+        let film = X264Source {
+            b_frames: 2,
+            ..X264Source::new(avformat::Pixel::YUV420P)
+        };
+        if !film.write(&source) {
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        let output = root.join("display.mp4");
+        import_video(&source, &output, None, &root, &|_| {}, None).unwrap();
+        let times = decoded_frame_seconds(&output);
+        assert_eq!(times.len(), 45);
+        for (index, time) in times.iter().enumerate() {
+            let expected = times[0] + index as f64 / 30.0;
+            assert!(
+                (time - expected).abs() < 0.002,
+                "frame {index} at {time}, expected {expected}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_frame_without_any_time_follows_by_one_frame_at_most() {
+        let mut times = FrameTimes::new(ffmpeg::Rational(1, 1000), 25);
+        let mut next = |pts: Option<i64>| {
+            let mut frame = ffmpeg::frame::Video::empty();
+            frame.set_pts(pts);
+            times.next(&frame).as_millis()
+        };
+        let given = [Some(0), None, Some(70), None, Some(9000), None, Some(9050)];
+        assert_eq!(given.map(&mut next), [0, 40, 70, 100, 9000, 9040, 9050]);
     }
 
     #[test]
