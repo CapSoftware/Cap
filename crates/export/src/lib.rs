@@ -290,6 +290,15 @@ impl ExporterBuilder {
         } else {
             None
         };
+        let load_audio = include_audio && audio_cancellation.is_none();
+        let segments = cap_editor::create_export_segments(
+            &recording_meta,
+            studio_meta,
+            &project_config,
+            &recordings,
+            self.force_ffmpeg_decoder,
+            load_audio,
+        );
         let (segments, streaming_audio) = if let Some(control) = &audio_cancellation {
             let recording = recording_meta.clone();
             let studio = studio_meta.clone();
@@ -298,35 +307,16 @@ impl ExporterBuilder {
             let preparation = tokio::task::spawn_blocking(move || {
                 ExportAudioPreparation::open(&recording, &studio, cancellation, abort)
             });
-            let segments = cap_editor::create_segments_without_audio(
-                &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
-            )
-            .await;
             let (segments, audio) =
-                finish_audio_preparation(segments, preparation, &control.stop).await?;
+                finish_audio_preparation(segments.await, preparation, &control.stop).await?;
             (segments, Some(audio))
-        } else if !include_audio {
-            let segments = cap_editor::create_segments_without_audio(
-                &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
-            )
-            .await
-            .map_err(Error::MediaLoad)?;
-            (segments, None)
         } else {
-            let segments = cap_editor::create_segments(
-                &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
-            )
-            .await
-            .map_err(Error::MediaLoad)?;
-            for segment in &segments {
-                segment.audio.get().await.map_err(Error::MediaLoad)?;
-                segment.system_audio.get().await.map_err(Error::MediaLoad)?;
+            let segments = segments.await.map_err(Error::MediaLoad)?;
+            if load_audio {
+                for segment in &segments {
+                    segment.audio.get().await.map_err(Error::MediaLoad)?;
+                    segment.system_audio.get().await.map_err(Error::MediaLoad)?;
+                }
             }
             (segments, None)
         };

@@ -1,6 +1,6 @@
 use crate::project::LoadedProject;
 use anyhow::{Context, Result, anyhow, bail};
-use cap_project::XY;
+use cap_project::{TimelineConfiguration, TimelineFrameMapping, XY};
 use cap_rendering::{
     FrameWindows, GpuOutputFormat, Nv12RenderStartupBreakdownMs, Nv12RenderedFrame, RenderSegment,
     RenderVideoConstants, SharedWgpuDevice,
@@ -136,6 +136,33 @@ fn reuse_device() -> bool {
     std::env::var("RF_REUSE_DEVICE").map_or(true, |value| value != "0")
 }
 
+fn chunk_clips(
+    timeline: Option<&TimelineConfiguration>,
+    fps: u32,
+    frames: [u32; 2],
+) -> impl Iterator<Item = u32> {
+    (frames[0]..frames[1])
+        .filter_map(move |frame| timeline?.get_frame_mapping(f64::from(frame) / f64::from(fps)))
+        .flat_map(|mapping| match mapping {
+            TimelineFrameMapping::Single { source, .. }
+            | TimelineFrameMapping::Hold { source, .. } => {
+                [Some(source.segment.recording_clip), None]
+            }
+            TimelineFrameMapping::Transition {
+                outgoing, incoming, ..
+            } => [
+                Some(outgoing.segment.recording_clip),
+                Some(incoming.segment.recording_clip),
+            ],
+        })
+        .flatten()
+}
+
+fn uses_software_decoder(status: &cap_rendering::DecoderStatus) -> bool {
+    status.decoder_type != cap_rendering::DecoderType::Unopened
+        && !status.decoder_type.is_hardware_accelerated()
+}
+
 #[derive(Deserialize)]
 pub struct VideoRequest {
     pub project: PathBuf,
@@ -233,10 +260,16 @@ pub async fn render(request: VideoRequest) -> Result<VideoResult> {
     timings.constants_ms = phase.elapsed().as_millis() as u64;
 
     let phase = Instant::now();
-    let segments = cap_editor::create_segments_without_audio(
+    let segments = cap_editor::create_video_segments_for_clips(
         &project.recording_meta,
         &project.studio_meta,
+        &project.recordings,
         false,
+        chunk_clips(
+            project.config.timeline.as_ref(),
+            request.fps,
+            request.frames,
+        ),
     )
     .await
     .map_err(|error| anyhow!("decoders: {error}"))?;
@@ -246,18 +279,14 @@ pub async fn render(request: VideoRequest) -> Result<VideoResult> {
     // still produces correct frames, just several times slower, and would
     // set the whole export's finish. With RF_REQUIRE_GPU=1 the chunk fails
     // fast instead, so the orchestrator retries it on a healthy engine.
-    let screen_hw = segments.iter().all(|segment| {
-        segment
-            .decoders
-            .screen_decoder_status()
-            .decoder_type
-            .is_hardware_accelerated()
-    });
-    let camera_hw = segments.iter().all(|segment| {
+    let screen_hw = !segments
+        .iter()
+        .any(|segment| uses_software_decoder(segment.decoders.screen_decoder_status()));
+    let camera_hw = !segments.iter().any(|segment| {
         segment
             .decoders
             .camera_decoder_status()
-            .is_none_or(|status| status.decoder_type.is_hardware_accelerated())
+            .is_some_and(uses_software_decoder)
     });
     timings.gpu_path = Some(serde_json::json!({
         "software_adapter": constants.is_software_adapter,
@@ -834,6 +863,61 @@ impl Drop for CudaFrames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_readers_include_both_sides_only_during_the_transition() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"recordingSegment": 5, "start": 0, "end": 6, "timescale": 1},
+                {"recordingSegment": 3, "start": 10, "end": 16, "timescale": 1}
+            ],
+            "transitions": [{"segmentIndex": 1, "type": "cross-fade", "duration": 2}],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        let clips = |frames| chunk_clips(Some(&timeline), 30, frames).collect::<Vec<_>>();
+        assert_eq!(clips([119, 120]), [5]);
+        assert_eq!(clips([120, 121]), [5, 3]);
+        assert_eq!(clips([179, 180]), [5, 3]);
+        assert_eq!(clips([180, 181]), [3]);
+    }
+
+    #[test]
+    fn chunk_inside_a_fullscreen_hold_keeps_the_frozen_clip() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"recordingSegment": 2, "start": 0, "end": 2, "timescale": 1},
+                {"recordingSegment": 1, "start": 0, "end": 4, "timescale": 1}
+            ],
+            "zoomSegments": [],
+            "textSegments": [{"start": 1, "end": 4, "layout": "fullscreen"}]
+        }))
+        .unwrap();
+        assert!(matches!(
+            timeline.get_frame_mapping(3.0),
+            Some(TimelineFrameMapping::Hold { .. })
+        ));
+        assert_eq!(
+            chunk_clips(Some(&timeline), 30, [90, 91]).collect::<Vec<_>>(),
+            [2]
+        );
+    }
+
+    #[test]
+    fn gpu_check_rejects_software_but_excludes_unopened_readers() {
+        use cap_rendering::{DecoderStatus, DecoderType};
+        let software = |decoder_type| {
+            uses_software_decoder(&DecoderStatus {
+                decoder_type,
+                video_width: 1280,
+                video_height: 720,
+                fallback_reason: None,
+            })
+        };
+        assert!(software(DecoderType::FFmpegSoftware));
+        assert!(!software(DecoderType::FFmpegHardware));
+        assert!(!software(DecoderType::Unopened));
+    }
 
     #[test]
     fn annex_b_packets_become_length_prefixed_samples() {

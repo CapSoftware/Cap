@@ -12,7 +12,10 @@ use super::*;
 use crate::estimates::SampleTiming;
 use cap_editor::{InputSounds, SegmentMedia};
 use cap_enc_ffmpeg::{PacketSink, h264::SoftwareEncoderTuning};
-use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
+use cap_project::{
+    ProjectConfiguration, RecordingMeta, StudioRecordingMeta, TimelineConfiguration,
+    TimelineFrameMapping, TimelineSegment,
+};
 use cap_rendering::{ProjectRecordingsMeta, RenderVideoConstants};
 use std::{
     io::{BufReader, BufWriter, Read, Write},
@@ -30,6 +33,36 @@ const CORES_PER_CHUNK: usize = 4;
 /// matches a standard export's at the seam.
 pub(crate) fn preroll_frames(fps: u32, start: u32) -> u32 {
     (fps / 2).max(16).min(start)
+}
+
+fn rendered_frames(fps: u32, frames: &Range<u32>) -> Range<u32> {
+    frames.start - preroll_frames(fps, frames.start)..frames.end
+}
+
+fn chunk_segments(
+    timeline: &TimelineConfiguration,
+    fps: u32,
+    rendered: Range<u32>,
+) -> &[TimelineSegment] {
+    let all = timeline.segments.as_slice();
+    // A hold inside a transition freezes the incoming frame. When it ends,
+    // the renderer can need the earlier outgoing segment again.
+    if rendered.is_empty() || !timeline.hold_windows().is_empty() {
+        return all;
+    }
+    let mapping = |frame| timeline.get_frame_mapping(f64::from(frame) / f64::from(fps));
+    let first = match mapping(rendered.start) {
+        Some(TimelineFrameMapping::Single { source, .. }) => source,
+        Some(TimelineFrameMapping::Transition { outgoing, .. }) => outgoing,
+        _ => return all,
+    };
+    let last = match mapping(rendered.end - 1) {
+        Some(TimelineFrameMapping::Single { source, .. }) => source,
+        Some(TimelineFrameMapping::Transition { incoming, .. }) => incoming,
+        _ => return all,
+    };
+    all.get(first.segment_index..=last.segment_index)
+        .unwrap_or(all)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -830,11 +863,21 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     };
 
     let mut extra_segments = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
-    for _ in 1..plan.chunks.len() {
-        extra_segments.push(cap_editor::create_segments_without_audio(
+    for frames in plan.chunks.iter().skip(1) {
+        let clips = base
+            .project_config
+            .timeline
+            .as_ref()
+            .map(|timeline| chunk_segments(timeline, fps, rendered_frames(fps, frames)))
+            .unwrap_or_default()
+            .iter()
+            .map(|segment| segment.recording_clip);
+        extra_segments.push(cap_editor::create_video_segments_for_clips(
             &base.recording_meta,
             &base.studio_meta,
+            &base.recordings,
             settings.force_ffmpeg_decoder,
+            clips,
         ));
     }
     let extra_segments = futures::future::try_join_all(extra_segments).await?;
@@ -957,8 +1000,8 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             let _ = index;
             None
         };
-        let preroll = preroll_frames(fps, frames.start);
-        let rendered = frames.start - preroll..frames.end;
+        let rendered = rendered_frames(fps, frames);
+        let preroll = frames.start - rendered.start;
         let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let worker_progress = progress.clone();
@@ -1120,6 +1163,60 @@ mod tests {
         assert_eq!(preroll_frames(15, 1000), 16);
         assert_eq!(preroll_frames(30, 10), 10);
         assert_eq!(preroll_frames(30, 0), 0);
+    }
+
+    #[test]
+    fn chunk_readers_cover_preroll_and_reordered_cuts_up_to_the_exclusive_end() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"recordingSegment": 1, "start": 0, "end": 2, "timescale": 1},
+                {"recordingSegment": 5, "start": 2, "end": 6, "timescale": 2},
+                {"recordingSegment": 2, "start": 0, "end": 2, "timescale": 1},
+                {"recordingSegment": 5, "start": 0, "end": 2, "timescale": 1},
+                {"recordingSegment": 0, "start": 0, "end": 2, "timescale": 1}
+            ],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        let clips = |frames| {
+            chunk_segments(&timeline, 30, rendered_frames(30, &frames))
+                .iter()
+                .map(|s| s.recording_clip)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(clips(120..180), [5, 2]);
+        assert_eq!(clips(136..180), [2]);
+        assert_eq!(clips(120..240), [5, 2, 5]);
+        assert_eq!(clips(120..301), [1, 5, 2, 5, 0]);
+    }
+
+    #[test]
+    fn chunk_readers_cover_both_sides_of_a_transition_and_fall_back_for_holds() {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"recordingSegment": 2, "start": 0, "end": 2, "timescale": 1},
+                {"recordingSegment": 1, "start": 0, "end": 4, "timescale": 1},
+                {"recordingSegment": 0, "start": 0, "end": 4, "timescale": 1}
+            ],
+            "transitions": [{"segmentIndex": 2, "type": "cross-fade", "duration": 1}],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        let clips = |timeline: &TimelineConfiguration, frames| {
+            chunk_segments(timeline, 30, frames)
+                .iter()
+                .map(|s| s.recording_clip)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(clips(&timeline, 100..150), [1]);
+        assert_eq!(clips(&timeline, 150..151), [1, 0]);
+        assert_eq!(clips(&timeline, 179..200), [1, 0]);
+        assert_eq!(clips(&timeline, 180..200), [0]);
+        timeline.text_segments = serde_json::from_value(serde_json::json!([
+            {"start": 5.2, "end": 7, "layout": "fullscreen"}
+        ]))
+        .unwrap();
+        assert_eq!(clips(&timeline, 190..220), [2, 1, 0]);
     }
 
     #[test]
