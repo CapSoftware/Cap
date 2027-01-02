@@ -121,6 +121,11 @@ const nextConfig = {
 				source: "/api/commercial/:path*",
 				destination: "https://l.cap.so/api/commercial/:path*",
 			},
+			// Before the "/s/:videoId" rewrite, which would also match "<id>.md".
+			{
+				source: "/s/:videoId([A-Za-z0-9_-]+)\\.md",
+				destination: "/s/:videoId/markdown",
+			},
 			{
 				source: "/s/:videoId",
 				destination: "/s/:videoId",

@@ -145,6 +145,7 @@ export const buildShareVideoMetadata = ({
 		alternates: {
 			canonical: urls.shareUrl,
 			types: {
+				"text/markdown": `${urls.shareUrl}.md`,
 				"application/json+oembed": [
 					{
 						title,
@@ -222,7 +223,10 @@ export const buildShareScreenshotMetadata = ({
 	return {
 		title,
 		description,
-		alternates: { canonical: shareUrl },
+		alternates: {
+			canonical: shareUrl,
+			types: { "text/markdown": `${shareUrl}.md` },
+		},
 		openGraph: {
 			type: "website",
 			url: shareUrl,
