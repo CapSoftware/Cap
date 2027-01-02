@@ -310,6 +310,8 @@ async fn estimate(
         video_encoder_failure_at: None,
         #[cfg(feature = "test-hooks")]
         turbo_chunk_failure: None,
+        #[cfg(feature = "test-hooks")]
+        stream_copy_failure: false,
     };
     let progress_editor = editor.clone();
     let progress_cancel = cancel.clone();

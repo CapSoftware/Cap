@@ -357,6 +357,8 @@ impl ExporterBuilder {
             video_encoder_failure_at: None,
             #[cfg(feature = "test-hooks")]
             turbo_chunk_failure: None,
+            #[cfg(feature = "test-hooks")]
+            stream_copy_failure: false,
         })
     }
 }
@@ -665,6 +667,13 @@ impl Mp4ExporterBase {
     pub fn fail_turbo_chunk(&mut self, chunk: usize) {
         self.0.turbo_chunk_failure = Some(chunk);
     }
+
+    /// Makes the stream copy fall back to the render pipeline after it has
+    /// consumed the streaming audio, as a late copy failure does.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_stream_copy(&mut self) {
+        self.0.stream_copy_failure = true;
+    }
 }
 
 pub struct ExporterBase {
@@ -687,6 +696,8 @@ pub struct ExporterBase {
     video_encoder_failure_at: Option<u32>,
     #[cfg(feature = "test-hooks")]
     turbo_chunk_failure: Option<usize>,
+    #[cfg(feature = "test-hooks")]
+    stream_copy_failure: bool,
 }
 
 impl ExporterBase {
