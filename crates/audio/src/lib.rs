@@ -8,6 +8,7 @@ mod sync_analysis;
 mod transcription_timing;
 mod voice;
 mod voice_level;
+mod voice_leveler;
 mod voice_tone;
 
 pub use audio_data::*;
