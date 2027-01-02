@@ -3512,28 +3512,42 @@ fn write_caption_piece_text(
     else {
         return false;
     };
-    let drawn_here =
+    let Some(drawn) =
         derive_caption_track_segments(std::slice::from_ref(source), timeline, recording_durations)
-            .iter()
-            .any(|segment| {
+            .into_iter()
+            .find(|segment| {
                 segment.id == item.id && segment.start == item.start && segment.end == item.end
-            });
-    if !drawn_here {
+            })
+    else {
         return false;
-    }
-    if source.words.is_empty() {
+    };
+    let kept_text = if source.words.is_empty() {
         source.text = item.text.clone();
+        None
+    } else if item.text.split_whitespace().next().is_none() {
+        // Cleared, the piece keeps its words, and shows them again, so the
+        // editor, a save and an export agree.
+        Some(drawn.text)
     } else {
         replace_caption_piece_words(source, &piece, &item.text);
+        None
+    };
+    if let Some(text) = kept_text
+        && let Some(item) = project
+            .timeline
+            .as_mut()
+            .and_then(|timeline| timeline.caption_segments.get_mut(index))
+    {
+        item.text = text;
     }
     true
 }
 
 /// Puts `text` in place of the words `piece` shows. Same word count keeps
 /// their timings; otherwise the words are spread inside the piece, so every
-/// typed word shows where it was typed. Text with no words leaves them, so
-/// the piece never drops out of the track mid-edit and moves the edit onto
-/// the next caption.
+/// typed word shows where it was typed. The caller never passes text with
+/// no words, so the piece never drops out of the track mid-edit and moves
+/// the edit onto the next caption.
 fn replace_caption_piece_words(
     source: &mut CaptionSegment,
     piece: &cap_project::CaptionPiece,
@@ -4343,6 +4357,7 @@ mod tests {
         let before = track(&project);
         project.timeline.as_mut().unwrap().caption_segments[0].text = String::new();
         write_caption_text_edit_to_source(&mut project, 0, &durations);
+        assert_eq!(track(&project), before);
         edit(&mut project, 0, "hello there");
         assert_eq!(track(&project), before);
 
