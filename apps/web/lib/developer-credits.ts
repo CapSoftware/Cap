@@ -7,7 +7,7 @@ import {
 	developerCreditTransactions,
 } from "@cap/database/schema";
 import { and, eq, sql } from "drizzle-orm";
-import { MICRO_CREDITS_PER_DOLLAR } from "@/lib/developer-pricing";
+import { centsToMicroCredits } from "@/lib/developer-pricing";
 import {
 	AVAILABLE_AFTER_FIELD,
 	heldTranscriptMicroCredits,
@@ -28,9 +28,7 @@ export async function addCreditsToAccount({
 	metadata?: Record<string, unknown>;
 	executor?: DeveloperCreditTransaction;
 }): Promise<number> {
-	const microCreditsToAdd = Math.floor(
-		(amountCents / 100) * MICRO_CREDITS_PER_DOLLAR,
-	);
+	const microCreditsToAdd = centsToMicroCredits(amountCents);
 
 	const grant = async (tx: DeveloperCreditTransaction) => {
 		if (referenceId && referenceType) {

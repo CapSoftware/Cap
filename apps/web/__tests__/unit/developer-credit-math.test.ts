@@ -1,12 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	centsToMicroCredits,
 	dailyStorageMicroCredits,
-	MICRO_CREDITS_PER_DOLLAR,
 } from "@/lib/developer-pricing";
-
-function purchaseCreditsFormula(amountCents: number): number {
-	return Math.floor((amountCents / 100) * MICRO_CREDITS_PER_DOLLAR);
-}
 
 function balanceDollars(balanceMicroCredits: number): string {
 	return (balanceMicroCredits / 100_000).toFixed(2);
@@ -22,28 +18,54 @@ function isBelowMinimumPurchase(amountCents: number): boolean {
 
 describe("Purchase Credits Conversion", () => {
 	it("converts $5.00 (500 cents) to 500,000 micro-credits", () => {
-		expect(purchaseCreditsFormula(500)).toBe(500_000);
+		expect(centsToMicroCredits(500)).toBe(500_000);
 	});
 
 	it("converts $10.00 (1000 cents) to 1,000,000 micro-credits", () => {
-		expect(purchaseCreditsFormula(1000)).toBe(1_000_000);
+		expect(centsToMicroCredits(1000)).toBe(1_000_000);
 	});
 
 	it("converts $25.00 (2500 cents) to 2,500,000 micro-credits", () => {
-		expect(purchaseCreditsFormula(2500)).toBe(2_500_000);
+		expect(centsToMicroCredits(2500)).toBe(2_500_000);
 	});
 
 	it("converts $50.00 (5000 cents) to 5,000,000 micro-credits", () => {
-		expect(purchaseCreditsFormula(5000)).toBe(5_000_000);
+		expect(centsToMicroCredits(5000)).toBe(5_000_000);
 	});
 
 	it("converts $0.01 (1 cent) to 1,000 micro-credits", () => {
-		expect(purchaseCreditsFormula(1)).toBe(1_000);
+		expect(centsToMicroCredits(1)).toBe(1_000);
 	});
 
 	it("converts $5.99 (599 cents) to 599,000 micro-credits using Math.floor", () => {
-		expect(purchaseCreditsFormula(599)).toBe(Math.floor(5.99 * 100_000));
-		expect(purchaseCreditsFormula(599)).toBe(599_000);
+		expect(centsToMicroCredits(599)).toBe(599_000);
+	});
+
+	it.each([
+		[502, 502_000],
+		[510, 510_000],
+		[514, 514_000],
+		[1003, 1_003_000],
+		[1029, 1_029_000],
+		[1999, 1_999_000],
+		[12814, 12_814_000],
+		[102409, 102_409_000],
+		[999997, 999_997_000],
+	])(
+		"converts %i cents to exactly %i micro-credits without float truncation",
+		(amountCents, expected) => {
+			expect(centsToMicroCredits(amountCents)).toBe(expected);
+		},
+	);
+
+	it("converts every valid top-up amount from $5.00 to $10,000.00 without float drift", () => {
+		const mismatches: Array<[number, number, number]> = [];
+		for (let amountCents = 500; amountCents <= 1_000_000; amountCents++) {
+			const actual = centsToMicroCredits(amountCents);
+			const expected = amountCents * 1_000;
+			if (actual !== expected) mismatches.push([amountCents, actual, expected]);
+		}
+		expect(mismatches).toEqual([]);
 	});
 
 	it("rejects purchases below $5.00 minimum (amountCents < 500)", () => {
