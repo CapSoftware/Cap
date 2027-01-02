@@ -782,6 +782,26 @@ impl Canvas {
             &self.below[i * self.line_bytes..(i + 1) * self.line_bytes]
         }
     }
+
+    fn into_rgb(self, header: &[u8], footer: &[u8]) -> Vec<u8> {
+        let mut rgb = self.below;
+        let header_bytes = header.len() / 4 * 3;
+        let offset = header_bytes + self.above.len();
+        if offset > 0 {
+            let body = rgb.len();
+            rgb.resize(body + offset, 0);
+            rgb.copy_within(..body, offset);
+            scroll::copy_rgb(&mut rgb[..header_bytes], header);
+            for (to, from) in rgb[header_bytes..offset]
+                .chunks_exact_mut(self.line_bytes)
+                .zip(self.above.rchunks_exact(self.line_bytes))
+            {
+                to.copy_from_slice(from);
+            }
+        }
+        push_rgb(&mut rgb, footer);
+        rgb
+    }
 }
 
 /// Lines of `start..end` in a long run of one flat colour: how a browser
@@ -1389,6 +1409,25 @@ impl Stitcher {
         added
     }
 
+    fn fixed_rows(&self, canvas: &Canvas) -> (&[u8], &[u8]) {
+        // The outermost frames give only their fixed header and footer: a
+        // capture that filled up mid-frame never stitched the rest of them.
+        let (header_band, footer_band) = self.bands.unwrap_or((0, 0));
+        let header = self.topmost.as_ref().map_or(&[][..], |top| {
+            let lines = (canvas.top() - top.position)
+                .clamp(0, top.frame.height as i64)
+                .min(header_band as i64) as usize;
+            &top.frame.rgba[..lines * top.frame.width as usize * 4]
+        });
+        let footer = self.deepest.as_ref().map_or(&[][..], |deep| {
+            let height = deep.frame.height as usize;
+            let from = ((canvas.bottom() - deep.position).clamp(0, height as i64) as usize)
+                .max(height.saturating_sub(footer_band));
+            &deep.frame.rgba[from * deep.frame.width as usize * 4..]
+        });
+        (header, footer)
+    }
+
     fn for_each_line(&self, mut visit: impl FnMut(LineRef<'_>)) {
         let Some(canvas) = &self.canvas else {
             if let Some((frame, _)) = &self.prev {
@@ -1398,16 +1437,10 @@ impl Stitcher {
             }
             return;
         };
-        // The outermost frames give only their fixed header and footer: a
-        // capture that filled up mid-frame never stitched the rest of them.
-        let (header_band, footer_band) = self.bands.unwrap_or((0, 0));
-        if let Some(top) = &self.topmost {
-            let header = (canvas.top() - top.position)
-                .clamp(0, top.frame.height as i64)
-                .min(header_band as i64) as usize;
-            for i in 0..header {
-                visit(LineRef::Rgba(top.frame.line(i)));
-            }
+        let (header, footer) = self.fixed_rows(canvas);
+        let row_bytes = canvas.line_bytes / 3 * 4;
+        for line in header.chunks_exact(row_bytes) {
+            visit(LineRef::Rgba(line));
         }
         // A browser paints content that scrolled in a few frames late. Once
         // full or lost, no later frame will redraw the newest lines at either
@@ -1424,13 +1457,8 @@ impl Stitcher {
         for i in first..last {
             visit(LineRef::Rgb(canvas.line(i)));
         }
-        if let Some(deep) = &self.deepest {
-            let height = deep.frame.height as usize;
-            let from = ((canvas.bottom() - deep.position).clamp(0, height as i64) as usize)
-                .max(height.saturating_sub(footer_band));
-            for i in from..height {
-                visit(LineRef::Rgba(deep.frame.line(i)));
-            }
+        for line in footer.chunks_exact(row_bytes) {
+            visit(LineRef::Rgba(line));
         }
     }
 
@@ -1672,16 +1700,17 @@ impl AnyDirection {
 
     pub fn finish(self) -> Option<Stitched> {
         let mut stitcher = self.primary;
-        if stitcher.bands == Some((0, 0))
-            && !stitcher.full
+        if !stitcher.full
             && !stitcher.lost
-            && stitcher
-                .canvas
-                .as_ref()
-                .is_some_and(|canvas| canvas.above.is_empty())
+            && let Some((header, footer)) = stitcher.bands
+            && let Some(canvas) = stitcher.canvas.take_if(|canvas| {
+                canvas.below.capacity() - canvas.below.len()
+                    >= canvas.above.len() + (header + footer) * canvas.line_bytes
+            })
         {
-            let canvas = stitcher.canvas.take()?;
-            return Some(stitcher.finish_rgb(canvas.below, canvas.line_bytes / 3));
+            let (header, footer) = stitcher.fixed_rows(&canvas);
+            let width = canvas.line_bytes / 3;
+            return Some(stitcher.finish_rgb(canvas.into_rgb(header, footer), width));
         }
         stitcher.finish()
     }
@@ -1831,6 +1860,7 @@ mod tests {
     }
 
     fn assert_same(actual: &Stitched, expected: &Stitched) {
+        assert_eq!(actual.rgb.len(), expected.rgb.len());
         assert_eq!(
             (actual.width, actual.height),
             (expected.width, expected.height),
@@ -1913,6 +1943,82 @@ mod tests {
     }
 
     #[test]
+    fn finishing_with_fixed_bands_reuses_room_for_rows_in_both_directions() {
+        let width = 137;
+        let page = Page {
+            width,
+            lines: band(width, 1500, [220, 220, 235], 723),
+        };
+        for (header, footer) in [(0, 0), (33, 0), (0, 19), (33, 19)] {
+            let view = Viewport {
+                page: &page,
+                height: 401,
+                header: band(width, header, [230, 230, 230], 724),
+                footer: band(width, footer, [35, 35, 35], 725),
+            };
+            for (start, horizontal) in [(0, false), (87, false), (87, true)] {
+                let mut capture = AnyDirection::new(LIMIT);
+                for pos in [start, 170, 320, 485, 260, 75, 0] {
+                    let frame = view.frame(pos);
+                    let step = capture.push(if horizontal {
+                        frame.transposed()
+                    } else {
+                        frame
+                    });
+                    assert!(matches!(step, Step::Started | Step::Moved { .. }));
+                }
+                let mut expected = view.expected(0, 485);
+                if horizontal {
+                    expected = transpose_rgb(&expected);
+                }
+                let canvas = capture.primary.canvas.as_mut().unwrap();
+                assert_eq!(canvas.above_lines.len(), start);
+                canvas
+                    .below
+                    .reserve(expected.rgb.len() - canvas.below.len());
+                let buffer = canvas.below.as_ptr();
+                let result = capture.finish().unwrap();
+                assert_same(&result, &expected);
+                if !horizontal {
+                    assert_eq!(buffer, result.rgb.as_ptr());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn finishing_with_fixed_bands_handles_tight_capacity_and_a_mismatched_frame() {
+        let width = 117;
+        let page = Page {
+            width,
+            lines: band(width, 1000, [210, 220, 235], 726),
+        };
+        let view = Viewport {
+            page: &page,
+            height: 400,
+            header: band(width, 40, [255; 3], 727),
+            footer: band(width, 20, [35; 3], 728),
+        };
+        for lost in [false, true] {
+            let mut capture = AnyDirection::vertical(LIMIT);
+            assert_eq!(capture.push(view.frame(0)), Step::Started);
+            assert!(matches!(capture.push(view.frame(120)), Step::Moved { .. }));
+            let canvas = capture.primary.canvas.as_mut().unwrap();
+            if lost {
+                canvas.below.reserve(60 * canvas.line_bytes);
+                let other = Frame::new(1, 1, vec![0; 4]).unwrap();
+                assert_eq!(capture.push(other), Step::Lost);
+            } else {
+                canvas.below = std::mem::take(&mut canvas.below)
+                    .into_boxed_slice()
+                    .into_vec();
+            }
+            let expected = view.expected(0, if lost { 0 } else { 120 });
+            assert_same(&capture.finish().unwrap(), &expected);
+        }
+    }
+
+    #[test]
     fn contiguous_horizontal_finish_matches_the_row_copy_after_reversing() {
         let page = Page {
             width: 137,
@@ -1963,6 +2069,48 @@ mod tests {
         }
         samples.sort_unstable();
         eprintln!("horizontal finish {} us", samples[5]);
+    }
+
+    #[test]
+    #[ignore = "manual scrolling screenshot finish benchmark"]
+    fn benchmark_fixed_bands_finish() {
+        let (width, height) = (1920, 1080);
+        let page = Page::new(width, 6400, 122);
+        for (header, footer, stride, steps, fits) in [
+            (88, 44, 480, 11, true),
+            (0, 44, 480, 11, true),
+            (88, 44, 440, 7, false),
+            (0, 0, 480, 11, true),
+        ] {
+            let viewport = Viewport {
+                page: &page,
+                height,
+                header: band(width, header, [235, 235, 235], 1),
+                footer: band(width, footer, [33, 33, 33], 2),
+            };
+            let expected = viewport.expected(0, stride * steps);
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let mut capture = AnyDirection::vertical(LIMIT);
+                for i in 0..=steps {
+                    let step = capture.push_verified(viewport.frame(i * stride), stride as i32);
+                    assert!(matches!(step, Step::Started | Step::Moved { .. }));
+                }
+                assert_eq!(capture.primary.bands, Some((header, footer)));
+                let canvas = capture.primary.canvas.as_ref().unwrap();
+                assert!(canvas.above.is_empty());
+                assert_eq!(canvas.below.capacity() >= expected.rgb.len(), fits);
+                let start = std::time::Instant::now();
+                let output = capture.finish().unwrap();
+                samples.push(start.elapsed().as_micros());
+                assert_same(&output, &expected);
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "{width}x{} header {header} footer {footer}: {} us",
+                expected.height, samples[5]
+            );
+        }
     }
 
     #[test]
