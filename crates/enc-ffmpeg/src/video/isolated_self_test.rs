@@ -166,10 +166,10 @@ fn serve(raw: &str) -> Result<(), String> {
         codec,
         options,
         &input_config,
-        request.output_width,
-        request.output_height,
+        (request.output_width, request.output_height),
         request.bpp,
         request.crf,
+        super::HwUpload::default(),
     )
 }
 

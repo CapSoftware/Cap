@@ -306,6 +306,42 @@ mod tests {
     }
 
     #[test]
+    fn a_resized_frame_converts_on_both_sides_of_a_software_switch() {
+        let _serial = begin();
+        let resized = || {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 500, 300);
+            frame.data_mut(0).fill(255);
+            frame
+        };
+        for codec in ["h264_mf", "h264_nvenc"] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut output = ffmpeg::format::output(&directory.path().join("out.mp4")).unwrap();
+            let info = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::RGBA, 320, 240, 30);
+            let mut encoder = H264Encoder::builder(info)
+                .with_encoder_priority_override(&["libx264"])
+                .build(&mut output)
+                .unwrap();
+            let hold = new_hold();
+            encoder.inject_codec_failure_after(1, FAILURE, Some(H264Preset::Ultrafast));
+            encoder.pose_as_failed_hardware(codec, hold);
+
+            let mut sink = CountingSink::default();
+            encoder
+                .queue_frame_to(resized(), Duration::ZERO, &mut sink)
+                .unwrap();
+            encoder.replace_with_software().unwrap();
+            if frees_off_thread(codec) {
+                hold.wait_for(HoldStage::Blocked);
+                hold.advance(HoldStage::Released);
+                hold.wait_for(HoldStage::Freed);
+            }
+            encoder
+                .queue_frame_to(resized(), Duration::from_millis(33), &mut sink)
+                .unwrap_or_else(|error| panic!("{codec}: {error}"));
+        }
+    }
+
+    #[test]
     fn failed_nvenc_is_freed_on_its_own_thread_while_encoding_continues() {
         let _serial = begin();
         let directory = tempfile::tempdir().unwrap();

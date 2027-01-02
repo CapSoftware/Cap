@@ -16,6 +16,8 @@ use std::{
 };
 
 use crate::base::PacketSink;
+#[cfg(target_os = "windows")]
+use crate::video::d3d11_hw::D3D11HwFrames;
 use crate::video::h264::{
     DEFAULT_KEYFRAME_INTERVAL_SECS, H264Encoder, H264EncoderBuilder, H264EncoderError, H264Preset,
     HardwareTailLoss, QueueFrameError as EncodeError, VideoEncoderChoice,
@@ -763,6 +765,9 @@ pub struct SegmentedVideoEncoderConfig {
     /// to the software-frame path. Ignored on other platforms.
     pub prefer_videotoolbox_hw_input: bool,
     pub video_encoder: VideoEncoderChoice,
+    /// See [`H264EncoderBuilder::with_d3d11_frames`].
+    #[cfg(target_os = "windows")]
+    pub d3d11_frames: Option<D3D11HwFrames>,
 }
 
 impl Default for SegmentedVideoEncoderConfig {
@@ -774,6 +779,8 @@ impl Default for SegmentedVideoEncoderConfig {
             output_size: None,
             prefer_videotoolbox_hw_input: false,
             video_encoder: VideoEncoderChoice::Automatic,
+            #[cfg(target_os = "windows")]
+            d3d11_frames: None,
         }
     }
 }
@@ -876,6 +883,10 @@ impl SegmentedVideoEncoder {
 
         if let Some((width, height)) = config.output_size {
             builder = builder.with_output_size(width, height)?;
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(frames) = config.d3d11_frames {
+            builder = builder.with_d3d11_frames(frames);
         }
 
         #[cfg(target_os = "macos")]
@@ -1045,6 +1056,12 @@ impl SegmentedVideoEncoder {
         self.mux
             .with_target(|mux| mux.storage_call = Some(call.clone()));
         call
+    }
+
+    /// See [`H264Encoder::takes_d3d11_frames`].
+    #[cfg(target_os = "windows")]
+    pub fn takes_d3d11_frames(&self) -> bool {
+        self.encoder.takes_d3d11_frames()
     }
 
     /// Whether frames should be queued as CVPixelBuffers via
