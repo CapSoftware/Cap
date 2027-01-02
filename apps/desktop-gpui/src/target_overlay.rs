@@ -677,6 +677,37 @@ fn resize_needs_app_choice(arrangement: &Arrangement) -> bool {
 /// (`foreign_window::can_arrange`).
 const FOCUS_SUPPORTED: bool = cfg!(any(target_os = "macos", windows, target_os = "linux"));
 
+fn focus_description(
+    mode: Mode,
+    camera_or_picture: bool,
+    focus: bool,
+) -> (&'static str, &'static str) {
+    if cfg!(target_os = "linux") {
+        return (
+            tr::overlay::window::focus_on(),
+            tr::overlay::window::focus_body(),
+        );
+    }
+    if mode == Mode::Instant && camera_or_picture {
+        return (
+            tr::overlay::window::focus_off(),
+            tr::overlay::window::focus_body_instant_camera(),
+        );
+    }
+    if !focus {
+        return (
+            tr::overlay::window::focus_off(),
+            tr::overlay::window::focus_body_off(),
+        );
+    }
+    let body = if mode == Mode::Instant {
+        tr::overlay::window::focus_body_instant()
+    } else {
+        tr::overlay::window::focus_body()
+    };
+    (tr::overlay::window::focus_on(), body)
+}
+
 fn saved_focus() -> bool {
     FOCUS_SUPPORTED
         && crate::store::GeneralSettings::load().window_capture_style
@@ -3714,9 +3745,7 @@ impl OverlayWindow {
         let theme = self.theme;
         let select = self.select.read(cx);
         let (focus, center) = (select.focus_window, select.focus_center);
-        // Instant records the camera bubble off the screen, so with a camera
-        // it keeps the screen region (see `instant_capture_window`).
-        let camera = cx
+        let camera_or_picture = cx
             .global::<app_windows::AppWindows>()
             .main
             .read(cx)
@@ -3728,11 +3757,8 @@ impl OverlayWindow {
         } else {
             tr::overlay::window::focus_enable()
         };
-        let explanation = if select.recording_mode == Mode::Instant && camera {
-            tr::overlay::window::focus_body_instant_camera()
-        } else {
-            tr::overlay::window::focus_body()
-        };
+        let (subtitle, explanation) =
+            focus_description(select.recording_mode, camera_or_picture, focus);
         let card = self.glass_surface().id("window-focus");
         let hint = Hint::new(title)
             .body(explanation)
@@ -3805,11 +3831,7 @@ impl OverlayWindow {
                             .line_height(px(15.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(theme.gray_11)
-                            .child(if focus {
-                                tr::overlay::window::focus_on()
-                            } else {
-                                tr::overlay::window::focus_off()
-                            }),
+                            .child(subtitle),
                     ),
             )
             .child(
@@ -7513,6 +7535,33 @@ mod tests {
         assert!(!icon_lookup_due(&id, Some(&retry), now + POLL_INTERVAL));
         assert!(icon_lookup_due(&other, Some(&retry), now));
         assert!(icon_lookup_due(&id, Some(&retry), retry.1));
+    }
+
+    #[test]
+    fn focus_description_matches_window_capture_with_and_without_a_camera() {
+        use tr::overlay::window;
+
+        let isolated = (window::focus_on(), window::focus_body());
+        let instant = (window::focus_on(), window::focus_body_instant());
+        let region = (window::focus_off(), window::focus_body_off());
+        let overlay = (window::focus_off(), window::focus_body_instant_camera());
+        for (mode, camera, focus, expected) in [
+            (Mode::Instant, true, true, overlay),
+            (Mode::Instant, true, false, overlay),
+            (Mode::Instant, false, true, instant),
+            (Mode::Instant, false, false, region),
+            (Mode::Studio, true, true, isolated),
+            (Mode::Studio, true, false, region),
+            (Mode::Studio, false, true, isolated),
+            (Mode::Studio, false, false, region),
+        ] {
+            let expected = if cfg!(target_os = "linux") {
+                isolated
+            } else {
+                expected
+            };
+            assert_eq!(focus_description(mode, camera, focus), expected);
+        }
     }
 
     #[test]
