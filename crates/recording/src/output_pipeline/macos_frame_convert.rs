@@ -77,6 +77,16 @@ unsafe extern "C" {
     fn CVPixelBufferGetBytesPerRow(pixel_buffer: &cv::ImageBuf) -> usize;
 }
 
+#[cfg(test)]
+pub(crate) fn test_base_address(pixel_buffer: &cv::ImageBuf) -> (*mut u8, usize) {
+    unsafe {
+        (
+            CVPixelBufferGetBaseAddress(pixel_buffer).cast_mut(),
+            CVPixelBufferGetBytesPerRow(pixel_buffer),
+        )
+    }
+}
+
 #[derive(Debug)]
 #[allow(dead_code)]
 pub(crate) enum SampleBufConversionError {
