@@ -208,18 +208,32 @@ pub fn settle_audio_in(library: &Library, root: &Path, meta: &mut DocMeta, keep:
 /// sweep of old scratch copies. Returns the ids settled.
 pub fn settle_finished(library: &Library, root: &Path, keep: bool, opened: &OpenedHere) -> Vec<String> {
     let Ok(listing) = library.list(&ListFilter {
-        kind: Some(DocKind::Meeting),
+        kind: None,
         trash: TrashFilter::Include,
         folder_id: None,
     }) else {
         return Vec::new();
     };
+    settle_finished_in(library, root, keep, opened, &listing.docs)
+}
+
+fn settle_finished_in(
+    library: &Library,
+    root: &Path,
+    keep: bool,
+    opened: &OpenedHere,
+    docs: &[DocMeta],
+) -> Vec<String> {
     let mut settled = Vec::new();
-    for listed in listing.docs {
+    for listed in docs {
+        if listed.kind != DocKind::Meeting {
+            continue;
+        }
         let waiting = listed.meeting.as_ref().is_some_and(|m| {
-            m.ended_at.is_some() && (m.extra.contains_key(KEPT_FROM_KEY) || flag(&listed, SCRATCH_KEY))
+            m.ended_at.is_some()
+                && (m.extra.contains_key(KEPT_FROM_KEY) || flag(listed, SCRATCH_KEY))
         });
-        if !waiting || flag(&listed, REPAIR_KEY) {
+        if !waiting || flag(listed, REPAIR_KEY) {
             continue;
         }
         let opened = opened.lock();
@@ -865,16 +879,29 @@ pub fn settle_and_sweep_at_launch(
     keep: bool,
     opened: &OpenedHere,
 ) -> (Vec<String>, Vec<String>) {
-    let settled = settle_finished(library, root, keep, opened);
+    // One listing feeds all three launch passes below. Settling only
+    // moves or deletes audio files and clears the scratch flags those
+    // passes read, after their copies are gone, so the later passes
+    // decide the same from this snapshot as from a fresh listing.
+    // A list that could not be read says nothing about what is still
+    // needed: nothing is settled, queued or deleted on its word.
+    let listing = match library.list(&ListFilter {
+        kind: None,
+        trash: TrashFilter::Include,
+        folder_id: None,
+    }) {
+        Ok(listing) => listing,
+        Err(error) => {
+            tracing::warn!(%error, "the notes could not be listed; scratch audio is left as it is");
+            return (Vec::new(), Vec::new());
+        }
+    };
+    let settled = settle_finished_in(library, root, keep, opened, &listing.docs);
     if !settled.is_empty() {
         tracing::info!(count = settled.len(), keep, "earlier meetings' audio follows Keep audio");
     }
-    let pending = pending_repairs(library);
-    // A list that could not be read says nothing about what is still
-    // needed: nothing is deleted on its word.
-    let Some((needed, done)) = scratch_needs(library) else {
-        return (settled, pending);
-    };
+    let pending = pending_repairs_in(&listing.docs);
+    let (needed, done) = scratch_needs_in(&listing.docs);
     let removed = drop_stale_scratch_in(root, |name| {
         let among = |ids: &[String]| {
             ids.iter()
@@ -894,31 +921,24 @@ pub fn settle_and_sweep_at_launch(
 /// What the notes that were read say of their scratch audio: the ones that
 /// still need it (waiting for a repair, or still listing some), then the
 /// ones that need none. A note whose record could not be read, or that the
-/// list passed over, is in neither (what it needs is unknown). `None` when
-/// the notes could not be listed at all.
-fn scratch_needs(library: &Library) -> Option<(Vec<String>, Vec<String>)> {
-    let listing = match library.list(&ListFilter {
-        kind: None,
-        trash: TrashFilter::Include,
-        folder_id: None,
-    }) {
-        Ok(listing) => listing,
-        Err(error) => {
-            tracing::warn!(%error, "the notes could not be listed; scratch audio is left as it is");
-            return None;
-        }
-    };
-    let (needed, done): (Vec<DocMeta>, Vec<DocMeta>) = listing.docs.into_iter().partition(|meta| {
+/// list passed over, is in neither (what it needs is unknown).
+fn scratch_needs_in(docs: &[DocMeta]) -> (Vec<String>, Vec<String>) {
+    let mut needed = Vec::new();
+    let mut done = Vec::new();
+    for meta in docs {
         let repair = flag(meta, REPAIR_KEY) && !meta.is_trashed();
         let listed = flag(meta, SCRATCH_KEY)
             && meta
                 .meeting
                 .as_ref()
                 .is_some_and(|m| !parts_list(m, SCRATCH_PARTS_KEY).is_empty());
-        repair || listed
-    });
-    let ids = |docs: Vec<DocMeta>| docs.into_iter().map(|meta| meta.id).collect();
-    Some((ids(needed), ids(done)))
+        if repair || listed {
+            needed.push(meta.id.clone());
+        } else {
+            done.push(meta.id.clone());
+        }
+    }
+    (needed, done)
 }
 
 /// No note stands where the note of this scratch folder would be: no
@@ -960,11 +980,14 @@ pub fn pending_repairs(library: &Library) -> Vec<String> {
     }) else {
         return Vec::new();
     };
-    listing
-        .docs
-        .into_iter()
-        .filter(ready_to_repair)
-        .map(|meta| meta.id)
+    pending_repairs_in(&listing.docs)
+}
+
+fn pending_repairs_in(docs: &[DocMeta]) -> Vec<String> {
+    docs.iter()
+        .filter(|meta| meta.kind == DocKind::Meeting && !meta.is_trashed())
+        .filter(|meta| ready_to_repair(meta))
+        .map(|meta| meta.id.clone())
         .collect()
 }
 

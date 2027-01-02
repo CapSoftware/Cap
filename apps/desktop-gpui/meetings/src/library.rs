@@ -340,6 +340,8 @@ pub struct Listing {
     pub broken: Vec<BrokenEntry>,
 }
 
+type LoadedDocs = Vec<std::result::Result<DocMeta, BrokenEntry>>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DayGroup {
     pub date: NaiveDate,
@@ -548,24 +550,63 @@ impl Library {
     }
 
     pub fn list(&self, filter: &ListFilter) -> Result<Listing> {
+        let names = self.doc_names()?;
         let mut listing = Listing::default();
-        for name in self.doc_names()? {
-            match self.load(&name) {
+        for entry in self.load_all(&names) {
+            match entry {
                 Ok(meta) => {
                     if filter.matches(&meta) {
                         listing.docs.push(meta);
                     }
                 }
-                Err(e) => listing.broken.push(BrokenEntry {
-                    name,
-                    error: e.to_string(),
-                }),
+                Err(broken) => listing.broken.push(broken),
             }
         }
         listing
             .docs
             .sort_by(|a, b| b.sort_time().cmp(&a.sort_time()).then(b.id.cmp(&a.id)));
         Ok(listing)
+    }
+
+    fn load_all(&self, names: &[String]) -> LoadedDocs {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |parallelism| parallelism.get())
+            .clamp(1, 16);
+        if names.len() < 64 || threads <= 1 {
+            return self.load_names(names);
+        }
+        let chunk_size = names.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let handles: Vec<Option<std::thread::ScopedJoinHandle<'_, LoadedDocs>>> = names
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || self.load_names(chunk))
+                        .ok()
+                })
+                .collect();
+            let mut loaded = Vec::with_capacity(names.len());
+            for (chunk, handle) in names.chunks(chunk_size).zip(handles) {
+                let chunk_loaded = match handle {
+                    Some(handle) => handle.join().unwrap_or_else(|_| self.load_names(chunk)),
+                    None => self.load_names(chunk),
+                };
+                loaded.extend(chunk_loaded);
+            }
+            loaded
+        })
+    }
+
+    fn load_names(&self, names: &[String]) -> LoadedDocs {
+        names
+            .iter()
+            .map(|name| {
+                self.load(name).map_err(|error| BrokenEntry {
+                    name: name.clone(),
+                    error: error.to_string(),
+                })
+            })
+            .collect()
     }
 
     pub fn trash(&self, id: &str, now: DateTime<Utc>) -> Result<DocMeta> {
