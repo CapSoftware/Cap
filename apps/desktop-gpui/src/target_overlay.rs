@@ -569,6 +569,44 @@ impl HoveredWindow {
             },
         })
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn from_macos_geometry_snapshot(
+        snapshot: &scap_targets::platform::MacosWindowGeometrySnapshot,
+    ) -> Option<Self> {
+        let bounds = snapshot.display_relative_logical_bounds?;
+        let display_id = snapshot.display_id()?;
+        Some(Self {
+            id: snapshot.window.id(),
+            app_name: snapshot.owner_name.clone()?,
+            display_id,
+            bounds: AreaRect {
+                x: bounds.position().x() as f32,
+                y: bounds.position().y() as f32,
+                width: bounds.size().width() as f32,
+                height: bounds.size().height() as f32,
+            },
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn from_macos_snapshot(
+        snapshot: &scap_targets::platform::MacosWindowSnapshot,
+    ) -> Option<Self> {
+        let bounds = snapshot.display_relative_logical_bounds?;
+        let display_id = snapshot.display_id()?;
+        Some(Self {
+            id: snapshot.window.id(),
+            app_name: snapshot.owner_name.clone()?,
+            display_id,
+            bounds: AreaRect {
+                x: bounds.position().x() as f32,
+                y: bounds.position().y() as f32,
+                width: bounds.size().width() as f32,
+                height: bounds.size().height() as f32,
+            },
+        })
+    }
 }
 
 fn probe_pinned_window(
@@ -5757,12 +5795,26 @@ impl OverlayWindow {
             let windows = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::devices::list_window_targets()
-                        .into_iter()
-                        .filter_map(|(_, window)| HoveredWindow::from_window(&window))
-                        .filter(|window| window.display_id == display)
-                        .map(|window| window.bounds.scaled(1. / scale))
-                        .collect::<Vec<_>>()
+                    #[cfg(target_os = "macos")]
+                    {
+                        crate::devices::list_macos_window_target_snapshots()
+                            .into_iter()
+                            .filter_map(|(_, snapshot)| {
+                                HoveredWindow::from_macos_snapshot(&snapshot)
+                            })
+                            .filter(|window| window.display_id == display)
+                            .map(|window| window.bounds.scaled(1. / scale))
+                            .collect::<Vec<_>>()
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        crate::devices::list_window_targets()
+                            .into_iter()
+                            .filter_map(|(_, window)| HoveredWindow::from_window(&window))
+                            .filter(|window| window.display_id == display)
+                            .map(|window| window.bounds.scaled(1. / scale))
+                            .collect::<Vec<_>>()
+                    }
                 })
                 .await;
             this.update(cx, |this, _| {

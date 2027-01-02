@@ -728,12 +728,7 @@ pub fn prefetch_window_stacks(mode: TargetType, recording_mode: Mode, cx: &mut A
     cx.spawn(async move |cx| {
         let stacks = cx
             .background_executor()
-            .spawn(async move {
-                displays
-                    .into_iter()
-                    .map(|display| (display.to_string(), window_stack(&display)))
-                    .collect::<HashMap<_, _>>()
-            })
+            .spawn(async move { window_stacks_for_displays(&displays) })
             .await;
         cx.update(|cx| {
             let current = state(cx);
@@ -1703,23 +1698,64 @@ mod windows_pointer {
 /// way the picker's own hit test orders them. Taken once when the picker
 /// opens, so the tint switches with the pointer instead of a poll behind it.
 /// Empty where the window list has no stacking levels.
+pub fn window_stacks_for_displays(
+    displays: &[DisplayId],
+) -> HashMap<String, Vec<crate::target_overlay::HoveredWindow>> {
+    #[cfg(target_os = "macos")]
+    {
+        if displays.is_empty() {
+            return HashMap::new();
+        }
+        let own_pid = std::process::id() as i32;
+        let mut per_display: Vec<(&DisplayId, Vec<(crate::target_overlay::HoveredWindow, i32)>)> =
+            displays.iter().map(|display| (display, Vec::new())).collect();
+
+        for snapshot in scap_targets::WindowImpl::list_macos_geometry_snapshots() {
+            let Some(level) = snapshot.level else {
+                continue;
+            };
+            if level > 5 || snapshot.owner_pid == Some(own_pid) {
+                continue;
+            }
+            let Some(hovered) =
+                crate::target_overlay::HoveredWindow::from_macos_geometry_snapshot(&snapshot)
+            else {
+                continue;
+            };
+            if let Some((_, bucket)) = per_display
+                .iter_mut()
+                .find(|(display, _)| **display == hovered.display_id)
+            {
+                bucket.push((hovered, level));
+            }
+        }
+
+        per_display
+            .into_iter()
+            .map(|(display, mut windows)| {
+                windows.sort_by_key(|(_, level)| std::cmp::Reverse(*level));
+                (
+                    display.to_string(),
+                    windows.into_iter().map(|(window, _)| window).collect(),
+                )
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        displays
+            .iter()
+            .map(|display| (display.to_string(), Vec::new()))
+            .collect()
+    }
+}
+
 pub fn window_stack(display: &DisplayId) -> Vec<crate::target_overlay::HoveredWindow> {
     #[cfg(target_os = "macos")]
     {
-        let own_pid = std::process::id() as i32;
-        let mut windows: Vec<_> = scap_targets::Window::list()
-            .into_iter()
-            .filter_map(|window| {
-                let level = window.raw_handle().level()?;
-                if level > 5 || window.raw_handle().owner_pid() == Some(own_pid) {
-                    return None;
-                }
-                let hovered = crate::target_overlay::HoveredWindow::from_window(&window)?;
-                (&hovered.display_id == display).then_some((hovered, level))
-            })
-            .collect();
-        windows.sort_by_key(|(_, level)| std::cmp::Reverse(*level));
-        windows.into_iter().map(|(window, _)| window).collect()
+        window_stacks_for_displays(std::slice::from_ref(display))
+            .remove(&display.to_string())
+            .unwrap_or_default()
     }
     #[cfg(not(target_os = "macos"))]
     {
