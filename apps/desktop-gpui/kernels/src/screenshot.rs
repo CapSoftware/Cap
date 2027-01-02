@@ -242,6 +242,109 @@ pub fn demultiply(rgba: &mut [u8]) {
     }
 }
 
+const SAMPLE_ONE: u32 = 1 << 12;
+const SAMPLE_AREA: u32 = SAMPLE_ONE * SAMPLE_ONE;
+
+fn sample_centers(source: u32, target: u32) -> impl Iterator<Item = (usize, usize, u32)> {
+    let scale = f64::from(source) / f64::from(target);
+    (0..target).map(move |i| {
+        let center = (f64::from(i) + 0.5) * scale - 0.5;
+        let left = center as usize;
+        (
+            left,
+            (left + 1).min(source as usize - 1),
+            (center.fract() * f64::from(SAMPLE_ONE)).round() as u32,
+        )
+    })
+}
+
+pub fn crop_preview(
+    rgba: &[u8],
+    source: (u32, u32),
+    target: (u32, u32),
+) -> Option<image::RgbaImage> {
+    crop_preview_strided(rgba, source.0, source, target)
+}
+
+pub fn crop_preview_strided(
+    rgba: &[u8],
+    row_width: u32,
+    source: (u32, u32),
+    target: (u32, u32),
+) -> Option<image::RgbaImage> {
+    if target.0 == 0
+        || target.1 == 0
+        || target.0 > source.0
+        || target.1 > source.1
+        || row_width < source.0
+    {
+        return None;
+    }
+    let stride = (row_width as usize).checked_mul(4)?;
+    let width = (source.0 as usize).checked_mul(4)?;
+    let bytes = (source.1 as usize - 1)
+        .checked_mul(stride)?
+        .checked_add(width)?;
+    let rgba = rgba.get(..bytes)?;
+    if source == target {
+        let pixels = rgba
+            .chunks(stride)
+            .flat_map(|row| &row[..width])
+            .copied()
+            .collect();
+        return image::RgbaImage::from_raw(source.0, source.1, pixels);
+    }
+    let columns: Vec<_> = sample_centers(source.0, target.0).collect();
+    let mut preview = image::RgbaImage::new(target.0, target.1);
+    for (row, (top, bottom, v)) in preview.rows_mut().zip(sample_centers(source.1, target.1)) {
+        let upper = &rgba[top * stride..][..width];
+        let lower = &rgba[bottom * stride..][..width];
+        for (pixel, &(left, right, u)) in row.zip(&columns) {
+            let taps = [
+                &upper[left * 4..][..4],
+                &upper[right * 4..][..4],
+                &lower[left * 4..][..4],
+                &lower[right * 4..][..4],
+            ];
+            let weights = [
+                (SAMPLE_ONE - u) * (SAMPLE_ONE - v),
+                u * (SAMPLE_ONE - v),
+                (SAMPLE_ONE - u) * v,
+                u * v,
+            ];
+            let weighted = |channel: usize| -> u32 {
+                taps.iter()
+                    .zip(weights)
+                    .map(|(tap, weight)| u32::from(tap[channel]) * weight)
+                    .sum()
+            };
+            if taps[0][3] & taps[1][3] & taps[2][3] & taps[3][3] == 255 {
+                for channel in 0..3 {
+                    pixel[channel] = ((weighted(channel) + SAMPLE_AREA / 2) / SAMPLE_AREA) as u8;
+                }
+                pixel[3] = 255;
+                continue;
+            }
+            let alpha = weighted(3);
+            pixel[3] = ((alpha + SAMPLE_AREA / 2) / SAMPLE_AREA) as u8;
+            if pixel[3] != 0 {
+                let alpha = u64::from(alpha);
+                for channel in 0..3 {
+                    let value: u64 = taps
+                        .iter()
+                        .zip(weights)
+                        .map(|(tap, weight)| {
+                            u64::from(tap[channel]) * u64::from(tap[3]) * u64::from(weight)
+                        })
+                        .sum();
+                    pixel[channel] = ((value + alpha / 2) / alpha) as u8;
+                }
+            }
+        }
+    }
+    Some(preview)
+}
+
 pub fn blend_rect_premultiplied(
     data: &mut [u8],
     size: (u32, u32),
@@ -2057,6 +2160,64 @@ mod tests {
     fn flattening_an_opaque_canvas_is_the_identity() {
         let rgba = vec![10, 20, 30, 255, 40, 50, 60, 255];
         assert_eq!(flatten_onto_white(&rgba), rgba);
+    }
+
+    #[test]
+    fn crop_preview_samples_thin_strokes_at_pixel_centers() {
+        let source = image::RgbaImage::from_fn(97, 43, |x, y| {
+            let ink = x % 5 == 1 || y % 11 == 2;
+            let value = if ink { 0 } else { 255 };
+            image::Rgba([value, value, value, 255])
+        });
+        for (width, height) in [(97, 43), (61, 27), (29, 13), (1, 43), (97, 1), (1, 1)] {
+            let actual = crop_preview(&source, source.dimensions(), (width, height)).unwrap();
+            for (x, y, pixel) in actual.enumerate_pixels() {
+                let expected = image::imageops::interpolate_bilinear(
+                    &source,
+                    (x as f32 + 0.5) * 97. / width as f32 - 0.5,
+                    (y as f32 + 0.5) * 43. / height as f32 - 0.5,
+                )
+                .unwrap();
+                assert!(
+                    pixel
+                        .0
+                        .iter()
+                        .zip(expected.0)
+                        .all(|(&a, b)| a.abs_diff(b) <= 1)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crop_preview_weights_colors_by_alpha() {
+        let rgba = [255, 0, 0, 255, 0, 0, 255, 85];
+        let preview = crop_preview(&rgba, (2, 1), (1, 1)).unwrap();
+        assert_eq!(preview.get_pixel(0, 0).0, [191, 0, 64, 170]);
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_darken_crop_preview_edges() {
+        let rgba = [255, 255, 255, 255, 0, 0, 0, 0];
+        let preview = crop_preview(&rgba, (2, 1), (1, 1)).unwrap();
+        assert_eq!(preview.get_pixel(0, 0).0, [255, 255, 255, 128]);
+    }
+
+    #[test]
+    fn strided_crop_preview_respects_row_bounds_and_transparent_pixels() {
+        let rows = [10, 20, 30, 0, 0, 0, 0, 0, 1, 2, 3, 255];
+        let pixels = crop_preview_strided(&rows, 2, (1, 2), (1, 2)).unwrap();
+        assert_eq!(pixels.as_raw(), &[10, 20, 30, 0, 1, 2, 3, 255]);
+        assert!(crop_preview_strided(&rows[..11], 2, (1, 2), (1, 1)).is_none());
+        assert!(crop_preview_strided(&rows, 1, (2, 1), (1, 1)).is_none());
+    }
+
+    #[test]
+    fn crop_preview_rejects_short_buffers_and_invalid_sizes() {
+        let rgba = [0; 8];
+        assert!(crop_preview(&rgba[..7], (2, 1), (1, 1)).is_none());
+        assert!(crop_preview(&rgba, (2, 1), (0, 1)).is_none());
+        assert!(crop_preview(&rgba, (2, 1), (3, 1)).is_none());
     }
 
     #[test]
