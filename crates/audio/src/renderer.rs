@@ -11,6 +11,9 @@ pub trait AudioSampleSource {
     fn channels(&self) -> u16;
     fn sample_count(&self) -> usize;
     fn sample(&self, index: usize) -> Option<&f32>;
+    fn contiguous_frames_from(&self, frame: usize) -> usize {
+        self.sample_count().saturating_sub(frame)
+    }
     fn sample_slice(&self, _range: Range<usize>) -> Option<&[f32]> {
         None
     }
@@ -68,6 +71,11 @@ pub fn render_audio<T: AudioSampleSource>(
         return 0;
     }
     let out = &mut out[out_offset..out_offset + samples * 2];
+    if let [first, second] = tracks
+        && try_render_pair(first, second, offset, out)
+    {
+        return samples;
+    }
     if let [track] = tracks
         && matches!(track.stereo_mode, StereoMode::Stereo)
         && track.data.channels() == 2
@@ -77,11 +85,8 @@ pub fn render_audio<T: AudioSampleSource>(
             out.fill(0.0);
             return samples;
         }
-        if let Ok(first) = usize::try_from(offset as i128 + track.offset as i128)
-            && let Some(first) = first.checked_mul(2)
-            && let Some(end) = first.checked_add(out.len())
-            && let Some(input) = track.data.sample_slice(first..end)
-            && input.len() == out.len()
+        if let Some(first) = offset.checked_add_signed(track.offset)
+            && let Some(input) = full_slice(track.data, first, samples, 2)
         {
             let mut index = 0;
             while index < out.len() {
@@ -165,6 +170,99 @@ pub fn render_audio<T: AudioSampleSource>(
     samples
 }
 
+fn try_render_pair<T: AudioSampleSource>(
+    first: &AudioRendererTrack<'_, T>,
+    second: &AudioRendererTrack<'_, T>,
+    offset: usize,
+    mut out: &mut [f32],
+) -> bool {
+    let channels = usize::from(first.data.channels());
+    if !(1..=2).contains(&channels)
+        || second.data.channels() != 2
+        || (channels == 2 && !matches!(first.stereo_mode, StereoMode::Stereo))
+        || !matches!(second.stereo_mode, StereoMode::Stereo)
+    {
+        return false;
+    }
+    let first_gain = gain_for_db(first.gain);
+    let second_gain = gain_for_db(second.gain);
+    if first_gain == f32::NEG_INFINITY || second_gain == f32::NEG_INFINITY {
+        return false;
+    }
+    let Some(mut first_frame) = offset.checked_add_signed(first.offset) else {
+        return false;
+    };
+    let Some(mut second_frame) = offset.checked_add_signed(second.offset) else {
+        return false;
+    };
+    let frames = out.len() / 2;
+    if first.data.sample_count().saturating_sub(first_frame) < frames
+        || second.data.sample_count().saturating_sub(second_frame) < frames
+    {
+        return false;
+    }
+    while !out.is_empty() {
+        let count = (out.len() / 2)
+            .min(first.data.contiguous_frames_from(first_frame))
+            .min(second.data.contiguous_frames_from(second_frame));
+        if count == 0 {
+            return false;
+        }
+        let Some(a) = full_slice(first.data, first_frame, count, channels) else {
+            return false;
+        };
+        let Some(b) = full_slice(second.data, second_frame, count, 2) else {
+            return false;
+        };
+        let (chunk, rest) = out.split_at_mut(count * 2);
+        if channels == 1 {
+            mix_pair::<1>(a, first_gain, b, second_gain, chunk);
+        } else {
+            mix_pair::<2>(a, first_gain, b, second_gain, chunk);
+        }
+        first_frame += count;
+        second_frame += count;
+        out = rest;
+    }
+    true
+}
+
+fn full_slice<T: AudioSampleSource>(
+    source: &T,
+    start: usize,
+    frames: usize,
+    channels: usize,
+) -> Option<&[f32]> {
+    let range = start.checked_mul(channels)?..start.checked_add(frames)?.checked_mul(channels)?;
+    let len = range.len();
+    source.sample_slice(range).filter(|s| s.len() == len)
+}
+
+fn mix_pair<const CHANNELS: usize>(
+    first: &[f32],
+    first_gain: f32,
+    second: &[f32],
+    second_gain: f32,
+    out: &mut [f32],
+) {
+    let sample = |a: f32, b: f32| {
+        let a = if CHANNELS == 1 { a * 0.707 } else { a };
+        // The general mixer starts from +0.0, which matters when both inputs are -0.0.
+        (0.0 + a * first_gain + b * second_gain).clamp(-1.0, 1.0)
+    };
+    let first = first.as_chunks::<CHANNELS>().0;
+    let second = second.as_chunks::<2>().0;
+    let out = out.as_chunks_mut::<2>().0;
+    assert_eq!(first.len(), out.len());
+    assert_eq!(second.len(), out.len());
+    for i in 0..out.len() {
+        out[i] = [
+            sample(first[i][0], second[i][0]),
+            sample(first[i][CHANNELS - 1], second[i][1]),
+        ];
+    }
+}
+
 #[inline(never)]
 fn try_render_single_mono<T: AudioSampleSource>(
     track: &AudioRendererTrack<'_, T>,
@@ -175,19 +273,12 @@ fn try_render_single_mono<T: AudioSampleSource>(
         out.fill(0.0);
         return true;
     }
-    let Ok(first) = usize::try_from(offset as i128 + track.offset as i128) else {
+    let Some(first) = offset.checked_add_signed(track.offset) else {
         return false;
     };
-    let samples = out.len() / 2;
-    let Some(end) = first.checked_add(samples) else {
+    let Some(input) = full_slice(track.data, first, out.len() / 2, 1) else {
         return false;
     };
-    let Some(input) = track.data.sample_slice(first..end) else {
-        return false;
-    };
-    if input.len() != samples {
-        return false;
-    }
     let gain = gain_for_db(track.gain);
     for (sample, frame) in input.iter().zip(out.chunks_exact_mut(2)) {
         let sample = (0.0 + sample * 0.707 * gain).clamp(-1.0, 1.0);
@@ -397,6 +488,71 @@ mod tests {
     #[test]
     fn single_mono_mixing_matches_indexed_samples_at_boundaries() {
         assert_single_track_mixing_matches_indexed_samples(1);
+    }
+
+    #[test]
+    fn two_track_mix_matches_indexed_samples_for_gains_and_channel_modes() {
+        let values = [
+            -0.0,
+            0.0,
+            -2.0,
+            2.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            0.75,
+            -0.25,
+            0.5,
+        ];
+        let system = AudioData::from_raw_f32(values.repeat(2), 2);
+        for channels in [1, 2] {
+            let mic = AudioData::from_raw_f32(values.repeat(usize::from(channels)), channels);
+            for gain in [-30.0, -29.9, 0.0, 6.0, f32::INFINITY, f32::NAN] {
+                for mode in 0..=3 {
+                    let render = |slices| {
+                        let mic = Source { data: &mic, slices };
+                        let system = Source {
+                            data: &system,
+                            slices,
+                        };
+                        let tracks = [
+                            AudioRendererTrack {
+                                data: &mic,
+                                gain,
+                                offset: 0,
+                                stereo_mode: match mode {
+                                    1 => StereoMode::MonoL,
+                                    2 => StereoMode::MonoR,
+                                    _ => StereoMode::Stereo,
+                                },
+                            },
+                            AudioRendererTrack {
+                                data: &system,
+                                gain: -3.0,
+                                offset: 0,
+                                stereo_mode: if mode == 3 {
+                                    StereoMode::MonoL
+                                } else {
+                                    StereoMode::Stereo
+                                },
+                            },
+                        ];
+                        let mut out = [13.0; 28];
+                        assert_eq!(render_audio(&tracks, 0, 12, 2, &mut out), 12);
+                        out.map(|sample| {
+                            if sample.is_nan() {
+                                f32::NAN.to_bits()
+                            } else {
+                                sample.to_bits()
+                            }
+                        })
+                    };
+                    assert_eq!(render(true), render(false));
+                }
+            }
+        }
     }
 
     #[test]
