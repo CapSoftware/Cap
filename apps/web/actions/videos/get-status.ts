@@ -49,43 +49,43 @@ export async function getVideoStatus(
 
 	const exit = await Effect.gen(function* () {
 		const videosPolicy = yield* VideosPolicy;
-		const [video] = yield* Effect.promise(() =>
-			db().select().from(videos).where(eq(videos.id, videoId)),
+		const [row] = yield* Effect.promise(() =>
+			db()
+				.select({
+					video: videos,
+					upload: {
+						videoId: videoUploads.videoId,
+						phase: videoUploads.phase,
+						processingError: videoUploads.processingError,
+					},
+				})
+				.from(videos)
+				.leftJoin(videoUploads, eq(videoUploads.videoId, videos.id))
+				.where(eq(videos.id, videoId)),
 		);
 
-		if (video) {
+		if (row) {
 			yield* videosPolicy.canViewLoaded(
-				video,
-				Option.fromNullable(video.password),
+				row.video,
+				Option.fromNullable(row.video.password),
 			);
 		}
 
-		return video;
+		return row;
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 	if (Exit.isFailure(exit)) return { success: false };
 
-	const video = exit.value;
-	if (!video) return { success: false, reason: "not_found" };
+	if (!exit.value) return { success: false, reason: "not_found" };
+	const { video, upload } = exit.value;
 
 	const metadata: VideoMetadata = (video.metadata as VideoMetadata) || {};
 
 	if (!video.transcriptionStatus && serverEnv().ASSEMBLY_API_KEY) {
-		const activeUpload = await db()
-			.select({
-				videoId: videoUploads.videoId,
-				phase: videoUploads.phase,
-				processingError: videoUploads.processingError,
-			})
-			.from(videoUploads)
-			.where(eq(videoUploads.videoId, videoId))
-			.limit(1);
-
-		if (activeUpload.length > 0) {
-			const upload = activeUpload[0];
+		if (upload) {
 			if (
 				video.source?.type === "desktopSegments" &&
-				upload?.phase === "error" &&
+				upload.phase === "error" &&
 				isRetryableDesktopSegmentsFinalizationError(upload.processingError)
 			) {
 				queueDesktopSegmentsFinalization({

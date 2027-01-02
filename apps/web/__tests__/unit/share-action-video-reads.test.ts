@@ -104,14 +104,16 @@ const videoColumns = new Set(
 );
 
 function videoRow(sql: string) {
-	const selected = sql
+	return sql
 		.slice(sql.indexOf("select ") + "select ".length, sql.indexOf(" from "))
 		.split(", ")
-		.map((item) => item.match(/`([^`]+)`$/)?.[1] ?? item);
-	for (const column of selected) {
-		if (!videoColumns.has(column)) throw new Error(`Unknown column ${column}`);
-	}
-	return selected.map((column) => mocks.video[column] ?? null);
+		.map((item) => {
+			if (item.startsWith("`video_uploads`.")) return null;
+			const column = item.match(/`([^`]+)`$/)?.[1] ?? item;
+			if (!videoColumns.has(column))
+				throw new Error(`Unknown column ${column}`);
+			return mocks.video[column] ?? null;
+		});
 }
 
 function reply(sql: string) {

@@ -4,8 +4,9 @@ import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-	rows: [] as Record<string, unknown>[],
+	rows: [] as { video: Record<string, unknown>; upload: unknown }[],
 	allowed: true,
+	assemblyKey: undefined as string | undefined,
 	read: vi.fn(),
 	transcribe: vi.fn(),
 	generate: vi.fn(),
@@ -15,15 +16,19 @@ vi.mock("@cap/database", () => ({
 	db: () => ({
 		select: () => ({
 			from: () => ({
-				where: async () => {
-					mocks.read();
-					return mocks.rows;
-				},
+				leftJoin: () => ({
+					where: async () => {
+						mocks.read();
+						return mocks.rows;
+					},
+				}),
 			}),
 		}),
 	}),
 }));
-vi.mock("@cap/env", () => ({ serverEnv: () => ({}) }));
+vi.mock("@cap/env", () => ({
+	serverEnv: () => ({ ASSEMBLY_API_KEY: mocks.assemblyKey }),
+}));
 vi.mock("@cap/web-backend", async () => {
 	const { Effect } = await import("effect");
 	const { Policy } = await import("@cap/web-domain");
@@ -59,6 +64,8 @@ const videoId = Video.VideoId.make("missing-video");
 beforeEach(() => {
 	mocks.rows = [];
 	mocks.allowed = true;
+	mocks.assemblyKey = undefined;
+	mocks.read.mockClear();
 });
 
 describe("video status", () => {
@@ -73,18 +80,43 @@ describe("video status", () => {
 
 	it("keeps access denial separate from a missing video", async () => {
 		mocks.allowed = false;
-		mocks.rows = [{ name: "Recording" }];
+		mocks.rows = [{ video: { name: "Recording" }, upload: null }];
 		await expect(getVideoStatus(videoId)).resolves.toEqual({ success: false });
 		expect(mocks.transcribe).not.toHaveBeenCalled();
 		expect(mocks.generate).not.toHaveBeenCalled();
 	});
 
 	it("preserves metadata for an available video", async () => {
-		mocks.rows = [{ name: "Recording", transcriptionStatus: "COMPLETE" }];
+		mocks.rows = [
+			{
+				video: { name: "Recording", transcriptionStatus: "COMPLETE" },
+				upload: null,
+			},
+		];
 		await expect(getVideoStatus(videoId)).resolves.toMatchObject({
 			name: "Recording",
 			transcriptionStatus: "COMPLETE",
 		});
+	});
+
+	it("reads the video and its upload in one query while processing", async () => {
+		mocks.assemblyKey = "key";
+		mocks.rows = [
+			{
+				video: { name: "Recording", transcriptionStatus: null },
+				upload: { videoId, phase: "processing", processingError: null },
+			},
+		];
+		await expect(getVideoStatus(videoId)).resolves.toEqual({
+			transcriptionStatus: null,
+			aiGenerationStatus: null,
+			name: "Recording",
+			aiTitle: null,
+			summary: null,
+			chapters: null,
+		});
+		expect(mocks.read).toHaveBeenCalledTimes(1);
+		expect(mocks.transcribe).not.toHaveBeenCalled();
 	});
 
 	it("does not retry missing videos even when initial data is cached", async () => {
