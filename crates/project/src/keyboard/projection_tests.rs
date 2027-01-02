@@ -40,6 +40,54 @@ fn baseline_clip<'a>(
 }
 
 #[test]
+fn key_names_skipped_for_plain_characters_stay_distinct() {
+    assert!(MODIFIER_KEYS.iter().all(|key| key.len() > 1));
+    assert!(SPECIAL_KEY_SYMBOLS.iter().all(|(key, _)| key.len() > 1));
+    assert!(
+        SOLO_SHORTCUT_KEYS
+            .iter()
+            .all(|key| !is_single_character(key))
+    );
+}
+
+#[test]
+fn repeated_clips_keep_their_own_shortcut_times_and_labels() {
+    let mut press = event("ß", 1250.0, true);
+    press.key_code = "Minus".into();
+    let takes = [(
+        KeyboardEvents {
+            presses: vec![
+                event("LMeta", 500.0, true),
+                press,
+                event("LMeta", 1300.0, false),
+                event("a", 1400.0, true),
+            ],
+        },
+        0.0,
+    )];
+    let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+        "segments": [
+            {"start": 1.0, "end": 3.0, "timescale": 1.0},
+            {"start": 1.0, "end": 3.0, "timescale": 2.0},
+        ],
+        "zoomSegments": [],
+    }))
+    .unwrap();
+    let settings = KeyboardSettings {
+        show_typing: false,
+        show_special_keys: false,
+        ..Default::default()
+    };
+    let result = project_keyboard_events(&takes, &timeline, &settings);
+    assert_eq!(result.len(), 2);
+    for (segment, time_ms) in result.iter().zip([250.0, 2125.0]) {
+        assert_eq!(segment.display_text, "⌘SS");
+        assert_eq!(segment.keys[0].key, "ß");
+        assert!((segment.start * 1000.0 + segment.keys[0].time_offset - time_ms).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn indexed_clip_preserves_modifier_order_and_boundaries() {
     let events = KeyboardEvents {
         presses: vec![
@@ -234,11 +282,16 @@ fn indexed_projection_matches_baseline_with_offsets_speed_transitions_and_holds(
         .unwrap(),
     );
     let takes = [(events.clone(), 0.037), (events, -0.137)];
-    for show_modifiers in [false, true] {
+    for (show_typing, show_modifiers, show_special_keys) in [
+        (true, false, true),
+        (true, true, true),
+        (false, true, false),
+        (false, true, true),
+    ] {
         let settings = KeyboardSettings {
             show_modifiers,
-            show_typing: true,
-            show_special_keys: true,
+            show_typing,
+            show_special_keys,
             linger_duration: 0.8,
             ..Default::default()
         };
@@ -445,13 +498,19 @@ fn baseline_project_keyboard_events(
                 ) * 1000.0;
                 presses.push(projected);
             }
-            let mut grouped = group_key_events(
-                &KeyboardEvents { presses },
-                settings.grouping_threshold_ms,
-                f64::from(settings.linger_duration) * 1000.0,
-                settings.show_modifiers,
-                settings.show_special_keys,
-            );
+            let events = KeyboardEvents { presses };
+            let linger_ms = f64::from(settings.linger_duration) * 1000.0;
+            let mut grouped = if settings.show_typing {
+                group_key_events(
+                    &events,
+                    settings.grouping_threshold_ms,
+                    linger_ms,
+                    settings.show_modifiers,
+                    settings.show_special_keys,
+                )
+            } else {
+                group_shortcuts(&events, linger_ms, settings.show_special_keys)
+            };
             for segment in &mut grouped {
                 segment.id = format!("kb-edit-{index}-{}", segment.id);
                 segment.end = segment.end.min(output_time(edited_end, true));
