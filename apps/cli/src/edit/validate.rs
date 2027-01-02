@@ -207,8 +207,9 @@ fn caption_words(
     let (Some(first), Some(last)) = (caption.words.first(), caption.words.last()) else {
         return Ok(());
     };
+    let rendered_text = caption_text_from_words(&caption.words);
     let same_wording = previous.filter(|old| {
-        old.text == caption.text
+        (old.text == caption.text || same_caption_text(&caption.text, &rendered_text))
             && old.words.len() == caption.words.len()
             && old
                 .words
@@ -227,7 +228,6 @@ fn caption_words(
     }) {
         return Ok(());
     }
-    let rendered_text = caption_text_from_words(&caption.words);
     if same_wording.is_none() && !same_caption_text(&caption.text, &rendered_text) {
         return Err(format!(
             "captions.segments[{index}].words would override the supplied text. Supply matching words or omit them"
