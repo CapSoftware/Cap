@@ -2,7 +2,7 @@ pub const HESITATION_FILLERS: &[&str] = &[
     "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "ahh", "eh", "hm", "hmm", "mm", "mmm",
 ];
 
-fn trim_word(text: &str) -> &str {
+pub(crate) fn trim_word(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
 }
 
