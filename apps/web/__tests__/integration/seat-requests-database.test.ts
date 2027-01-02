@@ -436,6 +436,21 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await getSeatRequestOffer(organizationId)).toBeNull();
 		});
 
+		it("uses a spare seat instead of buying one when the owner confirms a purchase", async () => {
+			const { owner, member, organizationId } = await workspace({ quota: 2 });
+			const request = await requestFor(organizationId, member);
+
+			as(owner);
+			expect(
+				await approveSeatRequest({ requestId: request.id, seatQuantity: 3 }),
+			).toEqual({ ok: true, status: "approved", seatAdded: false });
+			expect(await seat(organizationId, member)).toEqual({
+				hasProSeat: true,
+				thirdParty: `sub_${owner}`,
+			});
+			expect(fixture.purchases).toEqual([]);
+		});
+
 		it("gives the last spare seat to one of two requests approved at once", async () => {
 			const { owner, admin, member, organizationId } = await workspace({
 				quota: 2,
