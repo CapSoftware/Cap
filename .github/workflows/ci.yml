@@ -28,6 +28,7 @@ jobs:
       gpui: ${{ steps.filter.outputs.rust-without-cli == 'true' || steps.filter.outputs.gpui == 'true' }}
       gpui-patches: ${{ steps.filter.outputs.gpui-patches }}
       ios: ${{ steps.filter.outputs.ios }}
+      web: ${{ steps.filter.outputs.web }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -87,6 +88,12 @@ jobs:
               - 'scripts/prepare-gpui-dependency.sh'
             ios:
               - 'apps/mobile-ios/**'
+            web:
+              - '.github/workflows/ci.yml'
+              - 'apps/web/**'
+              - 'packages/**'
+              - 'patches/**'
+              - 'bun.lock'
 
   typecheck:
     name: Typecheck
@@ -143,6 +150,29 @@ jobs:
       # transcribe integration files mock every service, so they run here too.
       - name: Test web
         run: bun run --cwd apps/web test __tests__/unit __tests__/integration/transcribe
+
+  share-page-size:
+    name: Share page size
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-js
+
+      # Compiles without prerendering, so it needs no secrets or services.
+      - name: Compile web
+        env:
+          NODE_ENV: production
+          NEXT_PUBLIC_IS_CAP: "true"
+          NEXT_PUBLIC_WEB_URL: https://cap.so
+        run: bun run --cwd apps/web build:web --experimental-build-mode compile
+
+      - name: Check what a share page downloads
+        run: node apps/web/scripts/share-page-size.mjs
 
   package-tests:
     name: Package tests
