@@ -252,3 +252,38 @@ describe("content transfer safety contract", () => {
 		expect(source).toContain("current.public !== plan.sourcePublic");
 	});
 });
+
+it("keeps breadth-first creation order and scopes name matches to the chosen parent", () => {
+	let n = 0;
+	const plan = planPersonalFolderDestinations({
+		sourceRootFolderId: "root",
+		sourceFolders: [
+			folder("left-child", "Shared", "left"),
+			folder("right-child", "shared", "right"),
+			folder("right", "B", "root"),
+			folder("left", "A", "root"),
+			folder("root", "Root"),
+		],
+		targetFolders: [
+			folder("r", " root "),
+			folder("a", "A", "r"),
+			folder("child", "SHARED", "a"),
+			folder("x", "shared", "other"),
+			folder("y", "shared", "other"),
+		],
+		makeId: () => String(++n),
+	});
+	expect(
+		plan.map((p) => [
+			p.sourceFolderId,
+			p.destinationFolderId,
+			p.destinationParentId,
+		]),
+	).toEqual([
+		["root", "r", null],
+		["right", "1", "r"],
+		["left", "a", "r"],
+		["right-child", "2", "1"],
+		["left-child", "child", "a"],
+	]);
+});

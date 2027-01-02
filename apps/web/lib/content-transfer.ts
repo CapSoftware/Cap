@@ -162,43 +162,33 @@ export function planPersonalFolderDestinations({
 		}
 		sourceSiblingKeys.add(key);
 	}
-	const rowsById = new Map(
-		buildContentTransferFolderRows(subtree).map((row) => [row.id, row]),
-	);
-	const ordered = [...subtree].sort(
-		(a, b) =>
-			(rowsById.get(a.id)?.depth ?? 0) - (rowsById.get(b.id)?.depth ?? 0),
-	);
-	const targetByParent = new Map<string, ContentTransferFolder[]>();
-	const parentKey = (parentId: string | null) => parentId ?? "__root__";
-	for (const folder of targetFolders) {
-		const key = parentKey(folder.parentId);
-		const siblings = targetByParent.get(key) ?? [];
-		siblings.push(folder);
-		targetByParent.set(key, siblings);
+	const targets = new Map<string | null, Map<string, string | null>>();
+	function indexTarget(parentId: string | null, name: string, id: string) {
+		const siblings = targets.get(parentId) ?? new Map<string, string | null>();
+		const key = normalizeFolderName(name);
+		siblings.set(key, siblings.has(key) ? null : id);
+		targets.set(parentId, siblings);
 	}
+	for (const folder of targetFolders)
+		indexTarget(folder.parentId, folder.name, folder.id);
 
 	const destinationBySource = new Map<string, string>();
 	const plans: ContentTransferFolderPlan[] = [];
-	for (const sourceFolder of ordered) {
+	for (const sourceFolder of subtree) {
 		const destinationParentId =
 			sourceFolder.id === sourceRootFolderId
 				? null
 				: (destinationBySource.get(sourceFolder.parentId ?? "") ?? null);
-		const siblings = targetByParent.get(parentKey(destinationParentId)) ?? [];
-		const matches = siblings.filter(
-			(folder) =>
-				normalizeFolderName(folder.name) ===
-				normalizeFolderName(sourceFolder.name),
-		);
-		if (matches.length > 1) {
+		const existing = targets
+			.get(destinationParentId)
+			?.get(normalizeFolderName(sourceFolder.name));
+		if (existing === null) {
 			throw new Error(
 				`Multiple destination folders match "${sourceFolder.name}"`,
 			);
 		}
 
-		const existing = matches[0];
-		const destinationFolderId = existing?.id ?? makeId();
+		const destinationFolderId = existing ?? makeId();
 		destinationBySource.set(sourceFolder.id, destinationFolderId);
 		plans.push({
 			sourceFolderId: sourceFolder.id,
@@ -208,18 +198,11 @@ export function planPersonalFolderDestinations({
 			destinationParentId,
 			name: sourceFolder.name,
 			color: sourceFolder.color,
-			create: !existing,
+			create: existing === undefined,
 		});
 
-		if (!existing) {
-			const created = {
-				...sourceFolder,
-				id: destinationFolderId,
-				parentId: destinationParentId,
-			};
-			siblings.push(created);
-			targetByParent.set(parentKey(destinationParentId), siblings);
-		}
+		if (existing === undefined)
+			indexTarget(destinationParentId, sourceFolder.name, destinationFolderId);
 	}
 
 	return plans;
