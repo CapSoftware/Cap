@@ -115,6 +115,13 @@ pub(crate) fn probe_audio_duration(path: &Path) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Whether the editor can play the start of a file, for files without a length.
+pub(crate) fn has_readable_sound(path: &Path) -> bool {
+    let first_second = cap_audio::AudioData::SAMPLE_RATE as usize;
+    cap_audio::AudioData::from_file_range(path, 0, first_second)
+        .is_ok_and(|audio| audio.sample_count() > 0)
+}
+
 pub fn bundled_track_path(id: &str) -> Option<PathBuf> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     bundled_track_path_from(id, &crate::store::bundled_resource_dirs(), &manifest)

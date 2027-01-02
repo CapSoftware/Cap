@@ -70,7 +70,9 @@ use gpui::{
 use crate::i18n::tr;
 use crate::theme::LocaleFont as _;
 use crate::{
-    editor_audio::{AudioImportRequest, probe_audio_duration, replace_audio_asset},
+    editor_audio::{
+        AudioImportRequest, has_readable_sound, probe_audio_duration, replace_audio_asset,
+    },
     editor_edits::{self as edits, DragBounds, Hit, ProjectHistory, SPLIT_SNAP_PX, Selection},
     editor_export::ExportUi,
     project_save::PendingProjectSave,
@@ -8060,7 +8062,7 @@ impl EditorWindow {
             }
             Err(error) => {
                 tracing::error!("importing audio failed: {error}");
-                cx.notify();
+                self.show_notice(tr::editor::window::blank_start::drop_failed(), window, cx);
                 return;
             }
         };
@@ -16316,6 +16318,10 @@ fn import_audio_file(
             source.display(),
         ));
     }
+    let duration = probe_audio_duration(source);
+    if duration <= 0.0 && !has_readable_sound(source) {
+        return Err(tr::documents::audio::unreadable_title().to_string());
+    }
     let display_name = source
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -16334,7 +16340,7 @@ fn import_audio_file(
     Ok(ImportedAudio {
         path: format!("assets/audio/{dest_name}"),
         name: display_name,
-        duration: probe_audio_duration(&dest),
+        duration,
     })
 }
 
@@ -18116,6 +18122,21 @@ mod tests {
     }
 
     #[test]
+    fn audio_nobody_can_read_leaves_nothing_in_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let noise = (0..40_000_u32)
+            .map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect::<Vec<_>>();
+        for name in ["noise.wav", "noise.m4a", "noise.flac", "noise.ogg"] {
+            let source = root.path().join(name);
+            std::fs::write(&source, &noise).unwrap();
+            let project = root.path().join("project.cap");
+            assert!(import_audio_file(&project, &source).is_err(), "{name}");
+            assert!(!project.exists(), "{name} left something behind");
+        }
+    }
+
+    #[test]
     fn importing_short_audio_keeps_source_and_probes_copied_duration() {
         let root = std::env::temp_dir().join(format!(
             "cap-gpui-short-audio-import-{}",
@@ -19312,6 +19333,23 @@ mod tests {
                 assert_eq!(timeline.image_segments[0].start, 18.);
                 assert_eq!(timeline.text_segments[0].start, 22.);
                 assert!(timeline.get_segment_time(12.).is_none());
+            });
+        }
+
+        #[gpui::test]
+        fn audio_that_cannot_be_added_says_so_and_changes_nothing(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                let entries = editor.history.entry_count();
+                editor.open_audio_picker(0, 1., window, cx);
+                let request = editor.begin_audio_import(window, cx).unwrap();
+                editor.finish_audio_import(request, Err("no sound".into()), window, cx);
+                assert_eq!(
+                    editor.notice.as_ref().unwrap().message,
+                    tr::editor::window::blank_start::drop_failed()
+                );
+                assert!(editor.timeline.audio.is_empty());
+                assert_eq!(editor.history.entry_count(), entries);
             });
         }
 
