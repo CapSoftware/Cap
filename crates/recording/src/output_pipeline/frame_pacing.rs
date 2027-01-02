@@ -73,6 +73,20 @@ impl FramePacer {
         rx: &Receiver<Option<(F, Duration)>>,
         paused: &AtomicBool,
     ) -> Paced<F> {
+        self.next_with(
+            |timeout| match timeout {
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(duration) => rx.recv_timeout(duration),
+            },
+            paused,
+        )
+    }
+
+    pub(crate) fn next_with<F>(
+        &mut self,
+        mut recv: impl FnMut(Option<Duration>) -> Result<Option<(F, Duration)>, RecvTimeoutError>,
+        paused: &AtomicBool,
+    ) -> Paced<F> {
         let slice = self.interval / 2;
         loop {
             let is_paused = paused.load(Ordering::Acquire);
@@ -100,11 +114,11 @@ impl FramePacer {
             #[cfg(not(windows))]
             let stopped = false;
             let received = match due {
-                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some(_) if is_paused || stopped => rx.recv_timeout(slice),
-                Some(due) => {
-                    rx.recv_timeout(due.saturating_duration_since(Instant::now()).min(slice))
-                }
+                None => recv(None),
+                Some(_) if is_paused || stopped => recv(Some(slice)),
+                Some(due) => recv(Some(
+                    due.saturating_duration_since(Instant::now()).min(slice),
+                )),
             };
             match received {
                 Ok(Some((frame, timestamp))) => {

@@ -6,7 +6,7 @@ use std::{
         mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Pending<T> = Mutex<VecDeque<Option<(T, Duration)>>>;
@@ -40,7 +40,7 @@ pub(super) fn screen_queue<T>(limit: usize) -> (ScreenSender<T>, ScreenInput<T>)
 
 impl<T> ScreenSender<T> {
     pub(super) fn send(&self, item: Option<(T, Duration)>) -> io::Result<bool> {
-        let disconnected = || io::Error::other("Windows M4S encoder channel disconnected");
+        let disconnected = || io::Error::other("Windows screen encoder channel disconnected");
         let displaced = {
             let pending = self.pending.upgrade().ok_or_else(disconnected)?;
             let mut queue = pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -66,6 +66,14 @@ impl<T> ScreenSender<T> {
 
 impl<T> ScreenInput<T> {
     fn recv(&self) -> Result<Option<(T, Duration)>, RecvTimeoutError> {
+        self.recv_timeout(Some(Duration::from_millis(50)))
+    }
+
+    pub(super) fn recv_timeout(
+        &self,
+        timeout: Option<Duration>,
+    ) -> Result<Option<(T, Duration)>, RecvTimeoutError> {
+        let deadline = timeout.map(|d| Instant::now() + d);
         loop {
             if let Some(item) = self
                 .pending
@@ -75,7 +83,16 @@ impl<T> ScreenInput<T> {
             {
                 return Ok(item);
             }
-            self.wake.recv_timeout(Duration::from_millis(50))?;
+            match deadline {
+                None => self
+                    .wake
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected)?,
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    self.wake.recv_timeout(remaining)?;
+                }
+            }
         }
     }
 }
@@ -87,6 +104,19 @@ pub(super) fn queue_capacity(width: u32, height: u32, requested: usize) -> usize
         .saturating_mul(u64::from(height).next_multiple_of(32))
         .saturating_add(1024);
     requested.min(32).min((MAX_BYTES / bytes) as usize)
+}
+
+pub(super) fn raw_screen_frame_queue_capacity(width: u32, height: u32, requested: usize) -> usize {
+    const MAX_BYTES: u64 = 128 * 1024 * 1024;
+    if requested == 0 {
+        return 0;
+    }
+    let stride = u64::from(width).next_multiple_of(32) * 4;
+    let surface_bytes = stride.saturating_mul(u64::from(height).next_multiple_of(32));
+    // ScaledScreenFrame retains both a CPU BGRA buffer and a D3D texture.
+    let bytes = surface_bytes.saturating_mul(2).saturating_add(1024);
+    let by_bytes = (MAX_BYTES / bytes).max(1) as usize;
+    requested.min(32).min(by_bytes)
 }
 
 pub(super) fn convert_before_encoding<Raw, Picture: Send, R: Send>(
@@ -153,6 +183,38 @@ mod tests {
         assert_eq!(queue_capacity(1920, 1080, 2), 2);
         assert_eq!(queue_capacity(1920, 1080, 0), 0);
         assert_eq!(queue_capacity(u32::MAX, u32::MAX, 240), 0);
+    }
+
+    #[test]
+    fn raw_screen_frame_queue_accounts_for_scaled_frames_and_small_overrides() {
+        assert_eq!(raw_screen_frame_queue_capacity(1920, 1080, 240), 8);
+        assert_eq!(raw_screen_frame_queue_capacity(3840, 2160, 240), 2);
+        assert_eq!(raw_screen_frame_queue_capacity(7680, 4320, 240), 1);
+        assert_eq!(raw_screen_frame_queue_capacity(800, 600, 240), 32);
+        assert_eq!(raw_screen_frame_queue_capacity(1920, 1080, 1), 1);
+        assert_eq!(raw_screen_frame_queue_capacity(1920, 1080, 0), 0);
+    }
+
+    #[test]
+    fn screen_input_recv_timeout_preserves_latest_update_and_times_out() {
+        let (tx, rx) = screen_queue(2);
+        assert_eq!(
+            rx.recv_timeout(Some(Duration::from_millis(5))),
+            Err(RecvTimeoutError::Timeout)
+        );
+        assert!(!tx.send(Some((1u32, Duration::from_millis(1)))).unwrap());
+        assert!(!tx.send(Some((2u32, Duration::from_millis(2)))).unwrap());
+        assert!(tx.send(Some((3u32, Duration::from_millis(3)))).unwrap());
+        assert_eq!(
+            rx.recv_timeout(None),
+            Ok(Some((1, Duration::from_millis(1))))
+        );
+        assert_eq!(
+            rx.recv_timeout(None),
+            Ok(Some((3, Duration::from_millis(3))))
+        );
+        drop(tx);
+        assert_eq!(rx.recv_timeout(None), Err(RecvTimeoutError::Disconnected));
     }
 
     #[test]

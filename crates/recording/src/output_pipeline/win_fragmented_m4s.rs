@@ -1028,7 +1028,8 @@ impl WindowsFragmentedM4SCameraMuxer {
     }
 
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size =
+            super::win::camera_queue_capacity(&self.video_config, get_muxer_buffer_size());
         debug!(
             buffer_size = buffer_size,
             "Windows M4S camera muxer encoder channel buffer size"
@@ -1082,7 +1083,7 @@ impl WindowsFragmentedM4SCameraMuxer {
                 }
 
                 let mut pacer = FramePacer::new(video_config.fps()).stopping_at(stop_cut);
-                let mut last_frame: Option<NativeCameraFrame> = None;
+                let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
                 let mut first_timestamp: Option<Duration> = None;
 
                 let mut slow_convert_count = 0u32;
@@ -1112,17 +1113,12 @@ impl WindowsFragmentedM4SCameraMuxer {
                         }
                     };
 
-                let encode_camera_frame_fn =
+                let convert_camera_frame_fn =
                     |camera_frame: &NativeCameraFrame,
-                     timestamp: Duration,
                      slow_convert_count: &mut u32,
-                     slow_encode_count: &mut u32,
-                     total_frames: &mut u64,
-                     encoder: &Arc<Mutex<SegmentedVideoEncoder>>,
-                     mjpeg_decoder: &mut MjpegDecoder|
-                     -> anyhow::Result<()> {
+                     mjpeg_decoder: &mut MjpegDecoder| {
                         let convert_start = std::time::Instant::now();
-                        let ffmpeg_frame_result = camera_frame_to_ffmpeg(camera_frame, mjpeg_decoder);
+                        let result = camera_frame_to_ffmpeg(camera_frame, mjpeg_decoder);
                         let convert_elapsed_ms = convert_start.elapsed().as_millis();
 
                         if convert_elapsed_ms > SLOW_THRESHOLD_MS {
@@ -1137,51 +1133,50 @@ impl WindowsFragmentedM4SCameraMuxer {
                             }
                         }
 
-                        let encoded = match ffmpeg_frame_result {
-                            Ok(ffmpeg_frame) => {
-                                let encode_start = std::time::Instant::now();
+                        result
+                    };
 
-                                let encoded = match encoder.lock() {
-                                    Ok(mut enc) => {
-                                        let result = enc.queue_frame(ffmpeg_frame, timestamp);
-                                        report_encode_result(
-                                            &mut enc,
-                                            result,
-                                            &encode_failures,
-                                            &encode_drops,
-                                            &health_tx,
-                                            "camera",
-                                        )
-                                    }
-                                    Err(_) => {
-                                        return Err(anyhow!(
-                                            "Camera encoder mutex poisoned - all subsequent frames would be lost"
-                                        ));
-                                    }
-                                };
+                let encode_ffmpeg_frame_fn =
+                    |ffmpeg_frame: ffmpeg::frame::Video,
+                     timestamp: Duration,
+                     slow_encode_count: &mut u32,
+                     total_frames: &mut u64,
+                     encoder: &Arc<Mutex<SegmentedVideoEncoder>>|
+                     -> anyhow::Result<()> {
+                        let encode_start = std::time::Instant::now();
 
-                                let encode_elapsed_ms = encode_start.elapsed().as_millis();
-
-                                if encode_elapsed_ms > SLOW_THRESHOLD_MS {
-                                    *slow_encode_count += 1;
-                                    if *slow_encode_count <= 5
-                                        || slow_encode_count.is_multiple_of(100)
-                                    {
-                                        debug!(
-                                            elapsed_ms = encode_elapsed_ms,
-                                            count = *slow_encode_count,
-                                            "Camera encoder.queue_frame exceeded {}ms threshold",
-                                            SLOW_THRESHOLD_MS
-                                        );
-                                    }
-                                }
-                                encoded
+                        let encoded = match encoder.lock() {
+                            Ok(mut enc) => {
+                                let result = enc.queue_frame(ffmpeg_frame, timestamp);
+                                report_encode_result(
+                                    &mut enc,
+                                    result,
+                                    &encode_failures,
+                                    &encode_drops,
+                                    &health_tx,
+                                    "camera",
+                                )
                             }
-                            Err(e) => {
-                                warn!("Failed to convert camera frame: {e:?}");
-                                false
+                            Err(_) => {
+                                return Err(anyhow!(
+                                    "Camera encoder mutex poisoned - all subsequent frames would be lost"
+                                ));
                             }
                         };
+
+                        let encode_elapsed_ms = encode_start.elapsed().as_millis();
+
+                        if encode_elapsed_ms > SLOW_THRESHOLD_MS {
+                            *slow_encode_count += 1;
+                            if *slow_encode_count <= 5 || slow_encode_count.is_multiple_of(100) {
+                                debug!(
+                                    elapsed_ms = encode_elapsed_ms,
+                                    count = *slow_encode_count,
+                                    "Camera encoder.queue_frame exceeded {}ms threshold",
+                                    SLOW_THRESHOLD_MS
+                                );
+                            }
+                        }
 
                         if encoded {
                             *total_frames += 1;
@@ -1201,17 +1196,29 @@ impl WindowsFragmentedM4SCameraMuxer {
                         break;
                     }
 
-                    let (camera_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                    let (ffmpeg_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
                         Paced::Frame(frame, ts) => {
-                            last_frame = Some(frame.clone());
-                            (frame, ts)
+                            match convert_camera_frame_fn(
+                                &frame,
+                                &mut slow_convert_count,
+                                &mut mjpeg_decoder,
+                            ) {
+                                Ok(f) => {
+                                    last_ffmpeg_frame = reference_video_frame(&f);
+                                    (Some(f), ts)
+                                }
+                                Err(e) => {
+                                    warn!("Failed to convert camera frame: {e:?}");
+                                    (None, ts)
+                                }
+                            }
                         }
                         Paced::Repeat(ts) => {
-                            let Some(frame) = &last_frame else {
+                            let Some(f) = &last_ffmpeg_frame else {
                                 continue;
                             };
                             duplicated_frames += 1;
-                            (frame.clone(), ts)
+                            (reference_video_frame(f), ts)
                         }
                         Paced::End => {
                             let mut drained = 0u64;
@@ -1221,21 +1228,34 @@ impl WindowsFragmentedM4SCameraMuxer {
                             loop {
                                 match video_rx.recv_timeout(Duration::from_millis(10)) {
                                     Ok(Some((frame, ts))) => {
-                                        let normalized_ts =
-                                            normalize_timestamp(ts, &mut first_timestamp);
-                                        if let Err(e) = encode_camera_frame_fn(
+                                        match convert_camera_frame_fn(
                                             &frame,
-                                            normalized_ts,
                                             &mut slow_convert_count,
-                                            &mut slow_encode_count,
-                                            &mut total_frames,
-                                            &encoder_clone,
                                             &mut mjpeg_decoder,
                                         ) {
-                                            warn!("Failed to encode drained camera frame: {e}");
-                                            break;
+                                            Ok(f) => {
+                                                let normalized_ts =
+                                                    normalize_timestamp(ts, &mut first_timestamp);
+                                                if let Err(e) = encode_ffmpeg_frame_fn(
+                                                    f,
+                                                    normalized_ts,
+                                                    &mut slow_encode_count,
+                                                    &mut total_frames,
+                                                    &encoder_clone,
+                                                ) {
+                                                    warn!(
+                                                        "Failed to encode drained camera frame: {e}"
+                                                    );
+                                                    break;
+                                                }
+                                                drained += 1;
+                                            }
+                                            Err(e) => {
+                                                warn!(
+                                                    "Failed to convert drained camera frame: {e:?}"
+                                                );
+                                            }
                                         }
-                                        drained += 1;
                                     }
                                     Ok(None) => break,
                                     Err(RecvTimeoutError::Timeout) => {
@@ -1257,15 +1277,17 @@ impl WindowsFragmentedM4SCameraMuxer {
                         }
                     };
 
+                    let Some(ffmpeg_frame) = ffmpeg_frame else {
+                        continue;
+                    };
+
                     let normalized_ts = normalize_timestamp(timestamp, &mut first_timestamp);
-                    if let Err(e) = encode_camera_frame_fn(
-                        &camera_frame,
+                    if let Err(e) = encode_ffmpeg_frame_fn(
+                        ffmpeg_frame,
                         normalized_ts,
-                        &mut slow_convert_count,
                         &mut slow_encode_count,
                         &mut total_frames,
                         &encoder_clone,
-                        &mut mjpeg_decoder,
                     ) {
                         error!("Camera encoder mutex poisoned - encoder thread likely panicked, stopping");
                         return Err(e);

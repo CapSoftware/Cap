@@ -37,6 +37,30 @@ fn get_muxer_buffer_size() -> usize {
         .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE)
 }
 
+pub(super) fn camera_queue_capacity(info: &VideoInfo, requested: usize) -> usize {
+    const MAX_BYTES: u64 = 128 * 1024 * 1024;
+    if requested == 0 {
+        return 0;
+    }
+    let pixels = u64::from(info.width).saturating_mul(u64::from(info.height));
+    let frame_bytes = match info.pixel_format {
+        ffmpeg::format::Pixel::NV12
+        | ffmpeg::format::Pixel::NV21
+        | ffmpeg::format::Pixel::YUV420P
+        | ffmpeg::format::Pixel::YUVJ420P => pixels.saturating_mul(3) / 2,
+        ffmpeg::format::Pixel::UYVY422
+        | ffmpeg::format::Pixel::YUYV422
+        | ffmpeg::format::Pixel::YUV422P
+        | ffmpeg::format::Pixel::YUVJ422P
+        | ffmpeg::format::Pixel::NV16 => pixels.saturating_mul(2),
+        ffmpeg::format::Pixel::RGB24 | ffmpeg::format::Pixel::BGR24 => pixels.saturating_mul(3),
+        _ => pixels.saturating_mul(4),
+    }
+    .max(1);
+    let by_bytes = (MAX_BYTES / frame_bytes).max(1) as usize;
+    requested.min(32).min(by_bytes)
+}
+
 fn try_reference_video_frame(
     frame: &ffmpeg::frame::Video,
 ) -> Result<ffmpeg::frame::Video, ffmpeg::Error> {
@@ -148,7 +172,7 @@ use windows::{
 };
 
 pub struct WindowsMuxer {
-    video_tx: SyncSender<Option<(screen_capture::ScreenFrame, Duration)>>,
+    video_tx: super::screen_conversion::ScreenSender<screen_capture::ScreenFrame>,
     output: Arc<Mutex<ffmpeg::format::context::Output>>,
     /// Set under the `output` lock before the trailer is written. The encoder
     /// thread can outlive `finish`, and FFmpeg crashes on a packet written
@@ -194,13 +218,17 @@ impl Muxer for WindowsMuxer {
         let output_size = config.output_size.unwrap_or(input_size);
         let fragmented = config.fragmented;
         let frag_duration_us = config.frag_duration_us;
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size = super::screen_conversion::raw_screen_frame_queue_capacity(
+            video_config.width,
+            video_config.height,
+            get_muxer_buffer_size(),
+        );
         debug!(
             buffer_size = buffer_size,
             "Windows MP4 muxer encoder channel buffer size"
         );
         let (video_tx, video_rx) =
-            sync_channel::<Option<(screen_capture::ScreenFrame, Duration)>>(buffer_size);
+            super::screen_conversion::screen_queue::<screen_capture::ScreenFrame>(buffer_size);
 
         let mut output = ffmpeg::format::output(&output_path)?;
 
@@ -406,7 +434,9 @@ impl Muxer for WindowsMuxer {
                         let result = encoder.run(
                             Arc::new(AtomicBool::default()),
                             || loop {
-                                let (texture, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                                let (texture, timestamp) = match pacer
+                                    .next_with(|timeout| video_rx.recv_timeout(timeout), &pause_flag)
+                                {
                                     Paced::Frame(frame, timestamp) => {
                                         let texture = frame.texture().clone();
                                         last_texture = Some(texture.clone());
@@ -478,7 +508,9 @@ impl Muxer for WindowsMuxer {
                         let mut first_timestamp: Option<Duration> = None;
 
                         loop {
-                            let (ffmpeg_frame, ts) = match pacer.next(&video_rx, &pause_flag) {
+                            let (ffmpeg_frame, ts) = match pacer
+                                .next_with(|timeout| video_rx.recv_timeout(timeout), &pause_flag)
+                            {
                                 Paced::Frame(frame, timestamp) => match frame.as_ffmpeg() {
                                     Ok(f) => {
                                         last_ffmpeg_frame = reference_video_frame(&f);
@@ -724,6 +756,108 @@ mod tests {
             assert_eq!(unsafe { ffmpeg::ffi::av_buffer_get_ref_count(buffer) }, 2);
         }
     }
+
+    #[test]
+    fn camera_queue_capacity_caps_high_res_memory_and_respects_small_overrides() {
+        let hd_bgra = cap_media_info::VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Bgra,
+            1920,
+            1080,
+            60,
+        );
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 240), 16);
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 4), 4);
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 1), 1);
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 0), 0);
+
+        let uhd_bgra = cap_media_info::VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Bgra,
+            3840,
+            2160,
+            60,
+        );
+        assert_eq!(super::camera_queue_capacity(&uhd_bgra, 240), 4);
+
+        let uhd_nv12 = cap_media_info::VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Nv12,
+            3840,
+            2160,
+            30,
+        );
+        assert_eq!(super::camera_queue_capacity(&uhd_nv12, 240), 10);
+
+        let uhd8k_bgra = cap_media_info::VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Bgra,
+            7680,
+            4320,
+            30,
+        );
+        assert_eq!(super::camera_queue_capacity(&uhd8k_bgra, 240), 1);
+
+        let hd_nv12 = cap_media_info::VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Nv12,
+            1920,
+            1080,
+            30,
+        );
+        assert_eq!(super::camera_queue_capacity(&hd_nv12, 240), 32);
+    }
+
+    #[test]
+    fn direct_uyvy_to_yuyv_handles_strided_destination_and_vertical_flip() {
+        let width = 4u32;
+        let height = 2u32;
+        let src_stride = 12usize;
+        let dst_stride = 16usize;
+        let mut src = vec![0u8; src_stride * height as usize];
+        src[..8].copy_from_slice(&[10, 20, 30, 40, 50, 60, 70, 80]);
+        src[src_stride..src_stride + 8].copy_from_slice(&[11, 21, 31, 41, 51, 61, 71, 81]);
+
+        let mut dst_normal = vec![0u8; dst_stride * height as usize];
+        super::convert_uyvy_to_yuyv_into(
+            &src,
+            &mut dst_normal,
+            width,
+            height,
+            src_stride,
+            dst_stride,
+            false,
+        );
+        assert_eq!(&dst_normal[..8], &[20, 10, 40, 30, 60, 50, 80, 70]);
+        assert_eq!(
+            &dst_normal[dst_stride..dst_stride + 8],
+            &[21, 11, 41, 31, 61, 51, 81, 71]
+        );
+
+        let mut dst_flipped = vec![0u8; dst_stride * height as usize];
+        super::convert_uyvy_to_yuyv_into(
+            &src,
+            &mut dst_flipped,
+            width,
+            height,
+            src_stride,
+            dst_stride,
+            true,
+        );
+        assert_eq!(&dst_flipped[..8], &[21, 11, 41, 31, 61, 51, 81, 71]);
+        assert_eq!(
+            &dst_flipped[dst_stride..dst_stride + 8],
+            &[20, 10, 40, 30, 60, 50, 80, 70]
+        );
+    }
+
+    #[test]
+    fn copy_plane_fast_path_matches_strided_and_flipped_paths() {
+        let src: Vec<u8> = (0..64u8).collect();
+        let mut dst_fast = vec![0u8; 64];
+        super::copy_plane(&src, &mut dst_fast, 16, 4, 16, 16, false);
+        assert_eq!(dst_fast, src);
+
+        let mut dst_flip = vec![0u8; 64];
+        super::copy_plane(&src, &mut dst_flip, 16, 4, 16, 16, true);
+        assert_eq!(&dst_flip[0..16], &src[48..64]);
+        assert_eq!(&dst_flip[48..64], &src[0..16]);
+    }
 }
 
 impl VideoMuxer for WindowsMuxer {
@@ -734,14 +868,14 @@ impl VideoMuxer for WindowsMuxer {
         frame: Self::VideoFrame,
         timestamp: Duration,
     ) -> anyhow::Result<()> {
-        match self.video_tx.try_send(Some((frame.frame, timestamp))) {
-            Ok(()) => {
-                self.frame_drops.record_frame();
-            }
-            Err(TrySendError::Full(_)) => {
+        match self.video_tx.send(Some((frame.frame, timestamp))) {
+            Ok(true) => {
                 self.frame_drops.record_drop();
             }
-            Err(TrySendError::Disconnected(_)) => {
+            Ok(false) => {
+                self.frame_drops.record_frame();
+            }
+            Err(_) => {
                 trace!("Windows MP4 encoder channel disconnected");
             }
         }
@@ -889,7 +1023,13 @@ impl Muxer for WindowsCameraMuxer {
         let fragmented = config.fragmented;
         let frag_duration_us = config.frag_duration_us;
 
-        let buffer_size = get_muxer_buffer_size();
+        let queue_video_info = VideoInfo {
+            pixel_format: config
+                .expected_pixel_format
+                .unwrap_or(video_config.pixel_format),
+            ..video_config
+        };
+        let buffer_size = camera_queue_capacity(&queue_video_info, get_muxer_buffer_size());
         debug!(
             buffer_size = buffer_size,
             "Windows MP4 camera muxer encoder channel buffer size"
@@ -1068,7 +1208,7 @@ impl Muxer for WindowsCameraMuxer {
                         );
 
                         let mut pacer = FramePacer::new(frame_rate);
-                        let mut last_frame: Option<NativeCameraFrame> = None;
+                        let mut last_texture: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> = None;
                         let mut first_timestamp: Option<Duration> = None;
                         let mut frame_count = 0u64;
                         let mut camera_buffers = CameraBuffers::new();
@@ -1076,19 +1216,27 @@ impl Muxer for WindowsCameraMuxer {
                         let result = encoder.run(
                             Arc::new(AtomicBool::default()),
                             || loop {
-                                let timestamp = match pacer.next(&video_rx, &pause_flag) {
+                                let (texture, timestamp) = match pacer.next(&video_rx, &pause_flag)
+                                {
                                     Paced::Frame(frame, timestamp) => {
-                                        last_frame = Some(frame);
-                                        timestamp
+                                        let texture = upload_mf_buffer_to_texture(
+                                            &d3d_device,
+                                            &frame,
+                                            &mut camera_buffers,
+                                        )?;
+                                        last_texture = Some(texture.clone());
+                                        (texture, timestamp)
                                     }
-                                    Paced::Repeat(timestamp) => timestamp,
+                                    Paced::Repeat(timestamp) => {
+                                        let Some(texture) = &last_texture else {
+                                            continue;
+                                        };
+                                        (texture.clone(), timestamp)
+                                    }
                                     Paced::End => {
                                         trace!("End of camera stream signal received");
                                         return Ok(None);
                                     }
-                                };
-                                let Some(frame) = &last_frame else {
-                                    continue;
                                 };
                                 let normalized_ts =
                                     normalize_camera_timestamp(timestamp, &mut first_timestamp);
@@ -1096,8 +1244,6 @@ impl Muxer for WindowsCameraMuxer {
                                 if frame_count.is_multiple_of(30) {
                                     debug!("Windows camera encoder: processed {} frames", frame_count);
                                 }
-                                let texture =
-                                    upload_mf_buffer_to_texture(&d3d_device, frame, &mut camera_buffers)?;
                                 return Ok(Some((texture, duration_to_timespan(normalized_ts))));
                             },
                             |output_sample| {
@@ -1152,33 +1298,38 @@ impl Muxer for WindowsCameraMuxer {
                         );
 
                         let mut pacer = FramePacer::new(frame_rate);
-                        let mut last_frame: Option<NativeCameraFrame> = None;
+                        let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
                         let mut first_timestamp: Option<Duration> = None;
                         let mut frame_count = 0u64;
                         let mut mjpeg_decoder = MjpegDecoder::default();
 
                         loop {
-                            let ts = match pacer.next(&video_rx, &pause_flag) {
+                            let (ffmpeg_frame, ts) = match pacer.next(&video_rx, &pause_flag) {
                                 Paced::Frame(frame, timestamp) => {
-                                    last_frame = Some(frame);
-                                    timestamp
+                                    match camera_frame_to_ffmpeg(&frame, &mut mjpeg_decoder) {
+                                        Ok(f) => {
+                                            last_ffmpeg_frame = reference_video_frame(&f);
+                                            (Some(f), timestamp)
+                                        }
+                                        Err(e) => {
+                                            error!("Failed to convert camera frame: {e}");
+                                            (None, timestamp)
+                                        }
+                                    }
                                 }
-                                Paced::Repeat(timestamp) => timestamp,
+                                Paced::Repeat(timestamp) => (
+                                    last_ffmpeg_frame
+                                        .as_ref()
+                                        .and_then(reference_video_frame),
+                                    timestamp,
+                                ),
                                 Paced::End => break,
                             };
-                            let Some(frame) = last_frame.clone() else {
+                            let Some(ffmpeg_frame) = ffmpeg_frame else {
                                 continue;
                             };
 
                             let normalized_ts = normalize_camera_timestamp(ts, &mut first_timestamp);
-
-                            let ffmpeg_frame = match camera_frame_to_ffmpeg(&frame, &mut mjpeg_decoder) {
-                                Ok(f) => f,
-                                Err(e) => {
-                                    error!("Failed to convert camera frame: {e}");
-                                    continue;
-                                }
-                            };
 
                             let Ok(mut output_guard) = output.lock() else {
                                 continue;
@@ -1485,6 +1636,7 @@ fn convert_uyvy_to_yuyv_into(
     width: u32,
     height: u32,
     src_stride: usize,
+    dst_stride: usize,
     flip: bool,
 ) {
     let row_bytes = (width * 2) as usize;
@@ -1493,7 +1645,7 @@ fn convert_uyvy_to_yuyv_into(
     for row in 0..height {
         let src_row = if flip { height - 1 - row } else { row };
         let src_start = src_row.saturating_mul(src_stride);
-        let dst_start = row.saturating_mul(row_bytes);
+        let dst_start = row.saturating_mul(dst_stride);
         let src_end = src_start.saturating_add(row_bytes).min(src.len());
         let dst_end = dst_start.saturating_add(row_bytes).min(dst.len());
 
@@ -1538,19 +1690,6 @@ fn convert_uyvy_to_yuyv_scalar(src: &[u8], dst: &mut [u8], len: usize) {
     }
 }
 
-fn convert_uyvy_to_yuyv(
-    src: &[u8],
-    width: u32,
-    height: u32,
-    src_stride: usize,
-    flip: bool,
-) -> Vec<u8> {
-    let total_bytes = (width * height * 2) as usize;
-    let mut dst = vec![0u8; total_bytes];
-    convert_uyvy_to_yuyv_into(src, &mut dst, width, height, src_stride, flip);
-    dst
-}
-
 pub(crate) fn camera_frame_to_ffmpeg(
     frame: &NativeCameraFrame,
     mjpeg_decoder: &mut MjpegDecoder,
@@ -1561,10 +1700,11 @@ pub(crate) fn camera_frame_to_ffmpeg(
         return decode_mjpeg_frame(frame, mjpeg_decoder);
     }
 
-    let ffmpeg_format = match frame.pixel_format {
+    let final_format = match frame.pixel_format {
         cap_camera_windows::PixelFormat::NV12 => ffmpeg::format::Pixel::NV12,
-        cap_camera_windows::PixelFormat::YUYV422 => ffmpeg::format::Pixel::YUYV422,
-        cap_camera_windows::PixelFormat::UYVY422 => ffmpeg::format::Pixel::UYVY422,
+        cap_camera_windows::PixelFormat::YUYV422 | cap_camera_windows::PixelFormat::UYVY422 => {
+            ffmpeg::format::Pixel::YUYV422
+        }
         cap_camera_windows::PixelFormat::ARGB | cap_camera_windows::PixelFormat::RGB32 => {
             ffmpeg::format::Pixel::BGRA
         }
@@ -1583,41 +1723,23 @@ pub(crate) fn camera_frame_to_ffmpeg(
     let lock = buffer_guard
         .lock()
         .map_err(|e| anyhow!("Failed to lock MF buffer: {:?}", e))?;
-    let data = &*lock;
+    let final_data = &*lock;
     let width = frame.width as usize;
     let height = frame.height as usize;
-    let layout = infer_camera_buffer_layout(frame.pixel_format, width, height, data.len())
+    let layout = infer_camera_buffer_layout(frame.pixel_format, width, height, final_data.len())
         .ok_or_else(|| {
             anyhow!(
                 "Failed to infer camera buffer layout for {:?} {}x{} ({} bytes)",
                 frame.pixel_format,
                 frame.width,
                 frame.height,
-                data.len()
+                final_data.len()
             )
         })?;
 
-    let converted_data_storage;
-    let (final_data, final_format): (&[u8], ffmpeg::format::Pixel) =
-        if frame.pixel_format == cap_camera_windows::PixelFormat::UYVY422 {
-            converted_data_storage = convert_uyvy_to_yuyv(
-                data,
-                frame.width,
-                frame.height,
-                layout.primary_stride,
-                frame.is_bottom_up,
-            );
-            (
-                converted_data_storage.as_slice(),
-                ffmpeg::format::Pixel::YUYV422,
-            )
-        } else {
-            (data, ffmpeg_format)
-        };
-
     let mut ffmpeg_frame =
         cap_media_info::try_video_frame(final_format, frame.width, frame.height)?;
-    let flip = frame.is_bottom_up && frame.pixel_format != cap_camera_windows::PixelFormat::UYVY422;
+    let flip = frame.is_bottom_up;
 
     match frame.pixel_format {
         cap_camera_windows::PixelFormat::NV12 => {
@@ -1678,13 +1800,24 @@ pub(crate) fn camera_frame_to_ffmpeg(
                 }
             }
         }
-        cap_camera_windows::PixelFormat::YUYV422 | cap_camera_windows::PixelFormat::UYVY422 => {
+        cap_camera_windows::PixelFormat::UYVY422 => {
+            let size = layout.primary_stride * height;
+            if final_data.len() >= size {
+                let dst_stride = ffmpeg_frame.stride(0);
+                convert_uyvy_to_yuyv_into(
+                    final_data,
+                    ffmpeg_frame.data_mut(0),
+                    frame.width,
+                    frame.height,
+                    layout.primary_stride,
+                    dst_stride,
+                    flip,
+                );
+            }
+        }
+        cap_camera_windows::PixelFormat::YUYV422 => {
             let row_bytes = width * 2;
-            let size = if frame.pixel_format == cap_camera_windows::PixelFormat::UYVY422 {
-                row_bytes * height
-            } else {
-                layout.primary_stride * height
-            };
+            let size = layout.primary_stride * height;
             if final_data.len() >= size {
                 let stride = ffmpeg_frame.stride(0);
                 copy_plane(
@@ -1692,11 +1825,7 @@ pub(crate) fn camera_frame_to_ffmpeg(
                     ffmpeg_frame.data_mut(0),
                     row_bytes,
                     height,
-                    if frame.pixel_format == cap_camera_windows::PixelFormat::UYVY422 {
-                        row_bytes
-                    } else {
-                        layout.primary_stride
-                    },
+                    layout.primary_stride,
                     stride,
                     flip,
                 );
@@ -1823,6 +1952,17 @@ fn copy_plane(
     dst_stride: usize,
     flip: bool,
 ) {
+    if !flip && src_stride == dst_stride && width <= src_stride {
+        let total = height
+            .saturating_mul(src_stride)
+            .min(src.len())
+            .min(dst.len());
+        if total > 0 {
+            dst[..total].copy_from_slice(&src[..total]);
+        }
+        return;
+    }
+
     for row in 0..height {
         let src_row = if flip { height - 1 - row } else { row };
         let src_start = src_row * src_stride;
@@ -2062,6 +2202,7 @@ pub fn upload_mf_buffer_to_texture(
                 frame.width,
                 frame.height,
                 layout.primary_stride,
+                (frame.width * 2) as usize,
                 false,
             );
             row_pitch = compact_primary_stride(
@@ -2109,6 +2250,7 @@ pub fn upload_mf_buffer_to_texture(
                 frame.width,
                 frame.height,
                 layout.primary_stride,
+                (frame.width * 2) as usize,
                 false,
             );
 

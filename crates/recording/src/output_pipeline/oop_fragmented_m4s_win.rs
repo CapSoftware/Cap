@@ -252,7 +252,11 @@ fn finish_oop_encoder(
 
 impl WindowsOOPFragmentedM4SMuxer {
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size = super::screen_conversion::raw_screen_frame_queue_capacity(
+            self.video_config.width,
+            self.video_config.height,
+            get_muxer_buffer_size(),
+        );
         debug!(
             buffer_size = buffer_size,
             "Windows OOP M4S muxer encoder channel buffer size"

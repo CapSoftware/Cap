@@ -136,8 +136,8 @@ impl CameraTrackFrame for NativeCameraFrame {
 }
 
 impl CameraTrackFrame for FFmpegVideoFrame {
-    fn queue_capacity(_: &VideoInfo) -> usize {
-        256
+    fn queue_capacity(info: &VideoInfo) -> usize {
+        super::native_ingress_capacity(info)
     }
 
     fn add_sender(
@@ -389,5 +389,19 @@ mod tests {
         );
         input.release().await.unwrap();
         assert!(input.release().await.is_err());
+    }
+
+    #[test]
+    fn ffmpeg_camera_track_queue_capacity_is_byte_budgeted() {
+        let hd_bgra = VideoInfo::from_raw(RawVideoFormat::Bgra, 1920, 1080, 60);
+        let cap_hd = <FFmpegVideoFrame as CameraTrackFrame>::queue_capacity(&hd_bgra);
+        assert!(
+            cap_hd <= 32,
+            "expected byte-budgeted 1080p BGRA cap, got {cap_hd}"
+        );
+
+        let uhd_bgra = VideoInfo::from_raw(RawVideoFormat::Bgra, 3840, 2160, 60);
+        let cap_uhd = <FFmpegVideoFrame as CameraTrackFrame>::queue_capacity(&uhd_bgra);
+        assert_eq!(cap_uhd, 8);
     }
 }
