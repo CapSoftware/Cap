@@ -1269,57 +1269,47 @@ async fn setup_camera(
                 cap_timestamp::PerformanceCounterTimestamp::new(frame.native().perf_counter),
             );
 
+            // Convert the preview ffmpeg frame before handing a cloned
+            // `IMFMediaBuffer` to the native muxer so preview conversion and
+            // zero-copy NV12 encoding never hold concurrent `Lock()`s on the
+            // same COM buffer. Until the ready signal fires the first frame
+            // must still be converted to derive VideoInfo; afterwards skip the
+            // conversion entirely when nothing consumes ffmpeg frames.
+            let needs_ffmpeg = ready_signal.is_some()
+                || ffmpeg_sender_count.load(std::sync::atomic::Ordering::Acquire) > 0;
+            let ff_frame = needs_ffmpeg.then(|| frame.as_ffmpeg().ok()).flatten();
+
             if native_ingress
                 .senders
                 .load(std::sync::atomic::Ordering::Relaxed)
                 > 0
-                && let Ok(bytes) = frame.native().bytes()
+                && let Some(buffer) = frame.native().clone_mf_buffer().or_else(|| {
+                    use cap_mediafoundation_utils::IMFMediaBufferExt;
+                    use windows::Win32::Media::MediaFoundation::MFCreateMemoryBuffer;
+
+                    let bytes = frame.native().bytes().ok()?;
+                    let data_len = bytes.len();
+                    let buffer = unsafe { MFCreateMemoryBuffer(data_len as u32) }.ok()?;
+                    buffer.lock_for_write().ok()?.copy_from_slice(&bytes);
+                    let _ = unsafe { buffer.SetCurrentLength(data_len as u32) };
+                    Some(buffer)
+                })
             {
-                use cap_mediafoundation_utils::IMFMediaBufferExt;
-                use windows::Win32::Media::MediaFoundation::MFCreateMemoryBuffer;
-
-                let data_len = bytes.len();
-                if let Ok(buffer) = unsafe { MFCreateMemoryBuffer(data_len as u32) } {
-                    let buffer_ready = {
-                        if let Ok(mut lock) = buffer.lock_for_write() {
-                            lock.copy_from_slice(&bytes);
-                            true
-                        } else {
-                            false
-                        }
-                    };
-
-                    if buffer_ready {
-                        let _ = unsafe { buffer.SetCurrentLength(data_len as u32) };
-
-                        #[allow(clippy::arc_with_non_send_sync)]
-                        let buffer = std::sync::Arc::new(std::sync::Mutex::new(buffer));
-                        hand_native_frame_to_feed(
-                            &native_recipient,
-                            &native_ingress,
-                            NativeCameraFrame {
-                                buffer,
-                                pixel_format: frame.native().pixel_format,
-                                width: frame.native().width as u32,
-                                height: frame.native().height as u32,
-                                is_bottom_up: frame.native().is_bottom_up,
-                                timestamp,
-                            },
-                        );
-                    }
-                }
+                hand_native_frame_to_feed(
+                    &native_recipient,
+                    &native_ingress,
+                    NativeCameraFrame::from_mf_buffer(
+                        buffer,
+                        frame.native().pixel_format,
+                        frame.native().width as u32,
+                        frame.native().height as u32,
+                        frame.native().is_bottom_up,
+                        timestamp,
+                    ),
+                );
             }
 
-            // Until the ready signal fires the first frame must still be
-            // converted to derive VideoInfo; afterwards skip the full-frame
-            // copy entirely when nothing consumes ffmpeg frames.
-            if ready_signal.is_none()
-                && ffmpeg_sender_count.load(std::sync::atomic::Ordering::Acquire) == 0
-            {
-                return;
-            }
-
-            let Ok(mut ff_frame) = frame.as_ffmpeg() else {
+            let Some(mut ff_frame) = ff_frame else {
                 return;
             };
 

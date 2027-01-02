@@ -73,11 +73,23 @@ impl FramePacer {
         rx: &Receiver<Option<(F, Duration)>>,
         paused: &AtomicBool,
     ) -> Paced<F> {
+        self.next_with_pause_hook(rx, paused, || {})
+    }
+
+    pub(crate) fn next_with_pause_hook<F>(
+        &mut self,
+        rx: &Receiver<Option<(F, Duration)>>,
+        paused: &AtomicBool,
+        mut on_pause: impl FnMut(),
+    ) -> Paced<F> {
         let slice = self.interval / 2;
         loop {
             let is_paused = paused.load(Ordering::Acquire);
             match (is_paused, self.paused_since) {
-                (true, None) => self.paused_since = Some(Instant::now()),
+                (true, None) => {
+                    self.paused_since = Some(Instant::now());
+                    on_pause();
+                }
                 (false, Some(since)) => {
                     if let Some(last) = self.last.as_mut() {
                         last.arrived += since.elapsed();
@@ -316,5 +328,31 @@ mod tests {
             FramePacer::new(FPS).next(&rx, &paused),
             Paced::End
         ));
+    }
+
+    #[test]
+    fn pause_hook_fires_when_entering_pause_while_waiting() {
+        let (tx, rx) = sync_channel::<Option<(u32, Duration)>>(2);
+        let paused = Arc::new(AtomicBool::new(false));
+        let mut pacer = FramePacer::new(FPS);
+        tx.send(Some((1, at(0)))).unwrap();
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(1, _)));
+
+        let paused_bg = paused.clone();
+        let tx_bg = tx.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(INTERVAL / 2);
+            paused_bg.store(true, Ordering::Release);
+            std::thread::sleep(INTERVAL * 2);
+            let _ = tx_bg.send(None);
+        });
+
+        let mut hook_calls = 0usize;
+        assert!(matches!(
+            pacer.next_with_pause_hook(&rx, &paused, || hook_calls += 1),
+            Paced::End
+        ));
+        handle.join().unwrap();
+        assert_eq!(hook_calls, 1);
     }
 }

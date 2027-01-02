@@ -464,6 +464,13 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn clone_mf_buffer(&self) -> Option<IMFMediaBuffer> {
+        match &self.inner {
+            FrameInner::MediaFoundation(buffer) => Some(buffer.clone()),
+            FrameInner::DirectShow(_) => None,
+        }
+    }
+
     pub fn bytes<'a>(&'a self) -> windows_core::Result<FrameBytes<'a>> {
         match &self.inner {
             FrameInner::DirectShow(sample) => {
