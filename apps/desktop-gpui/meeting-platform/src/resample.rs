@@ -44,8 +44,13 @@ impl SpeechResampler {
         let half = (ZERO_CROSSINGS / (2.0 * cutoff)).ceil() as usize;
         let taps = 2 * half;
         let window_scale = bessel_i0(KAISER_BETA);
-        let mut table = vec![0.0f32; PHASES * taps];
-        for phase in 0..PHASES {
+        let phases = if input_rate.is_multiple_of(SPEECH_RATE) {
+            1
+        } else {
+            PHASES
+        };
+        let mut table = vec![0.0f32; phases * taps];
+        for phase in 0..phases {
             let fraction = phase as f64 / PHASES as f64;
             let row = &mut table[phase * taps..(phase + 1) * taps];
             let mut sum = 0.0;
@@ -211,6 +216,23 @@ mod tests {
         let whole = convert(44_100, &input, input.len());
         for chunk in [1, 7, 64, 441, 4_096] {
             assert_eq!(whole, convert(44_100, &input, chunk), "chunk {chunk}");
+        }
+    }
+
+    #[test]
+    fn whole_sample_steps_need_only_one_filter_row() {
+        for rate in [32_000, 48_000, 96_000] {
+            let resampler = SpeechResampler::new(rate);
+            assert_eq!(resampler.table.len(), 2 * resampler.half);
+            let input = tone(rate, 700.0, 0.1);
+            let whole = convert(rate, &input, input.len());
+            for chunk in [1, 127, 480, 961] {
+                assert_eq!(
+                    whole,
+                    convert(rate, &input, chunk),
+                    "rate {rate}, chunk {chunk}"
+                );
+            }
         }
     }
 
