@@ -4,7 +4,7 @@ use std::{fs::File, io, path::Path};
 #[must_use]
 pub struct ProjectEditLock {
     #[cfg(unix)]
-    _directory: File,
+    directory: File,
     #[cfg(windows)]
     _mutex: std::os::windows::io::OwnedHandle,
 }
@@ -21,9 +21,7 @@ impl ProjectEditLock {
         if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self {
-            _directory: directory,
-        })
+        Ok(Self { directory })
     }
 
     #[cfg(windows)]
@@ -80,9 +78,29 @@ impl ProjectEditLock {
     }
 }
 
+/// A child that another thread is starting has a copy of the open folder until
+/// it runs. Closing ours would leave the lock with that copy for a moment.
+#[cfg(unix)]
+impl Drop for ProjectEditLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        unsafe { libc::flock(self.directory.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn is_free_at_once_even_while_a_child_holds_a_copy() {
+        let project = tempfile::tempdir().unwrap();
+        let guard = ProjectEditLock::try_acquire(project.path()).unwrap();
+        let _copy = guard.directory.try_clone().unwrap();
+        drop(guard);
+        let _next = ProjectEditLock::try_acquire(project.path()).unwrap();
+    }
 
     #[test]
     fn lock_follows_renames_and_never_touches_project_files() {
