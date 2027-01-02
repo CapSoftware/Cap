@@ -128,6 +128,7 @@ export const SharedCaps = ({
 	folders,
 	analyticsEnabled,
 	organizationData,
+	spaceOrganizationOwnerId,
 	thumbnails,
 	pageSize = DEFAULT_DASHBOARD_PAGE_SIZE,
 	videoOrder = "newest",
@@ -147,6 +148,7 @@ export const SharedCaps = ({
 		name: string;
 		ownerId: User.UserId;
 	};
+	spaceOrganizationOwnerId?: User.UserId;
 	thumbnails?: SeededThumbnails;
 	pageSize?: number;
 	videoOrder?: SpaceVideoOrder;
@@ -171,7 +173,11 @@ export const SharedCaps = ({
 	const currentOrganizationRole = getEffectiveOrganizationRole({
 		userId: currentUserId,
 		ownerId:
-			organizationData?.ownerId ?? activeOrganization?.organization.ownerId,
+			organizationData?.ownerId ??
+			(spaceData &&
+			activeOrganization?.organization.id !== spaceData.organizationId
+				? undefined
+				: activeOrganization?.organization.ownerId),
 		memberRole: currentOrgMember?.role,
 	});
 	const currentSpaceMember = spaceMembers?.find(
@@ -184,6 +190,21 @@ export const SharedCaps = ({
 	});
 	const canManageCurrentSpace = canManageSpace({
 		organizationRole: currentOrganizationRole,
+		spaceRole: currentSpaceRole,
+	});
+	const spaceMemberOrganizationRole = getEffectiveOrganizationRole({
+		userId: currentUserId,
+		ownerId:
+			spaceOrganizationOwnerId ??
+			organizationData?.ownerId ??
+			(spaceData &&
+			activeOrganization?.organization.id !== spaceData.organizationId
+				? undefined
+				: activeOrganization?.organization.ownerId),
+		memberRole: currentOrgMember?.role,
+	});
+	const canManageSpaceMembers = canManageSpace({
+		organizationRole: spaceMemberOrganizationRole,
 		spaceRole: currentSpaceRole,
 	});
 	const canManageCurrentOrganization = canManageOrganizationMembers(
@@ -418,8 +439,9 @@ export const SharedCaps = ({
 								memberCount={spaceMemberCount}
 								members={spaceMembers}
 								organizationMembers={organizationMembers || []}
+								organizationId={spaceData.organizationId}
 								spaceId={spaceData.id}
-								canManageMembers={canManageCurrentSpace}
+								canManageMembers={canManageSpaceMembers}
 								onAddVideos={
 									canManageCurrentSpace
 										? () => setIsAddVideosDialogOpen(true)
@@ -477,7 +499,7 @@ export const SharedCaps = ({
 						onVideosAdded={handleVideosAdded}
 					/>
 				)}
-				{organizationData && (
+				{organizationData && !spaceData && (
 					<AddVideosToOrganizationDialog
 						open={isAddOrganizationVideosDialogOpen}
 						onClose={() => setIsAddOrganizationVideosDialogOpen(false)}
@@ -530,8 +552,9 @@ export const SharedCaps = ({
 							memberCount={spaceMemberCount}
 							members={spaceMembers}
 							organizationMembers={organizationMembers || []}
+							organizationId={spaceData.organizationId}
 							spaceId={spaceData.id}
-							canManageMembers={canManageCurrentSpace}
+							canManageMembers={canManageSpaceMembers}
 							onAddVideos={
 								canManageCurrentSpace
 									? () => setIsAddVideosDialogOpen(true)
@@ -562,7 +585,7 @@ export const SharedCaps = ({
 						onVideosAdded={handleVideosAdded}
 					/>
 				)}
-				{organizationData && (
+				{organizationData && !spaceData && (
 					<AddVideosToOrganizationDialog
 						open={isAddOrganizationVideosDialogOpen}
 						onClose={() => setIsAddOrganizationVideosDialogOpen(false)}
