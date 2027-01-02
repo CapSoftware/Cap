@@ -111,6 +111,8 @@ mod login_item;
 mod looks;
 #[cfg(target_os = "macos")]
 mod mac_services;
+#[cfg(target_os = "macos")]
+mod macos_imageio;
 mod main_window;
 mod media_access;
 mod meetings;

@@ -73,6 +73,7 @@ pub(crate) fn save(bindings: &Map<String, Value>, cx: &mut App) -> bool {
 
 /// The macOS screenshot shortcuts, by their `com.apple.symbolichotkeys` id,
 /// with the keys they use out of the box.
+#[cfg(any(target_os = "macos", test))]
 const MACOS_SCREENSHOT_IDS: [(&str, &str, bool); 5] = [
     ("28", "Digit3", false),
     ("29", "Digit3", true),
@@ -81,6 +82,7 @@ const MACOS_SCREENSHOT_IDS: [(&str, &str, bool); 5] = [
     ("184", "Digit5", false),
 ];
 
+#[cfg(any(target_os = "macos", test))]
 fn code_for_mac_keycode(keycode: u64) -> Option<&'static str> {
     const KEYS: [(u64, &str); 36] = [
         (0, "KeyA"),
@@ -125,9 +127,7 @@ fn code_for_mac_keycode(keycode: u64) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-/// The combos the macOS screenshot shortcuts hold right now, from
-/// `com.apple.symbolichotkeys` as JSON. A shortcut with no entry has never
-/// been changed, so it is on with its default keys.
+#[cfg(test)]
 pub fn macos_owned_combos(prefs: &Value) -> Vec<Hotkey> {
     let table = prefs.get("AppleSymbolicHotKeys");
     MACOS_SCREENSHOT_IDS
@@ -159,8 +159,7 @@ pub fn macos_owned_combos(prefs: &Value) -> Vec<Hotkey> {
         .collect()
 }
 
-/// A plist boolean as JSON: `true`, `1`, or the string forms an old-style
-/// plist (`defaults write`) leaves behind, such as "1" or "YES".
+#[cfg(test)]
 fn flag(value: &Value) -> bool {
     match value {
         Value::Bool(on) => *on,
@@ -173,6 +172,7 @@ fn flag(value: &Value) -> bool {
     }
 }
 
+#[cfg(test)]
 fn number(value: &Value) -> Option<u64> {
     value
         .as_u64()
@@ -197,37 +197,126 @@ pub fn owned_by_macos(hotkey: &Hotkey) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn read_macos_owned() -> Vec<Hotkey> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
+fn cf_dict_get(
+    dict: &core_foundation::dictionary::CFDictionary,
+    key: &str,
+) -> Option<core_foundation::base::CFType> {
+    use core_foundation::base::{CFType, TCFType as _};
+    use core_foundation::string::CFString;
 
-    // `defaults export` goes through cfprefsd, so it sees a change the
-    // moment System Settings makes it; the plist file can lag behind.
-    let exported = Command::new("/usr/bin/defaults")
-        .args(["export", "com.apple.symbolichotkeys", "-"])
-        .output();
-    let plist = match exported {
-        Ok(output) if output.status.success() => output.stdout,
-        _ => return macos_owned_combos(&Value::Null),
-    };
-    let json = Command::new("/usr/bin/plutil")
-        .args(["-convert", "json", "-o", "-", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .and_then(|mut child| {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(&plist)?;
-            }
-            child.wait_with_output()
-        });
-    let prefs = json
+    let key = CFString::new(key);
+    let value = dict.find(key.as_concrete_TypeRef().cast::<std::ffi::c_void>())?;
+    let ptr = *value;
+    if ptr.is_null() {
+        return None;
+    }
+    Some(unsafe { CFType::wrap_under_get_rule(ptr) })
+}
+
+#[cfg(target_os = "macos")]
+fn cf_array_get(
+    array: &core_foundation::array::CFArray,
+    index: isize,
+) -> Option<core_foundation::base::CFType> {
+    use core_foundation::base::{CFType, TCFType as _};
+
+    let value = array.get(index)?;
+    let ptr = *value;
+    if ptr.is_null() {
+        return None;
+    }
+    Some(unsafe { CFType::wrap_under_get_rule(ptr) })
+}
+
+#[cfg(target_os = "macos")]
+fn cf_flag(value: &core_foundation::base::CFType) -> bool {
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+
+    if let Some(on) = value.downcast::<CFBoolean>() {
+        return bool::from(on);
+    }
+    if let Some(number) = value.downcast::<CFNumber>() {
+        return number.to_i64().is_some_and(|n| n != 0);
+    }
+    if let Some(text) = value.downcast::<CFString>() {
+        return matches!(
+            text.to_string().trim().to_ascii_lowercase().as_str(),
+            "1" | "yes" | "true"
+        );
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn cf_number(value: &core_foundation::base::CFType) -> Option<u64> {
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+
+    if let Some(number) = value.downcast::<CFNumber>() {
+        return number.to_i64().and_then(|n| u64::try_from(n).ok());
+    }
+    value
+        .downcast::<CFString>()?
+        .to_string()
+        .trim()
+        .parse()
         .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
-        .unwrap_or(Value::Null);
-    macos_owned_combos(&prefs)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_owned_combos_from_cf_dict(
+    table: Option<&core_foundation::dictionary::CFDictionary>,
+) -> Vec<Hotkey> {
+    use core_foundation::array::CFArray;
+    use core_foundation::dictionary::CFDictionary;
+
+    MACOS_SCREENSHOT_IDS
+        .iter()
+        .filter_map(|(id, default_code, copies)| {
+            let entry = table
+                .and_then(|table| cf_dict_get(table, id))
+                .and_then(|value| value.downcast::<CFDictionary>());
+            let enabled = entry
+                .as_ref()
+                .and_then(|entry| cf_dict_get(entry, "enabled"))
+                .is_none_or(|value| cf_flag(&value));
+            if !enabled {
+                return None;
+            }
+            let parameters = entry
+                .as_ref()
+                .and_then(|entry| cf_dict_get(entry, "value"))
+                .and_then(|value| value.downcast::<CFDictionary>())
+                .and_then(|value| cf_dict_get(&value, "parameters"))
+                .and_then(|value| value.downcast::<CFArray>());
+            let custom = parameters.and_then(|parameters| {
+                let keycode = cf_number(&cf_array_get(&parameters, 1)?)?;
+                let flags = cf_number(&cf_array_get(&parameters, 2)?)?;
+                Some(Hotkey {
+                    code: code_for_mac_keycode(keycode)?.into(),
+                    shift: flags & 0x2_0000 != 0,
+                    ctrl: flags & 0x4_0000 != 0,
+                    alt: flags & 0x8_0000 != 0,
+                    meta: flags & 0x10_0000 != 0,
+                })
+            });
+            Some(custom.unwrap_or_else(|| combo(default_code, true, *copies, false, true)))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn read_macos_owned() -> Vec<Hotkey> {
+    use core_foundation::dictionary::CFDictionary;
+
+    let table = crate::macos_imageio::copy_app_preference_value(
+        "com.apple.symbolichotkeys",
+        "AppleSymbolicHotKeys",
+    )
+    .and_then(|value| value.downcast::<CFDictionary>());
+    macos_owned_combos_from_cf_dict(table.as_ref())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -880,5 +969,154 @@ mod tests {
         assert_eq!(reserved_by_macos(&cmd_tab), cfg!(target_os = "macos"));
         assert!(!reserved_by_macos(&shift_cmd("Digit4")));
         assert!(!reserved_by_macos(&combo("KeyR", true, false, false, true)));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn parse_xml_plist_to_cf_table(xml: &str) -> Option<core_foundation::dictionary::CFDictionary> {
+        use core_foundation::base::{CFType, TCFType as _};
+        use core_foundation::data::CFData;
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::propertylist::{create_with_data, kCFPropertyListImmutable};
+
+        let data = CFData::from_buffer(xml.as_bytes());
+        let (plist_ptr, _) = create_with_data(data, kCFPropertyListImmutable).unwrap();
+        let root = unsafe { CFType::wrap_under_create_rule(plist_ptr) };
+        let dict = root.downcast::<CFDictionary>()?;
+        cf_dict_get(&dict, "AppleSymbolicHotKeys")?.downcast::<CFDictionary>()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cf_dict_parsing_matches_json_across_all_plist_value_shapes() {
+        assert_eq!(
+            macos_owned_combos_from_cf_dict(None),
+            macos_owned_combos(&Value::Null)
+        );
+
+        let all_disabled_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>AppleSymbolicHotKeys</key><dict>
+    <key>28</key><dict><key>enabled</key><false/></dict>
+    <key>29</key><dict><key>enabled</key><integer>0</integer></dict>
+    <key>30</key><dict><key>enabled</key><string>0</string></dict>
+    <key>31</key><dict><key>enabled</key><string>NO</string></dict>
+    <key>184</key><dict><key>enabled</key><string>false</string></dict>
+  </dict>
+</dict></plist>"#;
+        let table = parse_xml_plist_to_cf_table(all_disabled_xml);
+        assert!(macos_owned_combos_from_cf_dict(table.as_ref()).is_empty());
+
+        let mixed_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>AppleSymbolicHotKeys</key><dict>
+    <key>28</key><dict>
+      <key>enabled</key><string>1</string>
+      <key>value</key><dict>
+        <key>parameters</key><array>
+          <string>51</string><string>20</string><string>1179648</string>
+        </array>
+        <key>type</key><string>standard</string>
+      </dict>
+    </dict>
+    <key>29</key><dict><key>enabled</key><string>0</string></dict>
+    <key>30</key><dict>
+      <key>enabled</key><true/>
+      <key>value</key><dict>
+        <key>parameters</key><array>
+          <integer>115</integer><integer>1</integer><integer>1572864</integer>
+        </array>
+        <key>type</key><string>standard</string>
+      </dict>
+    </dict>
+    <key>31</key><dict><key>enabled</key><integer>0</integer></dict>
+    <key>184</key><dict><key>enabled</key><string> YES </string></dict>
+  </dict>
+</dict></plist>"#;
+        let mixed_json = json!({"AppleSymbolicHotKeys": {
+            "28": {
+                "enabled": "1",
+                "value": {"parameters": ["51", "20", "1179648"], "type": "standard"}
+            },
+            "29": {"enabled": "0"},
+            "30": {
+                "enabled": true,
+                "value": {"parameters": [115, 1, 1572864], "type": "standard"}
+            },
+            "31": {"enabled": 0},
+            "184": {"enabled": " YES "}
+        }});
+        let mixed_table = parse_xml_plist_to_cf_table(mixed_xml);
+        assert_eq!(
+            macos_owned_combos_from_cf_dict(mixed_table.as_ref()),
+            macos_owned_combos(&mixed_json)
+        );
+        assert_eq!(
+            macos_owned_combos_from_cf_dict(mixed_table.as_ref()),
+            vec![
+                shift_cmd("Digit3"),
+                combo("KeyS", true, false, true, false),
+                shift_cmd("Digit5"),
+            ]
+        );
+
+        let fallback_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>AppleSymbolicHotKeys</key><dict>
+    <key>28</key><string>not-a-dict</string>
+    <key>29</key><dict><key>enabled</key><false/></dict>
+    <key>30</key><dict>
+      <key>value</key><dict>
+        <key>parameters</key><array><integer>65535</integer><integer>65535</integer><integer>0</integer></array>
+      </dict>
+    </dict>
+    <key>31</key><dict><key>enabled</key><false/></dict>
+    <key>184</key><dict><key>enabled</key><false/></dict>
+  </dict>
+</dict></plist>"#;
+        let fallback_table = parse_xml_plist_to_cf_table(fallback_xml);
+        assert_eq!(
+            macos_owned_combos_from_cf_dict(fallback_table.as_ref()),
+            vec![shift_cmd("Digit3"), shift_cmd("Digit4")]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_cfpreferences_matches_defaults_export_and_plutil() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let legacy = {
+            let exported = Command::new("/usr/bin/defaults")
+                .args(["export", "com.apple.symbolichotkeys", "-"])
+                .output();
+            match exported {
+                Ok(output) if output.status.success() => {
+                    let json = Command::new("/usr/bin/plutil")
+                        .args(["-convert", "json", "-o", "-", "-"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .and_then(|mut child| {
+                            if let Some(mut stdin) = child.stdin.take() {
+                                stdin.write_all(&output.stdout)?;
+                            }
+                            child.wait_with_output()
+                        });
+                    let prefs = json
+                        .ok()
+                        .filter(|output| output.status.success())
+                        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+                        .unwrap_or(Value::Null);
+                    macos_owned_combos(&prefs)
+                }
+                _ => macos_owned_combos(&Value::Null),
+            }
+        };
+        assert_eq!(read_macos_owned(), legacy);
     }
 }

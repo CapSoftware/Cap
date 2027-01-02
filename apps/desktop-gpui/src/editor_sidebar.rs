@@ -2193,56 +2193,21 @@ fn wallpaper_tile_source(wallpaper: PathBuf) -> PathBuf {
     }
 }
 
-/// The `image` crate cannot read the HEIC wallpapers macOS ships, not even
-/// their size, so `sips` would save them uncapped.
-#[cfg(target_os = "macos")]
-fn write_heif_background_snapshot(source: &Path, output: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
-    let image = crate::image_open::decode_heif_within(&bytes, DESKTOP_BACKGROUND_MAX_DIMENSION)
-        .map_err(|error| error.to_string())?;
-    let jpeg =
-        cap_gpui_kernels::codec::encode_jpeg_rgba_as_rgb(&image, DESKTOP_BACKGROUND_JPEG_QUALITY)
-            .map_err(|error| error.to_string())?;
-    std::fs::write(output, jpeg).map_err(|error| error.to_string())
-}
-
-/// `write_desktop_background_snapshot` (`recording.rs:437-522`): `sips` first,
-/// the `image` crate as the fallback, capping the longest side at 2560 and
-/// re-encoding to JPEG at quality 82. HEIC goes through
-/// [`write_heif_background_snapshot`] instead.
 fn write_desktop_background_snapshot(source: &Path, output: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let dimensions = image::image_dimensions(source);
-        if dimensions.is_err() {
-            match write_heif_background_snapshot(source, output) {
-                Ok(()) => return Ok(()),
-                Err(error) => {
-                    tracing::debug!("desktop background not read as HEIC, trying sips: {error}")
-                }
+        match crate::macos_imageio::convert_image_to_jpeg_within(
+            source,
+            output,
+            DESKTOP_BACKGROUND_MAX_DIMENSION,
+            DESKTOP_BACKGROUND_JPEG_QUALITY,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                tracing::debug!(
+                    "ImageIO desktop background conversion failed, trying fallback: {error}"
+                );
             }
-        }
-        let needs_downscale = dimensions.is_ok_and(|(width, height)| {
-            width > DESKTOP_BACKGROUND_MAX_DIMENSION || height > DESKTOP_BACKGROUND_MAX_DIMENSION
-        });
-
-        let mut command = std::process::Command::new("sips");
-        command
-            .arg("-s")
-            .arg("format")
-            .arg("jpeg")
-            .arg("-s")
-            .arg("formatOptions")
-            .arg(DESKTOP_BACKGROUND_JPEG_QUALITY.to_string());
-        if needs_downscale {
-            command
-                .arg("-Z")
-                .arg(DESKTOP_BACKGROUND_MAX_DIMENSION.to_string());
-        }
-        if let Ok(output_status) = command.arg(source).arg("--out").arg(output).output()
-            && output_status.status.success()
-        {
-            return Ok(());
         }
     }
 
@@ -4995,20 +4960,17 @@ mod tests {
     fn a_heic_desktop_background_is_capped_and_never_enlarged() {
         let root = tempfile::tempdir().unwrap();
         for (size, expected) in [((3000, 1500), (2560, 1280)), ((48, 24), (48, 24))] {
-            let png = root.path().join("wallpaper.png");
             let heic = root.path().join("wallpaper.heic");
             let output = root.path().join("snapshot.jpg");
-            image::RgbImage::from_pixel(size.0, size.1, image::Rgb([40, 120, 200]))
-                .save(&png)
-                .unwrap();
-            let encoded = std::process::Command::new("/usr/bin/sips")
-                .args(["-s", "format", "heic"])
-                .arg(&png)
-                .arg("--out")
-                .arg(&heic)
-                .output()
-                .unwrap();
-            assert!(encoded.status.success());
+            let rgba =
+                image::RgbaImage::from_pixel(size.0, size.1, image::Rgba([40, 120, 200, 255]));
+            let encoded = crate::macos_imageio::encode_rgba_heic(
+                &rgba,
+                &cap_gpui_kernels::image_meta::ImageMeta::default(),
+                None,
+            )
+            .unwrap();
+            std::fs::write(&heic, encoded).unwrap();
 
             write_desktop_background_snapshot(&heic, &output).unwrap();
 
@@ -5019,6 +4981,73 @@ mod tests {
                 assert!(channel.abs_diff(wanted) <= 4, "{middle:?}");
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_background_snapshot_handles_landscape_portrait_alpha_and_exif_orientation() {
+        let root = tempfile::tempdir().unwrap();
+
+        let portrait_src = root.path().join("portrait.png");
+        let portrait_out = root.path().join("portrait.jpg");
+        image::RgbImage::from_pixel(1500, 3000, image::Rgb([30, 140, 210]))
+            .save(&portrait_src)
+            .unwrap();
+        write_desktop_background_snapshot(&portrait_src, &portrait_out).unwrap();
+        assert_eq!(
+            image::image_dimensions(&portrait_out).unwrap(),
+            (1280, 2560)
+        );
+
+        let clear_src = root.path().join("clear.png");
+        let clear_out = root.path().join("clear.jpg");
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 100, 50, 0]))
+            .save(&clear_src)
+            .unwrap();
+        write_desktop_background_snapshot(&clear_src, &clear_out).unwrap();
+        let clear_jpg = image::open(&clear_out).unwrap().into_rgb8();
+        assert_eq!(clear_jpg.dimensions(), (64, 32));
+        assert!(
+            clear_jpg.pixels().all(|p| p.0.iter().all(|c| *c > 245)),
+            "transparent pixels should composite onto white like sips"
+        );
+
+        let exif_src = root.path().join("exif6.jpg");
+        let exif_out = root.path().join("exif6_out.jpg");
+        let base_jpg = root.path().join("base.jpg");
+        let raw_img = image::RgbImage::from_fn(200, 100, |x, _y| {
+            if x < 100 {
+                image::Rgb([230, 30, 30])
+            } else {
+                image::Rgb([30, 30, 230])
+            }
+        });
+        raw_img.save(&base_jpg).unwrap();
+        let base_bytes = std::fs::read(&base_jpg).unwrap();
+        let tiff: &[u8] = &[
+            b'M', b'M', 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let mut exif_bytes = Vec::with_capacity(base_bytes.len() + 10 + tiff.len());
+        exif_bytes.extend_from_slice(&base_bytes[..2]);
+        exif_bytes.extend_from_slice(&[0xff, 0xe1]);
+        exif_bytes.extend_from_slice(&((8 + tiff.len()) as u16).to_be_bytes());
+        exif_bytes.extend_from_slice(b"Exif\0\0");
+        exif_bytes.extend_from_slice(tiff);
+        exif_bytes.extend_from_slice(&base_bytes[2..]);
+        std::fs::write(&exif_src, exif_bytes).unwrap();
+
+        write_desktop_background_snapshot(&exif_src, &exif_out).unwrap();
+        let rotated = image::open(&exif_out).unwrap().into_rgb8();
+        assert_eq!(rotated.dimensions(), (100, 200));
+        // 90° CW puts the left half (x < 100, red) into the top half (y < 100).
+        let top = rotated.get_pixel(50, 25).0;
+        let bottom = rotated.get_pixel(50, 175).0;
+        assert!(top[0] > 200 && top[2] < 60, "expected red top, got {top:?}");
+        assert!(
+            bottom[2] > 200 && bottom[0] < 60,
+            "expected blue bottom, got {bottom:?}"
+        );
     }
 
     #[test]

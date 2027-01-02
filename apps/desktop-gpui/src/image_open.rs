@@ -242,14 +242,6 @@ pub fn decode(bytes: &[u8]) -> Result<image::RgbaImage, OpenError> {
     Ok(image.into_rgba8())
 }
 
-#[cfg(target_os = "macos")]
-pub fn decode_heif_within(bytes: &[u8], max_side: u32) -> Result<image::RgbaImage, OpenError> {
-    if !is_heif(bytes) {
-        return Err(OpenError::NotAnImage);
-    }
-    heif::decode(bytes, max_side)
-}
-
 fn decode_error(error: image::ImageError) -> OpenError {
     match error {
         image::ImageError::Limits(_) => OpenError::TooManyPixels,
