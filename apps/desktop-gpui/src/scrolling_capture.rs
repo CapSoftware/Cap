@@ -343,7 +343,7 @@ fn first_frame(region: &Region, cx: &mut App) -> Option<Frame> {
     let excluded: Vec<u32> = crate::overlay_backdrop::controls_window()
         .into_iter()
         .collect();
-    mac::grab_below(region.global(), u32::try_from(number).ok()?, &excluded)
+    mac::grab_below(region.global(), u32::try_from(number).ok()?, &excluded)?.into_frame()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1174,6 +1174,59 @@ enum AutoAction {
 }
 
 #[cfg(target_os = "macos")]
+enum AutoFrame {
+    Ready(Frame),
+    Bgra {
+        data: core_foundation::data::CFData,
+        width: u32,
+        height: u32,
+        stride: usize,
+    },
+}
+
+#[cfg(target_os = "macos")]
+impl AutoFrame {
+    fn bgra(
+        data: core_foundation::data::CFData,
+        width: u32,
+        height: u32,
+        stride: usize,
+    ) -> Option<Self> {
+        let row = (width as usize).checked_mul(4)?;
+        let last = (height as usize).checked_sub(1)?.checked_mul(stride)?;
+        if row == 0 || stride < row || data.bytes().len() < last.checked_add(row)? {
+            return None;
+        }
+        Some(Self::Bgra {
+            data,
+            width,
+            height,
+            stride,
+        })
+    }
+
+    fn into_frame(self) -> Option<Frame> {
+        match self {
+            Self::Ready(frame) => Some(frame),
+            Self::Bgra {
+                data,
+                width,
+                height,
+                stride,
+            } => {
+                let rgba = cap_gpui_kernels::scroll::opaque_rgba(
+                    data.bytes(),
+                    width as usize,
+                    height as usize,
+                    stride,
+                )?;
+                Frame::new(width, height, rgba)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 struct AutoCapture {
     height: f64,
     posted_at: Option<Instant>,
@@ -1226,16 +1279,32 @@ impl AutoCapture {
         self.anchor.clear();
     }
 
-    fn sample(frame: &Frame) -> Vec<[u8; 3]> {
-        let width = frame.width as usize;
-        let height = frame.height as usize;
+    fn sample(frame: &AutoFrame) -> Vec<[u8; 3]> {
+        let (bytes, width, height, stride, red, blue) = match frame {
+            AutoFrame::Ready(frame) => (
+                frame.rgba.as_slice(),
+                frame.width,
+                frame.height,
+                frame.width as usize * 4,
+                0,
+                2,
+            ),
+            AutoFrame::Bgra {
+                data,
+                width,
+                height,
+                stride,
+            } => (data.bytes(), *width, *height, *stride, 2, 0),
+        };
+        let (width, height) = (width as usize, height as usize);
         let mut sample = Vec::with_capacity(Self::COLUMNS * Self::ROWS);
         for row in 0..Self::ROWS {
             let y = (2 * row + 1) * height / (2 * Self::ROWS);
+            let line = &bytes[y * stride..][..width * 4];
             for col in 0..Self::COLUMNS {
                 let x = (2 * col + 1) * width / (2 * Self::COLUMNS);
-                let i = (y * width + x) * 4;
-                sample.push([frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]]);
+                let i = x * 4;
+                sample.push([line[i + red], line[i + 1], line[i + blue]]);
             }
         }
         sample
@@ -1282,7 +1351,7 @@ impl AutoCapture {
         true
     }
 
-    fn see(&mut self, frame: Frame, now: Instant, stitcher: &mut AnyDirection) -> AutoAction {
+    fn see(&mut self, frame: AutoFrame, now: Instant, stitcher: &mut AnyDirection) -> AutoAction {
         self.step = None;
         let elapsed = now.saturating_duration_since(*self.started.get_or_insert(now));
         if elapsed >= Self::LIMIT {
@@ -1291,6 +1360,9 @@ impl AutoCapture {
         if !self.stable(Self::sample(&frame), now) {
             return AutoAction::Wait;
         }
+        let Some(frame) = frame.into_frame() else {
+            return AutoAction::End(AutoEnd::GrabFailed);
+        };
         let points = self.points();
         let expected = f64::from(points) * f64::from(frame.height) / self.height;
         let max_shift = (expected * 1.5).ceil() as i32 + 2;
@@ -1318,7 +1390,6 @@ impl AutoCapture {
 #[cfg(target_os = "macos")]
 fn run_auto_capture(
     region: Region,
-    target: ScreenCaptureTarget,
     shared: Arc<Shared>,
     grabber: Grabber,
     preview_pixels: (u32, u32),
@@ -1363,7 +1434,7 @@ fn run_auto_capture(
         last_grab = Some(tick);
         let below = shared.below_window.load(Ordering::Acquire);
         let panels = shared.panels.lock().map(|p| p.clone()).unwrap_or_default();
-        let Some(frame) = grabber.grab(&region, &target, below, &panels) else {
+        let Some(frame) = grabber.grab_auto(&region, below, &panels) else {
             auto.reset_quiet();
             if failed_since.get_or_insert(tick).elapsed() >= Duration::from_secs(1) {
                 break Some(AutoEnd::GrabFailed);
@@ -1661,6 +1732,11 @@ impl Grabber {
         below: u32,
         panels: &[u32],
     ) -> Option<Frame> {
+        self.grab_auto(region, below, panels)?.into_frame()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn grab_auto(&self, region: &Region, below: u32, panels: &[u32]) -> Option<AutoFrame> {
         if below != 0 {
             let mut excluded = panels.to_vec();
             excluded.extend(crate::overlay_backdrop::controls_window());
@@ -1674,7 +1750,7 @@ impl Grabber {
             let (width, height) = image.dimensions();
             let mut bytes = image.into_raw();
             cap_gpui_kernels::frame::swap_red_blue(&mut bytes);
-            return Frame::new(width, height, bytes);
+            return Frame::new(width, height, bytes).map(AutoFrame::Ready);
         }
         mac::grab(&region.display, region.local)
     }
@@ -1903,8 +1979,7 @@ mod mac {
     use core_foundation::data::{CFData, CFDataRef};
     use scap_targets::DisplayId;
 
-    use super::Rect;
-    use crate::scroll_stitch::Frame;
+    use super::{AutoFrame, Rect};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1983,7 +2058,7 @@ mod mac {
 
     /// `CGDisplayCreateImageForRect` leaves the cursor out, and costs a few
     /// milliseconds for a Retina-sized region.
-    pub(super) fn grab(display: &DisplayId, local: Rect) -> Option<Frame> {
+    pub(super) fn grab(display: &DisplayId, local: Rect) -> Option<AutoFrame> {
         let display = scap_targets::Display::from_id(display)?;
         let display_id = display.raw_handle().inner().id;
         let rect = CGRect {
@@ -2009,7 +2084,7 @@ mod mac {
 
     /// Everything on screen beneath `window` inside `global` but `panels`,
     /// so Cap's own panels over the region are not in the frame.
-    pub(super) fn grab_below(global: Rect, window: u32, panels: &[u32]) -> Option<Frame> {
+    pub(super) fn grab_below(global: Rect, window: u32, panels: &[u32]) -> Option<AutoFrame> {
         let rect = CGRect {
             origin: CGPoint {
                 x: global.x,
@@ -2061,7 +2136,7 @@ mod mac {
         }
     }
 
-    unsafe fn copy_bgra(image: CGImageRef) -> Option<Frame> {
+    unsafe fn copy_bgra(image: CGImageRef) -> Option<AutoFrame> {
         let (width, height, stride, bits) = unsafe {
             (
                 CGImageGetWidth(image),
@@ -2083,8 +2158,7 @@ mod mac {
             return None;
         }
         let data = unsafe { CFData::wrap_under_create_rule(data) };
-        let rgba = cap_gpui_kernels::scroll::opaque_rgba(data.bytes(), width, height, stride)?;
-        Frame::new(size.0, size.1, rgba)
+        AutoFrame::bgra(data, size.0, size.1, stride)
     }
 
     pub(super) fn cursor_position() -> Option<(f64, f64)> {
@@ -2493,7 +2567,6 @@ impl ScrollSession {
                 if AUTO_ONLY {
                     return run_auto_capture(
                         region,
-                        target,
                         shared,
                         grabber,
                         preview_pixels,
@@ -5140,6 +5213,58 @@ mod automatic {
         Frame::new(64, 192, rgba).unwrap()
     }
 
+    fn padded(frame: &Frame) -> AutoFrame {
+        let stride = frame.width as usize * 4 + 12;
+        let mut bytes = Vec::new();
+        for row in frame.rgba.chunks_exact(frame.width as usize * 4) {
+            for pixel in row.as_chunks::<4>().0 {
+                bytes.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 17]);
+            }
+            bytes.extend_from_slice(&[99; 12]);
+        }
+        bytes.truncate(bytes.len() - 12);
+        AutoFrame::bgra(
+            core_foundation::data::CFData::from_buffer(&bytes),
+            frame.width,
+            frame.height,
+            stride,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn samples_and_stitches_padded_bgra_like_opaque_rgba() {
+        let mut capture = TestCapture::new();
+        let frame = page(36);
+        assert_eq!(
+            AutoCapture::sample(&padded(&frame)),
+            AutoCapture::sample(&AutoFrame::Ready(frame.clone()))
+        );
+        for ms in [140, 230, 260] {
+            let now = capture.start + Duration::from_millis(ms);
+            let action = capture.auto.see(padded(&frame), now, &mut capture.stitcher);
+            assert_eq!(
+                action,
+                if ms == 260 {
+                    AutoAction::Post(36)
+                } else {
+                    AutoAction::Wait
+                }
+            );
+        }
+        capture.check_image(36);
+    }
+
+    #[test]
+    fn rejects_invalid_bgra_before_sampling() {
+        let data = || core_foundation::data::CFData::from_buffer(&[0; 19]);
+        assert!(AutoFrame::bgra(data(), 2, 2, 12).is_none());
+        assert!(AutoFrame::bgra(data(), 2, 2, 7).is_none());
+        assert!(AutoFrame::bgra(data(), 2, 0, 8).is_none());
+        assert!(AutoFrame::bgra(data(), 0, 1, 0).is_none());
+        assert!(AutoFrame::bgra(data(), 2, 2, usize::MAX).is_none());
+    }
+
     struct TestCapture {
         start: Instant,
         auto: AutoCapture,
@@ -5159,7 +5284,8 @@ mod automatic {
 
         fn see(&mut self, ms: u64, frame: Frame) -> AutoAction {
             let now = self.start + Duration::from_millis(ms);
-            self.auto.see(frame, now, &mut self.stitcher)
+            self.auto
+                .see(AutoFrame::Ready(frame), now, &mut self.stitcher)
         }
 
         fn step(&mut self, ms: u64, offset: u32) {
