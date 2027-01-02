@@ -367,6 +367,9 @@ export const Share = ({
 		comments instanceof Promise ? use(comments) : comments;
 	const [commentsData, setCommentsData] =
 		useState<CommentType[]>(initialComments);
+	useEffect(() => {
+		setCommentsData(initialComments);
+	}, [initialComments]);
 	const [optimisticComments, setOptimisticComments] = useOptimistic(
 		commentsData,
 		(state, newComment: CommentType) => {

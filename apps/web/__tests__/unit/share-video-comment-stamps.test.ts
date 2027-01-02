@@ -217,5 +217,37 @@ describe("ShareVideo live comment stamps", () => {
 		expect(
 			(captured.shareVideoComments as CommentType[]).map((c) => c.id),
 		).toEqual(["c-2"]);
+
+		const refreshed = [makeComment("c-2", 12), makeComment("c-3", 25)];
+		await act(async () => {
+			root.render(
+				createElement(Share, {
+					data: {
+						id: "video-id",
+						name: "Test video",
+						orgId: "org-id",
+						owner: { id: "owner-id", isPro: false },
+						duration: 60,
+						metadata: null,
+						createdAt: new Date(),
+						isScreenshot: false,
+						transcriptionStatus: null,
+						source: { type: "desktopMP4" },
+						orgSettings: null,
+					} as unknown as ShareComponentProps["data"],
+					comments: refreshed as unknown as ShareComponentProps["comments"],
+					views: 0,
+					customDomain: null,
+					domainVerified: false,
+					viewerId: "owner-id",
+					isEditProcessing: false,
+					aiGenerationAvailable: false,
+					transcriptionGenerationAvailable: false,
+				}),
+			);
+		});
+		expect(
+			(captured.shareVideoComments as CommentType[]).map((c) => c.id),
+		).toEqual(["c-2", "c-3"]);
 	});
 });
