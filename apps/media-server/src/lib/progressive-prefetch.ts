@@ -44,6 +44,9 @@ const MANIFEST_REQUEST_TIMEOUT_MS = 5_000;
 const OUTPUT_DOWNLOAD_MIN_MS = 30_000;
 const OUTPUT_DOWNLOAD_MIN_BYTES_PER_MS = 20_000;
 const MANIFEST_POLL_MS = 250;
+// The web app deletes a cancelled prefetch's files after about 60s, so the last
+// write has to end before then or it would bring the manifest back.
+const FINAL_MANIFEST_TIMEOUT_MS = 20_000;
 
 const processingFields = {
 	maxWidth: z.number().max(4096).optional(),
@@ -62,6 +65,7 @@ export const prefetchRequestSchema = z.object({
 	partUrls: z.array(z.string().url()).min(1).max(MAX_PREFETCH_PARTS),
 	outputPresignedUrl: z.string().url(),
 	manifestPresignedUrl: z.string().url(),
+	cancelPresignedUrl: z.string().url().optional(),
 	...processingFields,
 });
 
@@ -127,6 +131,21 @@ function requestedLength(maxOutputSeconds: number | undefined) {
 	return maxOutputSeconds
 		? encodeCapForRequestedLength(maxOutputSeconds)
 		: undefined;
+}
+
+// An unreadable marker counts as absent, so a storage blip cannot stop a healthy
+// prefetch. The next check reads it again.
+async function isCancelled(url: string | undefined): Promise<boolean> {
+	if (!url) return false;
+	try {
+		const response = await fetchMedia(url, {
+			signal: AbortSignal.timeout(MANIFEST_REQUEST_TIMEOUT_MS),
+		});
+		await response.body?.cancel();
+		return response.ok;
+	} catch {
+		return false;
+	}
 }
 
 async function putManifest(
@@ -205,7 +224,7 @@ async function feedSourceValidator(
 	});
 }
 
-async function startSpeculativeEncoder(
+export async function startSpeculativeEncoder(
 	sourcePath: string,
 	request: PrefetchRequest,
 	signal: AbortSignal,
@@ -246,9 +265,22 @@ async function startSpeculativeEncoder(
 	);
 	done.catch((error: unknown) => {
 		failure = error;
+		// If ffmpeg never started, nothing reads the stream, and both a write and
+		// an abort of the writer would wait forever.
+		void stream.readable.cancel(error).catch(() => {});
 	});
 	const input = stream.writable.getWriter();
-	await input.write(new Uint8Array(await file(sourcePath).arrayBuffer()));
+	try {
+		await Promise.race([
+			input.write(new Uint8Array(await file(sourcePath).arrayBuffer())),
+			done,
+		]);
+	} catch (error) {
+		void input.abort().catch(() => {});
+		await done.catch(() => {});
+		await output.cleanup();
+		throw error;
+	}
 	return { plan, output, input, done, error: () => failure };
 }
 
@@ -267,13 +299,40 @@ export interface PrefetchOutcome {
 export async function runProgressivePrefetch(
 	request: PrefetchRequest,
 	signal: AbortSignal,
-	options: { pollIntervalMs?: number; onSourceComplete?: () => void } = {},
+	options: {
+		pollIntervalMs?: number;
+		cancelCheckIntervalMs?: number;
+		onSourceComplete?: () => void;
+	} = {},
 ): Promise<PrefetchOutcome> {
 	const startedAt = performance.now();
+	if (await isCancelled(request.cancelPresignedUrl))
+		return {
+			outcome: "failed",
+			reason: "cancelled",
+			durationMs: performance.now() - startedAt,
+		};
+	const cancelled = new AbortController();
 	const lifetime = AbortSignal.any([
 		signal,
+		cancelled.signal,
 		AbortSignal.timeout(PREFETCH_LIFETIME_MS),
 	]);
+	// Storage may hold the manifest even if this write fails, and the web app may
+	// have deleted the files after reading it, so nothing is written afterwards.
+	let finalWriteStarted = false;
+	const putFinalManifest = async (manifest: PrefetchManifest) => {
+		lifetime.throwIfAborted();
+		finalWriteStarted = true;
+		await putManifest(
+			request.manifestPresignedUrl,
+			manifest,
+			AbortSignal.any([
+				lifetime,
+				AbortSignal.timeout(FINAL_MANIFEST_TIMEOUT_MS),
+			]),
+		);
+	};
 	const source = await createTempFile(
 		normalizeVideoInputExtension(request.inputExtension),
 	);
@@ -306,6 +365,9 @@ export async function runProgressivePrefetch(
 	};
 	await beat();
 	const heartbeat = setInterval(() => void beat(), HEARTBEAT_INTERVAL_MS);
+	const cancelWatch = setInterval(async () => {
+		if (await isCancelled(request.cancelPresignedUrl)) cancelled.abort();
+	}, options.cancelCheckIntervalMs ?? HEARTBEAT_INTERVAL_MS);
 	const stopHeartbeat = async () => {
 		clearInterval(heartbeat);
 		await beating;
@@ -350,11 +412,7 @@ export async function runProgressivePrefetch(
 		if (!encoder) {
 			const reason = skipped ? "no transcode" : "source never planned";
 			await stopHeartbeat();
-			await putManifest(
-				request.manifestPresignedUrl,
-				{ state: "failed", reason },
-				lifetime,
-			);
+			await putFinalManifest({ state: "failed", reason });
 			return {
 				outcome: skipped ? "skipped" : "failed",
 				reason,
@@ -380,19 +438,15 @@ export async function runProgressivePrefetch(
 			lifetime,
 		);
 		await stopHeartbeat();
-		await putManifest(
-			request.manifestPresignedUrl,
-			{
-				state: "ready",
-				sourceEtag: result.objectEtag,
-				partSizes: result.parts.map((part) => part.size),
-				planKey: active.plan.key,
-				outputBytes,
-				outputSha256,
-				...(sourceCondition ? { sourceCondition } : {}),
-			},
-			lifetime,
-		);
+		await putFinalManifest({
+			state: "ready",
+			sourceEtag: result.objectEtag,
+			partSizes: result.parts.map((part) => part.size),
+			planKey: active.plan.key,
+			outputBytes,
+			outputSha256,
+			...(sourceCondition ? { sourceCondition } : {}),
+		});
 		return {
 			outcome: "ready",
 			parts: result.parts.length,
@@ -401,17 +455,20 @@ export async function runProgressivePrefetch(
 			durationMs: performance.now() - startedAt,
 		};
 	} catch (error) {
-		const reason =
-			error instanceof ProgressiveSourceUnavailableError
+		const reason = cancelled.signal.aborted
+			? "cancelled"
+			: error instanceof ProgressiveSourceUnavailableError
 				? error.reason
 				: error instanceof Error
 					? error.message.slice(0, 200)
 					: String(error);
 		await stopHeartbeat();
-		await putManifest(request.manifestPresignedUrl, {
-			state: "failed",
-			reason,
-		}).catch(() => {});
+		if (!finalWriteStarted)
+			await putManifest(
+				request.manifestPresignedUrl,
+				{ state: "failed", reason },
+				AbortSignal.timeout(FINAL_MANIFEST_TIMEOUT_MS),
+			).catch(() => {});
 		return {
 			outcome: "failed",
 			reason,
@@ -419,6 +476,7 @@ export async function runProgressivePrefetch(
 		};
 	} finally {
 		clearInterval(heartbeat);
+		clearInterval(cancelWatch);
 		await endWriter().catch(() => {});
 		const active = encoder as SpeculativeEncoder | null;
 		if (active) {

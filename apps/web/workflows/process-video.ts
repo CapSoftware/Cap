@@ -4,7 +4,7 @@ import { serverEnv } from "@cap/env";
 import { Storage } from "@cap/web-backend/src/Storage/index";
 import { Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
-import { Option } from "effect";
+import { Effect, Option } from "effect";
 import { FatalError, sleep } from "workflow";
 import { isAiGenerationEnabledForUser } from "@/lib/ai-generation-entitlement";
 import {
@@ -19,6 +19,7 @@ import {
 	isMediaServerCapacityError,
 } from "@/lib/media-server-backpressure";
 import {
+	isPrefetchFinal,
 	isPrefetchSettled,
 	type ProgressiveArm,
 	progressiveArm,
@@ -53,6 +54,8 @@ interface VideoProcessingResult {
 }
 
 const PREFETCH_SETTLE_CHECKS = 20;
+const PREFETCH_STOP_CHECKS = 12;
+const PREFETCH_STORAGE_TIMEOUT = "5 seconds";
 
 function getValidDuration(duration: number) {
 	return Number.isFinite(duration) && duration > 0 ? duration : undefined;
@@ -545,6 +548,60 @@ async function prefetchSettled(
 	}
 }
 
+async function prefetchFinished(
+	videoId: string,
+	rawFileKey: string,
+	prefetchToken: string,
+): Promise<boolean> {
+	"use step";
+
+	try {
+		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
+		if (!storage) return true;
+		const manifest = await storage.bucket
+			.getObject(storage.keys.manifest)
+			.pipe(Effect.timeout(PREFETCH_STORAGE_TIMEOUT), runWorkflowPromise);
+		return isPrefetchFinal(Option.getOrNull(manifest));
+	} catch (error) {
+		console.error("[process-video] Failed to read prefetch manifest", error);
+		return false;
+	}
+}
+
+async function cancelPrefetch(
+	videoId: string,
+	rawFileKey: string,
+	prefetchToken: string,
+): Promise<void> {
+	"use step";
+
+	const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
+	if (!storage) return;
+	await storage.bucket
+		.putObject(storage.keys.cancel, "cancelled", { contentType: "text/plain" })
+		.pipe(Effect.timeout(PREFETCH_STORAGE_TIMEOUT), runWorkflowPromise);
+}
+
+// Returns whether the cancel marker can be deleted. It must outlive a prefetch
+// that was requested but has not started, or that prefetch would run.
+async function stopPrefetch(
+	videoId: string,
+	rawFileKey: string,
+	prefetchToken: string,
+): Promise<boolean> {
+	if (await prefetchFinished(videoId, rawFileKey, prefetchToken)) return false;
+	try {
+		await cancelPrefetch(videoId, rawFileKey, prefetchToken);
+	} catch (error) {
+		console.error("[process-video] Failed to cancel prefetch", error);
+	}
+	for (let check = 0; check < PREFETCH_STOP_CHECKS; check++) {
+		await sleep("5s");
+		if (await prefetchFinished(videoId, rawFileKey, prefetchToken)) return true;
+	}
+	return false;
+}
+
 async function cleanupPrefetchFiles(
 	videoId: string,
 	rawFileKey: string,
@@ -552,15 +609,16 @@ async function cleanupPrefetchFiles(
 	waitForPrefetch: boolean,
 ): Promise<void> {
 	try {
+		let deleteCancel = false;
 		if (waitForPrefetch) {
 			for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {
 				if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) break;
 				await sleep("30s");
 			}
-		} else if (!(await prefetchSettled(videoId, rawFileKey, prefetchToken))) {
-			return;
+		} else {
+			deleteCancel = await stopPrefetch(videoId, rawFileKey, prefetchToken);
 		}
-		await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
+		await deletePrefetchFiles(videoId, rawFileKey, prefetchToken, deleteCancel);
 	} catch (error) {
 		console.error("[process-video] Prefetch cleanup failed", error);
 	}
@@ -570,13 +628,15 @@ async function deletePrefetchFiles(
 	videoId: string,
 	rawFileKey: string,
 	prefetchToken: string,
+	deleteCancel: boolean,
 ): Promise<void> {
 	"use step";
 
 	try {
 		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
 		if (!storage) return;
-		for (const key of [storage.keys.output, storage.keys.manifest]) {
+		const { output, manifest, cancel } = storage.keys;
+		for (const key of [output, manifest, ...(deleteCancel ? [cancel] : [])]) {
 			await storage.bucket.deleteObject(key).pipe(runWorkflowPromise);
 		}
 	} catch (error) {

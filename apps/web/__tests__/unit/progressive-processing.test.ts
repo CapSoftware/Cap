@@ -37,6 +37,7 @@ describe("progressivePrefetchKeys", () => {
 		expect(progressivePrefetchKeys("owner", "video", token)).toEqual({
 			manifest: `owner/video/prefetch/${token}/manifest.json`,
 			output: `owner/video/prefetch/${token}/output.mp4`,
+			cancel: `owner/video/prefetch/${token}/cancel`,
 		});
 	});
 });

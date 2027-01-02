@@ -239,6 +239,7 @@ describe("media processing workflows", () => {
 			storageIntegrationId: Option.none(),
 		};
 		const read = vi.fn();
+		const store = vi.fn();
 		const state = (value: string) =>
 			Effect.succeed(
 				Option.some(JSON.stringify({ state: value, heartbeatAt: Date.now() })),
@@ -260,6 +261,7 @@ describe("media processing workflows", () => {
 		beforeEach(() => {
 			mocks.env = { CAP_PROGRESSIVE_PROCESSING_PERCENT: "100" };
 			read.mockReset().mockReturnValue(state("ready"));
+			store.mockReset().mockReturnValue(Effect.void);
 			mocks.getAccess.mockReturnValue(
 				Effect.succeed([
 					{
@@ -267,6 +269,7 @@ describe("media processing workflows", () => {
 						getInternalSignedObjectUrl: mocks.get,
 						getInternalPresignedPutUrl: mocks.put,
 						getObject: read,
+						putObject: store,
 						deleteObject: mocks.remove,
 					},
 				]),
@@ -335,18 +338,7 @@ describe("media processing workflows", () => {
 					[keys.output],
 					[keys.manifest],
 				]);
-				read.mockClear();
-				mocks.remove.mockClear();
-				await expect(run("Processing failed")).rejects.toThrow(
-					"Processing failed",
-				);
-				expect(read).toHaveBeenCalledOnce();
-				expect(mocks.sleep).not.toHaveBeenCalled();
-				expect(mocks.remove).not.toHaveBeenCalledWith(payload.rawFileKey);
-				expect(mocks.remove.mock.calls).toEqual([
-					[keys.output],
-					[keys.manifest],
-				]);
+				expect(store).not.toHaveBeenCalled();
 			},
 		);
 
@@ -358,23 +350,69 @@ describe("media processing workflows", () => {
 			);
 			expect(read.mock.calls).toEqual([[keys.manifest]]);
 			expect(mocks.sleep).not.toHaveBeenCalled();
+			expect(store).not.toHaveBeenCalled();
 			expect(mocks.remove.mock.calls).toEqual([[keys.output], [keys.manifest]]);
 		});
 
-		it.each(["running", "unreadable"])(
-			"leaves files alone on failure if the manifest is %s",
+		it("cancels a running prefetch on failure and removes the marker once it stops", async () => {
+			read
+				.mockReturnValueOnce(state("running"))
+				.mockReturnValueOnce(state("running"))
+				.mockReturnValueOnce(state("failed"));
+			await expect(run("Processing failed")).rejects.toThrow(
+				"Processing failed",
+			);
+			expect(store.mock.calls).toEqual([
+				[keys.cancel, "cancelled", { contentType: "text/plain" }],
+			]);
+			expect(mocks.sleep.mock.calls).toEqual([["5s"], ["5s"]]);
+			expect(mocks.remove.mock.calls).toEqual([
+				[keys.output],
+				[keys.manifest],
+				[keys.cancel],
+			]);
+		});
+
+		it("still cleans up on failure when the cancel marker cannot be written", async () => {
+			store.mockReturnValue(Effect.fail(new Error("write failed")));
+			read.mockReturnValueOnce(state("running"));
+			await expect(run("Processing failed")).rejects.toThrow(
+				"Processing failed",
+			);
+			expect(mocks.remove).toHaveBeenCalledWith(keys.output);
+		});
+
+		it("writes no cancel marker for an upload outside the prefetch rollout", async () => {
+			mocks.env = { CAP_PROGRESSIVE_PROCESSING_PERCENT: "0" };
+			await expect(run("Processing failed")).rejects.toThrow(
+				"Processing failed",
+			);
+			expect(store).not.toHaveBeenCalled();
+			expect(mocks.sleep).not.toHaveBeenCalled();
+		});
+
+		it.each(["running", "stale", "missing", "unreadable"])(
+			"keeps the cancel marker if a %s prefetch never confirms it stopped",
 			async (status) => {
 				read.mockReturnValue(
-					status === "running"
-						? state("running")
-						: Effect.fail(new Error("read failed")),
+					{
+						running: state("running"),
+						stale: Effect.succeed(
+							Option.some(JSON.stringify({ state: "running", heartbeatAt: 0 })),
+						),
+						missing: Effect.succeed(Option.none()),
+						unreadable: Effect.fail(new Error("read failed")),
+					}[status],
 				);
 				await expect(run("Processing failed")).rejects.toThrow(
 					"Processing failed",
 				);
-				expect(read).toHaveBeenCalledOnce();
-				expect(mocks.sleep).not.toHaveBeenCalled();
-				expect(mocks.remove).not.toHaveBeenCalled();
+				expect(store).toHaveBeenCalledOnce();
+				expect(mocks.sleep.mock.calls).toEqual(Array(12).fill(["5s"]));
+				expect(mocks.remove.mock.calls).toEqual([
+					[keys.output],
+					[keys.manifest],
+				]);
 			},
 		);
 

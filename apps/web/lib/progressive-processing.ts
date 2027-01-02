@@ -39,6 +39,7 @@ export function progressivePrefetchKeys(
 	return {
 		manifest: `${base}/manifest.json`,
 		output: `${base}/output.mp4`,
+		cancel: `${base}/cancel`,
 	};
 }
 
@@ -66,6 +67,18 @@ export function isPrefetchSettled(
 	}
 }
 
+// Unlike a missing or stale manifest, a final one proves the prefetch has
+// stopped writing.
+export function isPrefetchFinal(manifest: string | null): boolean {
+	if (!manifest) return false;
+	try {
+		const { state } = JSON.parse(manifest) as { state?: unknown };
+		return state === "ready" || state === "failed";
+	} catch {
+		return false;
+	}
+}
+
 export async function requestProgressivePrefetch(body: {
 	videoId: string;
 	userId: string;
@@ -73,6 +86,7 @@ export async function requestProgressivePrefetch(body: {
 	partUrls: string[];
 	outputPresignedUrl: string;
 	manifestPresignedUrl: string;
+	cancelPresignedUrl: string;
 	maxOutputSeconds?: number;
 }): Promise<boolean> {
 	const mediaServerUrl = serverEnv().MEDIA_SERVER_URL;

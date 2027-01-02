@@ -327,6 +327,10 @@ app.post(
 								{ ContentType: "application/json" },
 								signing,
 							),
+							cancelPresignedUrl: bucket.getInternalSignedObjectUrl(
+								keys.cancel,
+								signing,
+							),
 						});
 						runAfterResponse(() =>
 							Promise.all([
