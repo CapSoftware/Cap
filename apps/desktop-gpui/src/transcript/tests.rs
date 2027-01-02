@@ -754,6 +754,28 @@ fn restoring_puts_back_a_whole_take_that_was_cut() {
 }
 
 #[test]
+fn restoring_a_word_beside_a_deleted_take_leaves_the_take_deleted() {
+    let durations = [2.0, 2.0, 2.0];
+    let words = [("first", 0.5, 0.9), ("um", 4.05, 4.3), ("last", 4.5, 4.9)];
+    let mut project = project(&words, &durations);
+    assert!(editor_edits::delete_clip_segments(
+        timeline_mut(&mut project),
+        &[1]
+    ));
+    cut_words(&mut project, &durations, &[(1, 2)]);
+    assert_eq!(kept(&project, &durations), [true, false, true]);
+    let doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
+    restore_words(timeline_mut(&mut project), &durations, &[], &doc, 1..2).unwrap();
+    assert_eq!(kept(&project, &durations), [true, true, true]);
+    let clips: Vec<u32> = timeline(&project)
+        .segments
+        .iter()
+        .map(|segment| segment.recording_clip)
+        .collect();
+    assert_eq!(clips, [0, 2]);
+}
+
+#[test]
 fn a_restored_take_keeps_the_speed_of_its_neighbours() {
     let durations = [2.0, 2.0, 2.0];
     let words = [
