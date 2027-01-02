@@ -857,7 +857,7 @@ impl H264EncoderBuilder {
 
 pub(crate) struct OpenedVideoEncoder {
     pub encoder: encoder::Video,
-    pub converter: Option<ffmpeg::software::scaling::Context>,
+    pub converter: Option<super::VideoScaler>,
     pub converted_frame_pool: Option<frame::Video>,
     pub output_format: format::Pixel,
     pub output_width: u32,
@@ -916,16 +916,6 @@ pub(crate) fn open_video_encoder_with_flags(
         crf,
         global_header,
     )
-}
-
-fn configure_rgb_converter(
-    converter: &mut ffmpeg::software::scaling::Context,
-    input: format::Pixel,
-    output: format::Pixel,
-) -> Result<(), H264EncoderError> {
-    // The encoded YUV contract below is limited range.
-    super::colour::use_bt709_for_rgb_input(converter, input, output)
-        .map_err(H264EncoderError::ColorConversion)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1007,18 +997,40 @@ fn open_video_encoder_inner(
         } else {
             ffmpeg::software::scaling::flag::Flags::FAST_BILINEAR
         };
-
-        match ffmpeg::software::scaling::Context::get(
-            input_config.pixel_format,
-            input_config.width,
-            input_config.height,
-            output_format,
-            output_width,
+        let scaler_threads = super::scaler_thread_count(
+            thread::available_parallelism().map_or(1, usize::from),
             output_height,
+            is_hardware_h264(codec.name()),
+            super::has_simd_fast_path(
+                input_config.pixel_format,
+                input_config.width,
+                input_config.height,
+                output_format,
+                output_width,
+                output_height,
+            ),
+        );
+
+        match super::VideoScaler::new(
+            (
+                input_config.pixel_format,
+                input_config.width,
+                input_config.height,
+            ),
+            (output_format, output_width, output_height),
             flags,
+            scaler_threads,
         ) {
-            Ok(mut context) => {
-                configure_rgb_converter(&mut context, input_config.pixel_format, output_format)?;
+            Ok(mut scaler) => {
+                // The encoded YUV contract below is limited range.
+                unsafe {
+                    super::colour::use_bt709_for_rgb_input_ptr(
+                        scaler.as_mut_ptr(),
+                        input_config.pixel_format,
+                        output_format,
+                    )
+                }
+                .map_err(H264EncoderError::ColorConversion)?;
                 debug!(
                     encoder = %codec.name(),
                     src_format = ?input_config.pixel_format,
@@ -1026,9 +1038,10 @@ fn open_video_encoder_inner(
                     dst_format = ?output_format,
                     dst_size = %format!("{}x{}", output_width, output_height),
                     needs_scaling = needs_scaling,
-                    "Created SOFTWARE scaler for pixel format conversion (CPU-intensive)"
+                    scaler_threads = scaler_threads,
+                    "Created SOFTWARE scaler for pixel format conversion"
                 );
-                Some(context)
+                Some(scaler)
             }
             Err(e) => {
                 if needs_pixel_conversion {
@@ -1183,7 +1196,7 @@ fn open_on_a_vaapi_node(
 pub struct H264Encoder {
     base: EncoderBase,
     encoder: encoder::Video,
-    converter: Option<ffmpeg::software::scaling::Context>,
+    converter: Option<super::VideoScaler>,
     output_format: format::Pixel,
     output_width: u32,
     output_height: u32,
@@ -1670,6 +1683,11 @@ impl H264Encoder {
 
     pub fn flush(&mut self, output: &mut format::context::Output) -> Result<(), ffmpeg::Error> {
         self.base.process_eof(output, &mut self.encoder)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_converter_for_test(&mut self, converter: super::VideoScaler) {
+        self.converter = Some(converter);
     }
 
     pub fn flush_to<S: PacketSink + ?Sized>(
@@ -3359,7 +3377,12 @@ mod rgb_color_tests {
             ffmpeg::software::scaling::Flags::FAST_BILINEAR,
         )
         .unwrap();
-        configure_rgb_converter(&mut converter, format::Pixel::BGRA, format::Pixel::NV12).unwrap();
+        super::super::colour::use_bt709_for_rgb_input(
+            &mut converter,
+            format::Pixel::BGRA,
+            format::Pixel::NV12,
+        )
+        .unwrap();
         let mut output = frame::Video::empty();
         converter
             .run(&rgb_bars(format::Pixel::BGRA), &mut output)
@@ -3383,7 +3406,12 @@ mod rgb_color_tests {
             ffmpeg::software::scaling::Flags::FAST_BILINEAR,
         )
         .unwrap();
-        configure_rgb_converter(&mut converter, format::Pixel::BGRA, format::Pixel::RGB24).unwrap();
+        super::super::colour::use_bt709_for_rgb_input(
+            &mut converter,
+            format::Pixel::BGRA,
+            format::Pixel::RGB24,
+        )
+        .unwrap();
         let mut output = frame::Video::empty();
         converter
             .run(&rgb_bars(format::Pixel::BGRA), &mut output)

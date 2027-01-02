@@ -48,6 +48,33 @@ fn covers(stride: usize, row_bytes: usize, height: usize, len: usize) -> bool {
         .is_some_and(|need| need <= len)
 }
 
+pub(crate) fn supports(
+    src_format: Pixel,
+    src_width: u32,
+    src_height: u32,
+    dst_format: Pixel,
+    dst_width: u32,
+    dst_height: u32,
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        src_width == dst_width
+            && src_height == dst_height
+            && src_width.is_multiple_of(2)
+            && src_height.is_multiple_of(2)
+            && matches!(src_format, Pixel::UYVY422 | Pixel::YUYV422)
+            && matches!(dst_format, Pixel::YUV420P | Pixel::NV12)
+            && std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (
+            src_format, src_width, src_height, dst_format, dst_width, dst_height,
+        );
+        false
+    }
+}
+
 /// Same-size UYVY422 or YUYV422 into `dst` when both dimensions are even,
 /// AVX2 is available at runtime, and `dst` is YUV420P or NV12. Any other
 /// input returns false so the caller keeps swscale.
