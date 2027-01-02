@@ -1838,11 +1838,20 @@ pub fn screenshots_since(since_millis: f64, limit: usize) -> Vec<ScreenshotItem>
         .collect()
 }
 
-/// Recordings created at or after `since_millis`, newest first, the same
-/// early stop as [`screenshots_since`].
-pub fn recordings_since(since_millis: f64, limit: usize) -> Vec<RecordingItem> {
-    recording_items_in(&known_recordings_dirs())
+/// Complete recordings created at or after `since_millis`, newest first, the
+/// same early stop as [`screenshots_since`].
+pub fn complete_recordings_since(since_millis: f64, limit: usize) -> Vec<RecordingItem> {
+    complete_recordings_since_in(&known_recordings_dirs(), since_millis, limit)
+}
+
+fn complete_recordings_since_in(
+    dirs: &[PathBuf],
+    since_millis: f64,
+    limit: usize,
+) -> Vec<RecordingItem> {
+    recording_items_in(dirs)
         .take_while(|item| item.sort_time_millis >= since_millis)
+        .filter(|item| item.status.is_complete())
         .take(limit)
         .collect()
 }
@@ -3064,6 +3073,26 @@ mod tests {
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::write(bundle.join("recording-meta.json"), meta).unwrap();
         bundle
+    }
+
+    #[test]
+    fn an_unfinished_recording_does_not_hide_the_complete_one_before_it() {
+        let root = temp_dir("complete-recordings");
+        write_studio_bundle(&root, "finished", 1);
+        next_timestamp();
+        write_bundle(
+            &root,
+            "failed",
+            r#"{"pretty_name":"failed","sharing":null,"segments":[],"cursors":{},"status":{"status":"Failed","error":"crashed"}}"#,
+        );
+
+        let newest: Vec<_> = complete_recordings_since_in(std::slice::from_ref(&root), 0., 1)
+            .into_iter()
+            .map(|item| item.pretty_name)
+            .collect();
+        assert_eq!(newest, ["finished"]);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
