@@ -294,7 +294,7 @@ impl<F: FnMut(TrackProgress)> ProgressReporter<'_, F> {
     }
 }
 
-pub(crate) struct StagedFiles(pub(crate) Vec<PathBuf>);
+struct StagedFiles(Vec<PathBuf>);
 
 impl Drop for StagedFiles {
     fn drop(&mut self) {
@@ -306,7 +306,7 @@ impl Drop for StagedFiles {
 
 /// Names this export's temporary files apart from any other export writing
 /// to the same folder at the same time.
-pub(crate) fn export_token() -> String {
+fn export_token() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
@@ -322,7 +322,7 @@ fn staging_path(dir: &Path, kind: TrackKind, token: &str) -> PathBuf {
 /// Moves every staged file onto its destination, all or nothing. Files
 /// already there are set aside first and put back if any move fails, so a
 /// failed export never leaves a mix of old and new tracks.
-pub(crate) fn publish(files: &[(PathBuf, PathBuf)], token: &str) -> Result<(), String> {
+fn publish(files: &[(PathBuf, PathBuf)], token: &str) -> Result<(), String> {
     if let Some((_, folder)) = files.iter().find(|(_, destination)| destination.is_dir()) {
         return Err(format!(
             "{} is a folder, so the track cannot be saved there",

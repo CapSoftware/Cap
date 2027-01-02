@@ -496,7 +496,11 @@ mod tests {
         .unwrap();
 
         for format in crate::audio::AudioExportFormat::ALL {
-            let output = dir.path().join(format!("Call.{}", format.extension()));
+            let output = dir
+                .path()
+                .join(format!("{}.{}", "a".repeat(230), format.extension()));
+            std::fs::write(&output, b"previous export").unwrap();
+            let entries_before = std::fs::read_dir(dir.path()).unwrap().count();
             let written = crate::audio::export_audio(
                 project.clone(),
                 None,
@@ -516,12 +520,10 @@ mod tests {
                 size.abs_diff(estimate) < estimate / 20 + 8_192,
                 "{format:?} is {size} bytes, estimate {estimate}"
             );
-            let leftovers = std::fs::read_dir(dir.path())
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_name().to_string_lossy().contains(".partial."))
-                .count();
-            assert_eq!(leftovers, 0);
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                entries_before
+            );
         }
     }
 
