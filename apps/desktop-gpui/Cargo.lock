@@ -1875,6 +1875,7 @@ dependencies = [
  "md-5",
  "moxcms",
  "simd-adler32",
+ "tempfile",
  "tracing",
 ]
 
