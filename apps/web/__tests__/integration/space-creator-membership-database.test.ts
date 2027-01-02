@@ -91,6 +91,7 @@ const createSpace = async (
 const asUser = <A, E>(
 	userId: User.UserId,
 	effect: Effect.Effect<A, E, CurrentUser | Spaces | FoldersPolicy>,
+	activeOrganizationId = id() as Organisation.OrganisationId,
 ) =>
 	effect.pipe(
 		Effect.provide(Spaces.Default),
@@ -98,7 +99,7 @@ const asUser = <A, E>(
 		Effect.provideService(CurrentUser, {
 			id: userId,
 			email: `${userId}@example.com`,
-			activeOrganizationId: id() as Organisation.OrganisationId,
+			activeOrganizationId,
 			iconUrlOrKey: Option.none(),
 		}),
 		Effect.runPromiseExit,
@@ -114,12 +115,14 @@ const openSpace = (
 	);
 
 const createFolderIn = (
+	activeOrganizationId: Organisation.OrganisationId,
 	userId: User.UserId,
 	spaceId: Space.SpaceIdOrOrganisationId,
 ) =>
 	asUser(
 		userId,
 		Effect.flatMap(FoldersPolicy, (policy) => policy.canCreateIn(spaceId)),
+		activeOrganizationId,
 	);
 
 const opened = (exit: Exit.Exit<unknown, unknown>, spaceId: string) =>
@@ -157,6 +160,17 @@ describe.runIf(Boolean(databaseUrl))(
 			await pool?.end();
 		});
 
+		it("denies folder creation when the creator is working in another organization", async () => {
+			const org = await createOrganization();
+			const creator = await addOrganizationMember(org, "member");
+			const spaceId = await createSpace(org, creator.userId);
+			const other = await createOrganization();
+			await addOrganizationMember(other, "member", creator.userId);
+			expect(
+				denied(await createFolderIn(other.orgId, creator.userId, spaceId)),
+			).toBe(true);
+		});
+
 		it("keeps access for a creator who is still a member", async () => {
 			const org = await createOrganization();
 			const creator = await addOrganizationMember(org, "member");
@@ -166,7 +180,9 @@ describe.runIf(Boolean(databaseUrl))(
 				true,
 			);
 			expect(
-				Exit.isSuccess(await createFolderIn(creator.userId, spaceId)),
+				Exit.isSuccess(
+					await createFolderIn(org.orgId, creator.userId, spaceId),
+				),
 			).toBe(true);
 		});
 
@@ -196,7 +212,9 @@ describe.runIf(Boolean(databaseUrl))(
 				.where(eq(Db.spaces.id, spaceId));
 			expect(space?.createdById).toBe(creator.userId);
 			expect(denied(await openSpace(creator.userId, spaceId))).toBe(true);
-			expect(denied(await createFolderIn(creator.userId, spaceId))).toBe(true);
+			expect(
+				denied(await createFolderIn(org.orgId, creator.userId, spaceId)),
+			).toBe(true);
 		});
 
 		it("denies a creator with no membership row at all", async () => {
@@ -205,7 +223,9 @@ describe.runIf(Boolean(databaseUrl))(
 			const spaceId = await createSpace(org, formerMember);
 
 			expect(denied(await openSpace(formerMember, spaceId))).toBe(true);
-			expect(denied(await createFolderIn(formerMember, spaceId))).toBe(true);
+			expect(
+				denied(await createFolderIn(org.orgId, formerMember, spaceId)),
+			).toBe(true);
 		});
 
 		it("keeps access for the organization owner who created the space", async () => {
@@ -213,9 +233,9 @@ describe.runIf(Boolean(databaseUrl))(
 			const spaceId = await createSpace(org, org.ownerId);
 
 			expect(opened(await openSpace(org.ownerId, spaceId), spaceId)).toBe(true);
-			expect(Exit.isSuccess(await createFolderIn(org.ownerId, spaceId))).toBe(
-				true,
-			);
+			expect(
+				Exit.isSuccess(await createFolderIn(org.orgId, org.ownerId, spaceId)),
+			).toBe(true);
 		});
 
 		it("keeps access for organization admins and space members", async () => {
@@ -232,15 +252,15 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(opened(await openSpace(admin.userId, spaceId), spaceId)).toBe(
 				true,
 			);
-			expect(Exit.isSuccess(await createFolderIn(admin.userId, spaceId))).toBe(
-				true,
-			);
+			expect(
+				Exit.isSuccess(await createFolderIn(org.orgId, admin.userId, spaceId)),
+			).toBe(true);
 			expect(
 				opened(await openSpace(spaceMember.userId, spaceId), spaceId),
 			).toBe(true);
-			expect(denied(await createFolderIn(spaceMember.userId, spaceId))).toBe(
-				true,
-			);
+			expect(
+				denied(await createFolderIn(org.orgId, spaceMember.userId, spaceId)),
+			).toBe(true);
 			expect(denied(await openSpace(outsider.userId, spaceId))).toBe(true);
 		});
 
