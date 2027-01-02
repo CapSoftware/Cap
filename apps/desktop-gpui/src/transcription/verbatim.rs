@@ -74,17 +74,32 @@ impl Loudness {
             .collect();
         let per_block = (STATS_BLOCK_SECONDS / HOP_SECONDS) as usize;
         let blocks = levels.len().div_ceil(per_block).max(1);
+        let mut scratch = Vec::new();
         let silence_below = (0..blocks)
             .map(|block| {
                 let first = block.saturating_sub(STATS_SPAN_BLOCKS) * per_block;
                 let last = ((block + STATS_SPAN_BLOCKS + 1) * per_block).min(levels.len());
-                let mut window: Vec<f32> = levels.get(first..last).unwrap_or_default().to_vec();
+                let window = &levels[first..last];
                 if window.is_empty() {
                     return f32::NEG_INFINITY;
                 }
-                window.sort_by(f32::total_cmp);
-                let at = |q: f32| window[((window.len() - 1) as f32 * q) as usize];
-                (at(0.1) + above_floor_db).max(at(0.95) - below_peak_db)
+                let rank = |q: f32| ((window.len() - 1) as f32 * q) as usize;
+                let (low, high) = (rank(0.1), rank(0.95));
+                let (floor, peak) = if window.is_sorted_by(|a, b| a.total_cmp(b).is_le()) {
+                    (window[low], window[high])
+                } else if window.is_sorted_by(|a, b| a.total_cmp(b).is_ge()) {
+                    let end = window.len() - 1;
+                    (window[end - low], window[end - high])
+                } else {
+                    scratch.clear();
+                    scratch.extend_from_slice(window);
+                    let floor = *scratch.select_nth_unstable_by(low, f32::total_cmp).1;
+                    let peak = *scratch[low..]
+                        .select_nth_unstable_by(high - low, f32::total_cmp)
+                        .1;
+                    (floor, peak)
+                };
+                (floor + above_floor_db).max(peak - below_peak_db)
             })
             .collect();
         Self {
@@ -531,6 +546,25 @@ mod tests {
         let mut words = vec![word("hi", 0.2, 0.6)];
         snap_to_pauses(&mut words, &empty, SNAP);
         assert_eq!((words[0].start, words[0].end), (0.2, 0.6));
+    }
+
+    #[test]
+    fn silence_thresholds_match_sorted_windows_including_partial_blocks() {
+        let samples = bursts(13.37, &[(0.4, 2.0), (7.5, 8.1), (12.7, 13.3)], 0.002);
+        let fade: Vec<_> = (1..=32_000).rev().map(|i| i as f32 / 32_000.0).collect();
+        for input in [&samples[..1], &samples[..81], &samples[..], &fade[..]] {
+            let loudness = Loudness::new(input, 16_000);
+            for (block, actual) in loudness.silence_below.iter().enumerate() {
+                let first = block.saturating_sub(5) * 200;
+                let last = ((block + 6) * 200).min(loudness.levels.len());
+                let mut sorted = loudness.levels[first..last].to_vec();
+                sorted.sort_by(f32::total_cmp);
+                let at = |q: f32| sorted[((sorted.len() - 1) as f32 * q) as usize];
+                let expected =
+                    (at(0.1) + SILENCE_ABOVE_FLOOR_DB).max(at(0.95) - SILENCE_BELOW_PEAK_DB);
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
     }
 
     #[test]
