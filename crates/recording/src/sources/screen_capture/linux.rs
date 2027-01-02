@@ -1,5 +1,6 @@
 use super::cadence::FrameCadenceGate;
 use super::linux_dmabuf_import;
+use super::linux_pipewire_frames::{self, LinearGeometry, PipewireFrames, SourcePlane};
 use super::linux_shm::{self, SharedMapping, ShmSegment};
 use super::*;
 use crate::cursor::wayland::{WaylandCursorImage, WaylandCursorSample, WaylandCursorSender};
@@ -677,7 +678,8 @@ struct PipewireCaptureState {
     keep_shape: bool,
     outside_region_logged: bool,
     cursor: Option<WaylandCursorSender>,
-    video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    video_tx: Arc<parking_lot::Mutex<Option<mpsc::Sender<FFmpegVideoFrame>>>>,
+    frames: PipewireFrames,
     health_tx: output_pipeline::HealthSender,
     stop_requested: Arc<AtomicBool>,
     fatal_error: Arc<parking_lot::Mutex<Option<String>>>,
@@ -1378,6 +1380,10 @@ fn capture_pipewire_node(
         .map(|importer| pipewire_imported_format_params(input.fps, importer))
         .unwrap_or_default();
 
+    let frames = PipewireFrames::new();
+    let video_tx = Arc::new(parking_lot::Mutex::new(Some(video_tx)));
+    let frames_shutdown = frames.clone();
+    let video_tx_shutdown = video_tx.clone();
     let state = PipewireCaptureState {
         memfd_only: input.memfd_only,
         format: Default::default(),
@@ -1389,6 +1395,7 @@ fn capture_pipewire_node(
         outside_region_logged: false,
         cursor: input.cursor,
         video_tx,
+        frames,
         health_tx,
         stop_requested: stop_requested.clone(),
         fatal_error: fatal_error.clone(),
@@ -1414,6 +1421,14 @@ fn capture_pipewire_node(
     )
     .context("create PipeWire screen capture stream")?;
 
+    let (release_tx, release_rx) = pw::channel::channel();
+    frames_shutdown.set_requeue_sender(release_tx);
+    frames_shutdown.set_stream(stream.as_raw_ptr());
+    let _release_rx = release_rx.attach(thread_loop.loop_(), {
+        let frames = frames_shutdown.clone();
+        move |buffer| frames.queue_released_buffer(buffer)
+    });
+
     let _listener = stream
         .add_local_listener_with_user_data(state)
         .state_changed(|_, state, _, new| {
@@ -1421,33 +1436,36 @@ fn capture_pipewire_node(
                 state.set_fatal_error(format!("PipeWire screen capture stream failed: {error}"));
             }
         })
-        .param_changed(|stream, state, id, param| {
-            match update_pipewire_format(state, id, param) {
+        .param_changed(
+            |stream, state, id, param| match update_pipewire_format(state, id, param) {
                 Ok(PipewireFormatChange::DmaBuf) if state.memfd_only => {
                     state.set_fatal_error("Display capture switched to a shared GPU buffer");
                 }
-                Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
-                    if state.video_crop_meta || state.cursor.is_some() =>
-                {
-                    if let Err(error) = request_buffer_meta(
-                        stream,
-                        state.video_crop_meta,
-                        state.cursor.is_some(),
-                        change == PipewireFormatChange::DmaBuf,
-                    ) {
+                Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory)) => {
+                    let data_type = capture_buffers_data_type(&change, state.memfd_only);
+                    let result = if state.video_crop_meta || state.cursor.is_some() {
+                        request_buffer_meta(
+                            stream,
+                            state.video_crop_meta,
+                            state.cursor.is_some(),
+                            data_type,
+                        )
+                    } else {
+                        request_capture_buffers(stream, data_type)
+                    };
+                    if let Err(error) = result {
                         state.set_fatal_error(error.to_string());
                     }
                 }
-                Ok(PipewireFormatChange::DmaBuf) => {
-                    // A compositor that only shares DMA-BUFs (niri) still has to
-                    // be told the consumer takes them.
-                    if let Err(error) = request_dmabuf_buffers(stream) {
-                        state.set_fatal_error(error.to_string());
-                    }
-                }
-                Ok(PipewireFormatChange::None | PipewireFormatChange::Memory) => {}
+                Ok(PipewireFormatChange::None) => {}
                 Err(error) => state.set_fatal_error(error.to_string()),
-            }
+            },
+        )
+        .add_buffer(|_, state, buffer| {
+            state.frames.add_pool_buffer(buffer);
+        })
+        .remove_buffer(|_, state, buffer| {
+            state.frames.remove_pool_buffer(buffer);
         })
         .process(|stream, state| {
             if state.stop_requested.load(Ordering::Relaxed) {
@@ -1509,6 +1527,13 @@ fn capture_pipewire_node(
 
     stop_requested.store(true, Ordering::Relaxed);
     thread_loop.stop();
+    // Aliases own dup'd fds and mappings; MemPtr frames are already copied.
+    // Detaching copies what is still borrowed, so it has to come before the
+    // stream drops: disconnecting lets the producer write those buffers again.
+    // The muxer's static tail can outlive the stream without retaining any
+    // PipeWire-owned memory or requeueing a buffer into a destroyed stream.
+    video_tx_shutdown.lock().take();
+    frames_shutdown.detach_stream();
 
     let error = fatal_error.lock().take();
     tracing::info!(
@@ -1569,6 +1594,7 @@ fn update_pipewire_format(
         )
     })?;
     state.format = format;
+    state.frames.retire_all();
 
     let dmabuf = param.as_object().is_ok_and(|object| {
         object
@@ -1591,13 +1617,24 @@ fn update_pipewire_format(
     })
 }
 
+fn capture_buffers_data_type(change: &PipewireFormatChange, memfd_only: bool) -> i32 {
+    match change {
+        PipewireFormatChange::DmaBuf => 1 << spa::buffer::DataType::DmaBuf.as_raw(),
+        PipewireFormatChange::Memory if memfd_only => 1 << spa::buffer::DataType::MemFd.as_raw(),
+        PipewireFormatChange::Memory | PipewireFormatChange::None => {
+            (1 << spa::buffer::DataType::MemFd.as_raw())
+                | (1 << spa::buffer::DataType::MemPtr.as_raw())
+        }
+    }
+}
+
 /// Asks for each buffer's crop region when `crop`, its cursor when `cursor`,
-/// and for DMA-BUFs as [`request_dmabuf_buffers`] does when `dmabuf`.
+/// and a buffer pool matching `data_type`.
 fn request_buffer_meta(
     stream: &pw::stream::Stream,
     crop: bool,
     cursor: bool,
-    dmabuf: bool,
+    data_type: i32,
 ) -> anyhow::Result<()> {
     let mut params = Vec::new();
     if crop {
@@ -1618,9 +1655,7 @@ fn request_buffer_meta(
     if cursor {
         params.push(cursor_meta_param()?);
     }
-    if dmabuf {
-        params.push(dmabuf_buffers_param()?);
-    }
+    params.push(capture_buffers_param(data_type)?);
     let mut pods = params
         .iter()
         .map(|bytes| {
@@ -1766,7 +1801,7 @@ fn cursor_bitmap_rgba(bitmap: &spa::buffer::meta::MetaBitmap) -> Option<(u32, u3
 /// In metadata mode: sends the buffer's cursor to the cursor track, and says
 /// whether the buffer carries only that cursor update, so it is no frame.
 fn take_cursor_metadata(
-    buffer: &mut pw::buffer::Buffer<'_>,
+    buffer: &mut HeldBuffer<'_>,
     state: &PipewireCaptureState,
     crop_bounds: Option<CropBounds>,
 ) -> bool {
@@ -1851,27 +1886,37 @@ fn cursor_only_buffer(
     }
 }
 
-fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
-    let bytes = dmabuf_buffers_param()?;
+fn request_capture_buffers(stream: &pw::stream::Stream, data_type: i32) -> anyhow::Result<()> {
+    let bytes = capture_buffers_param(data_type)?;
     let pod = spa::pod::Pod::from_bytes(&bytes)
         .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
     stream
         .update_params(&mut [pod])
-        .context("ask PipeWire for DMA-BUF screen capture buffers")
+        .context("ask PipeWire for screen capture buffers")
 }
 
-fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
-    let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
+fn capture_buffers_param(data_type: i32) -> anyhow::Result<Vec<u8>> {
     let object = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamBuffers,
         spa::param::ParamType::Buffers,
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_BUFFERS_buffers,
+            spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range {
+                    default: 8,
+                    min: 1,
+                    max: 32,
+                },
+            ))),
+        ),
         spa::pod::Property::new(
             spa::sys::SPA_PARAM_BUFFERS_dataType,
             spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
                 spa::utils::ChoiceFlags::empty(),
                 spa::utils::ChoiceEnum::Flags {
-                    default: dmabuf,
-                    flags: vec![dmabuf],
+                    default: data_type,
+                    flags: vec![data_type],
                 },
             ))),
         )
@@ -1879,84 +1924,56 @@ fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
     serialize_pod(object, "PipeWire buffers parameter")
 }
 
-/// A DMA-BUF or memfd PipeWire did not map readable, mapped for reading one frame. LINEAR
-/// buffers are plain rows a CPU can read once the kernel syncs the buffer.
-struct DmaBufMapping {
-    fd: std::os::fd::RawFd,
-    pointer: *mut libc::c_void,
-    len: usize,
+struct HeldBuffer<'a> {
+    stream: &'a pw::stream::Stream,
+    buffer: *mut pw::sys::pw_buffer,
+    leased: bool,
 }
 
-const DMA_BUF_IOCTL_SYNC: libc::c_ulong = 0x4008_6200;
-const DMA_BUF_SYNC_READ: u64 = 1;
-const DMA_BUF_SYNC_END: u64 = 1 << 2;
-
-impl DmaBufMapping {
-    fn map(fd: std::os::fd::RawFd, minimum_len: usize) -> anyhow::Result<Self> {
-        if fd < 0 {
-            bail!("PipeWire screen capture DMA-BUF had no file descriptor");
-        }
-        let size = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
-        let len = usize::try_from(size)
-            .ok()
-            .filter(|len| *len > 0)
-            .unwrap_or(minimum_len);
-        if len < minimum_len {
-            bail!(
-                "PipeWire screen capture DMA-BUF holds {len} bytes, the frame needs {minimum_len}"
-            );
-        }
-        let pointer = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                fd,
-                0,
-            )
-        };
-        if pointer == libc::MAP_FAILED {
-            return Err(std::io::Error::last_os_error())
-                .context("map the PipeWire screen capture DMA-BUF");
-        }
-        let mapping = Self { fd, pointer, len };
-        mapping
-            .sync(DMA_BUF_SYNC_READ)
-            .context("sync the PipeWire screen capture DMA-BUF for reading")?;
-        Ok(mapping)
-    }
-
-    /// The kernel's DMA-BUF read fence. A buffer that is not a DMA-BUF (a
-    /// memfd standing in for one) has none and answers ENOTTY.
-    fn sync(&self, flags: u64) -> std::io::Result<()> {
-        let sync = flags;
-        loop {
-            let result = unsafe { libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC, &sync as *const u64) };
-            if result == 0 {
-                return Ok(());
+impl HeldBuffer<'_> {
+    fn datas_mut(&mut self) -> &mut [spa::buffer::Data] {
+        unsafe {
+            if self.buffer.is_null() {
+                return &mut [];
             }
-            let error = std::io::Error::last_os_error();
-            match error.raw_os_error() {
-                Some(libc::EINTR | libc::EAGAIN) => continue,
-                Some(libc::ENOTTY) => return Ok(()),
-                _ => return Err(error),
+            let spa = (*self.buffer).buffer;
+            if spa.is_null() || (*spa).datas.is_null() || (*spa).n_datas == 0 {
+                return &mut [];
             }
+            std::slice::from_raw_parts_mut((*spa).datas.cast(), (*spa).n_datas as usize)
         }
     }
 
-    fn bytes(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.pointer as *const u8, self.len) }
+    fn find_meta<T: spa::buffer::meta::Metadata>(&self) -> Option<&T> {
+        unsafe {
+            if self.buffer.is_null() {
+                return None;
+            }
+            let spa = (*self.buffer).buffer;
+            if spa.is_null() || (*spa).n_metas == 0 {
+                return None;
+            }
+            let meta_data = match T::META_TYPE {
+                spa::sys::SPA_META_VideoDamage => {
+                    spa::sys::spa_buffer_find_meta(spa, T::META_TYPE).cast::<T>()
+                }
+                _ => {
+                    spa::sys::spa_buffer_find_meta_data(spa, T::META_TYPE, std::mem::size_of::<T>())
+                        .cast::<T>()
+                }
+            };
+            (!meta_data.is_null()).then(|| &*meta_data)
+        }
     }
 }
 
-impl Drop for DmaBufMapping {
+impl Drop for HeldBuffer<'_> {
     fn drop(&mut self) {
-        if let Err(error) = self.sync(DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END) {
-            tracing::warn!(%error, "ending the PipeWire screen capture DMA-BUF read failed");
+        if self.leased || self.buffer.is_null() {
+            return;
         }
         unsafe {
-            libc::munmap(self.pointer, self.len);
+            self.stream.queue_raw_buffer(self.buffer);
         }
     }
 }
@@ -1975,8 +1992,14 @@ fn process_pipewire_frame(
     stream: &pw::stream::Stream,
     state: &mut PipewireCaptureState,
 ) -> anyhow::Result<Option<StallSendOutcome>> {
-    let Some(mut buffer) = stream.dequeue_buffer() else {
+    let raw_buffer = unsafe { stream.dequeue_raw_buffer() };
+    if raw_buffer.is_null() {
         return Ok(None);
+    }
+    let mut buffer = HeldBuffer {
+        stream,
+        buffer: raw_buffer,
+        leased: false,
     };
     let crop_bounds = if state.video_crop_meta {
         buffer
@@ -2055,12 +2078,21 @@ fn process_pipewire_frame(
             importer,
             &mut state.imported,
         )?
+        .map(|frame| (frame, false))
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds)?
+        frame_from_pipewire_data(
+            &mut datas[0],
+            state.format,
+            crop_bounds,
+            &state.frames,
+            raw_buffer as usize,
+            state.frames.can_lease(),
+        )?
     };
-    let Some(raw_frame) = raw_frame else {
+    let Some((raw_frame, leased)) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
     };
+    buffer.leased = leased;
     let frame = if state.keep_shape {
         fit_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?
     } else {
@@ -2068,8 +2100,12 @@ fn process_pipewire_frame(
     };
     let timestamp = Timestamp::Instant(captured_at);
 
+    let mut video_tx = state.video_tx.lock();
+    let Some(video_tx) = video_tx.as_mut() else {
+        return Ok(Some(StallSendOutcome::Disconnected));
+    };
     Ok(Some(send_with_stall_budget_futures(
-        &mut state.video_tx,
+        video_tx,
         FFmpegVideoFrame {
             inner: frame,
             timestamp,
@@ -2267,7 +2303,10 @@ fn frame_from_pipewire_data(
     data: &mut spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
     crop_bounds: Option<CropBounds>,
-) -> anyhow::Result<Option<ffmpeg::frame::Video>> {
+    frames: &PipewireFrames,
+    pw_buffer: usize,
+    lease: bool,
+) -> anyhow::Result<Option<(ffmpeg::frame::Video, bool)>> {
     let (pixel_format, bytes_per_pixel) =
         pipewire_pixel_format(format.format()).ok_or_else(|| {
             anyhow!(
@@ -2301,13 +2340,11 @@ fn frame_from_pipewire_data(
     };
     let (crop_x, crop_y, crop_width, crop_height) =
         pipewire_crop(source_width, source_height, crop_bounds)?;
-    let mut offset = chunk_offset as usize;
-    let dmabuf_fd = (data.type_() == spa::buffer::DataType::DmaBuf).then(|| data.fd());
-    let fd = matches!(
-        data.type_(),
-        spa::buffer::DataType::DmaBuf | spa::buffer::DataType::MemFd
-    )
-    .then(|| data.fd());
+    let offset = chunk_offset as usize;
+    let data_type = data.type_();
+    let dmabuf = data_type == spa::buffer::DataType::DmaBuf;
+    let memfd = data_type == spa::buffer::DataType::MemFd;
+    let fd = if dmabuf || memfd { data.fd() } else { -1 };
     let (mapped, mapped_len, map_offset) = {
         let raw = data.as_raw();
         (
@@ -2320,63 +2357,60 @@ fn frame_from_pipewire_data(
     // PipeWire from 1.5.81 maps a buffer by its flags, so those arrive
     // PROT_NONE and reading them segfaults (#4560); older PipeWire maps them
     // readable whatever the flags say, so the mapping itself is asked.
-    let readable = fd.is_none()
+    let readable = !(dmabuf || memfd)
         || data.flags().contains(spa::buffer::DataFlags::READABLE)
         || mapping_is_readable(mapped, mapped_len);
-    let mapping;
-    let source: &[u8] = match readable.then(|| data.data()).flatten() {
-        Some(source) => source,
-        None => {
-            let Some(fd) = fd else {
-                bail!("PipeWire screen capture buffer was not memory-mapped");
-            };
-            PIPEWIRE_SELF_MAPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
-            offset += map_offset;
-            mapping = DmaBufMapping::map(fd, offset + source_stride * source_height)?;
-            mapping.bytes()
-        }
-    };
+    let plane =
+        if (dmabuf || memfd) && fd >= 0 && (lease || dmabuf || !readable || mapped.is_null()) {
+            if !readable || mapped.is_null() {
+                PIPEWIRE_SELF_MAPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
+            }
+            SourcePlane {
+                data: std::ptr::null_mut(),
+                data_len: 0,
+                fd,
+                map_offset,
+                sync_dma_buf: dmabuf,
+                pw_buffer,
+            }
+        } else if let Some(mapped) = readable.then(|| data.data()).flatten() {
+            let data_len = mapped.len();
+            let data = mapped.as_mut_ptr();
+            SourcePlane {
+                data,
+                data_len,
+                fd: -1,
+                map_offset: 0,
+                sync_dma_buf: false,
+                pw_buffer,
+            }
+        } else {
+            bail!("PipeWire screen capture buffer was not memory-mapped");
+        };
     // DMA-BUF producers may leave the chunk size unset (the PipeWire DMA-BUF
     // docs tell consumers to ignore it), so the mapping bounds the frame.
-    let source_limit = if chunk_size > 0 && dmabuf_fd.is_none() {
-        offset
-            .checked_add(chunk_size as usize)
-            .map(|limit| limit.min(source.len()))
-            .ok_or_else(|| anyhow!("PipeWire screen capture frame size overflowed"))?
+    let limit = if chunk_size > 0 && !dmabuf {
+        Some(
+            offset
+                .checked_add(chunk_size as usize)
+                .ok_or_else(|| anyhow!("PipeWire screen capture frame size overflowed"))?,
+        )
     } else {
-        source.len()
+        None
     };
-    let row_bytes = crop_width * bytes_per_pixel;
-
-    let mut frame = ffmpeg::frame::Video::new(pixel_format, crop_width as u32, crop_height as u32);
-    let target_stride = frame.stride(0);
-    if target_stride < row_bytes {
-        bail!(
-            "PipeWire target frame stride was too small: {} for {}x{}",
-            target_stride,
-            crop_width,
-            crop_height
-        );
-    }
-
-    for y in 0..crop_height {
-        let source_start = offset + (crop_y + y) * source_stride + crop_x * bytes_per_pixel;
-        let source_end = source_start + row_bytes;
-        if source_end > source_limit {
-            bail!(
-                "PipeWire screen capture frame was too small: {} bytes for {}x{}",
-                source.len(),
-                source_width,
-                source_height
-            );
-        }
-
-        let target_start = y * target_stride;
-        frame.data_mut(0)[target_start..target_start + row_bytes]
-            .copy_from_slice(&source[source_start..source_end]);
-    }
-
-    Ok(Some(frame))
+    let geometry = LinearGeometry {
+        pixel_format,
+        bytes_per_pixel,
+        source_stride,
+        crop_x,
+        crop_y,
+        crop_width,
+        crop_height,
+        offset,
+        limit,
+    };
+    let (frame, leased) = linux_pipewire_frames::linear_frame(frames, &plane, &geometry, lease)?;
+    Ok(Some((frame, leased)))
 }
 
 /// A frame with a GPU-tiled modifier, read back through EGL as RGBA.
@@ -6413,66 +6447,86 @@ mod system_audio_tests {
 #[cfg(test)]
 mod pipewire_frame_tests {
     use super::{
-        FrameScaler, LinuxCaptureSource, PipewireNodeInput, VideoInfo, capture_pipewire_node,
-        frame_from_pipewire_data, pipewire_dmabuf_format_param, pipewire_format_param,
-        prefers_wayland_environment, prepare_pipewire_frame, spa, wayland_area_matches_display,
-        wayland_video_info,
+        FrameScaler, LinuxCaptureSource, PipewireFrames, PipewireNodeInput, VideoInfo,
+        capture_pipewire_node, frame_from_pipewire_data, native_size_video_info,
+        pipewire_dmabuf_format_param, pipewire_format_param, prefers_wayland_environment,
+        prepare_pipewire_frame, spa, wayland_area_matches_display, wayland_video_info,
     };
     use std::os::fd::AsRawFd;
 
-    /// GitHub #2941: niri 26.04 shares screencasts only as DMA-BUFs with a
-    /// mandatory modifier, which 0.6.1 never offered, so nothing was ever
-    /// captured. This records from a producer that negotiates and shares
-    /// frames the way niri does (scripts/linux-desktop-harness/niri-screencast)
-    /// through Cap's real PipeWire capture loop.
-    #[test]
-    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
-    fn frames_from_a_producer_that_shares_only_dmabufs_are_captured() {
-        use std::io::BufRead;
+    /// The producer in scripts/linux-desktop-harness/niri-screencast.
+    struct Producer {
+        child: std::process::Child,
+        lines: std::sync::mpsc::Receiver<String>,
+        node_id: u32,
+    }
 
-        let producer = std::env::var("CAP_FAKE_NIRI_PRODUCER")
-            .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer");
-        let mut child = std::process::Command::new(producer)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        struct Kill(std::process::Child);
-        impl Drop for Kill {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
+    impl Producer {
+        fn start(reuse_memory: bool) -> Self {
+            use std::io::BufRead;
+
+            let mut command = std::process::Command::new(
+                std::env::var("CAP_FAKE_NIRI_PRODUCER")
+                    .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer"),
+            );
+            if reuse_memory {
+                command.env("CAP_TEST_REUSE_MEMORY", "1");
             }
-        }
-        let stdout = child.stdout.take().unwrap();
-        let child = Kill(child);
-        let (node_tx, node_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-            {
-                if let Some(node) = line.strip_prefix("node ") {
-                    let _ = node_tx.send(node.trim().parse::<u32>().unwrap());
+            let mut child = command
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let (line_tx, lines) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(stdout)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    let _ = line_tx.send(line);
                 }
-            }
-        });
-        let node_id = node_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the producer announced no node");
+            });
+            let mut producer = Self {
+                child,
+                lines,
+                node_id: 0,
+            };
+            let node = producer.line();
+            producer.node_id = node
+                .strip_prefix("node ")
+                .and_then(|node| node.trim().parse().ok())
+                .expect("the producer announced no node");
+            producer
+        }
 
-        let runtime = std::env::var("PIPEWIRE_RUNTIME_DIR")
-            .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
-            .unwrap();
-        let socket =
-            std::os::unix::net::UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
-        let (video_tx, mut video_rx) = futures::channel::mpsc::channel(4);
-        let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
-        let stop = tokio_util::sync::CancellationToken::new();
-        let capture = std::thread::spawn({
-            let stop = stop.clone();
-            move || {
+        fn line(&self) -> String {
+            self.lines
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the producer said nothing")
+        }
+
+        fn send(&mut self, command: &[u8]) {
+            let stdin = self.child.stdin.as_mut().unwrap();
+            std::io::Write::write_all(stdin, command).unwrap();
+        }
+
+        fn capture(
+            &self,
+            video_info: VideoInfo,
+            video_tx: futures::channel::mpsc::Sender<crate::ffmpeg::FFmpegVideoFrame>,
+            stop: tokio_util::sync::CancellationToken,
+        ) -> std::thread::JoinHandle<anyhow::Result<()>> {
+            let runtime = std::env::var("PIPEWIRE_RUNTIME_DIR")
+                .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
+                .unwrap();
+            let socket =
+                std::os::unix::net::UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
+            let node_id = self.node_id;
+            std::thread::spawn(move || {
+                let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
                 capture_pipewire_node(
-                    VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
+                    video_info,
                     PipewireNodeInput {
                         memfd_only: false,
                         fd: socket.into(),
@@ -6487,35 +6541,199 @@ mod pipewire_frame_tests {
                     stop,
                     health_tx,
                 )
+            })
+        }
+    }
+
+    impl Drop for Producer {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// A producer may keep its memory and hand it back in the buffers of the
+    /// next negotiation, or write it once Cap has stopped. Frames the encoder
+    /// already holds must not change either way.
+    #[test]
+    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
+    fn frames_from_a_producer_that_reuses_its_memory_keep_their_pixels() {
+        let mut producer = Producer::start(true);
+        let (video_tx, mut video_rx) = futures::channel::mpsc::channel(4);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let capture = producer.capture(native_size_video_info(), video_tx, stop.clone());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut hold = |width: u32| {
+            let mut held = Vec::new();
+            while held.len() < 3 {
+                let frame = runtime
+                    .block_on(async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(10),
+                            futures::StreamExt::next(&mut video_rx),
+                        )
+                        .await
+                    })
+                    .expect("the producer shared no frame")
+                    .expect("the capture ended")
+                    .inner;
+                if frame.width() != width {
+                    continue;
+                }
+                assert_eq!(
+                    unsafe { ffmpeg::sys::av_frame_is_writable(frame.as_ptr().cast_mut()) },
+                    0,
+                    "the frame was not borrowed"
+                );
+                let pixel: [u8; 4] = frame.data(0)[..4].try_into().unwrap();
+                assert_eq!(&pixel[1..], &[0x40, 0x80, 0xff]);
+                held.push((frame, pixel));
             }
-        });
+            held
+        };
+        let assert_unchanged = |held: &[(ffmpeg::frame::Video, [u8; 4])], after: &str| {
+            for (index, (frame, expected)) in held.iter().enumerate() {
+                let row_bytes = frame.width() as usize * 4;
+                let changed = frame
+                    .data(0)
+                    .chunks(frame.stride(0))
+                    .take(frame.height() as usize)
+                    .flat_map(|row| row[..row_bytes].chunks_exact(4))
+                    .filter(|pixel| pixel != expected)
+                    .count();
+                assert_eq!(changed, 0, "held frame {index} changed after {after}");
+            }
+        };
+
+        let before_resize = hold(640);
+        producer.send(b"r");
+        let before_stop = hold(480);
+        assert_unchanged(&before_resize, "the resize");
+
+        stop.cancel();
+        capture.join().unwrap().unwrap();
+        producer.send(b"o");
+        assert_eq!(producer.line(), "overwritten");
+        assert_unchanged(&before_resize, "the stop");
+        assert_unchanged(&before_stop, "the stop");
+    }
+
+    /// GitHub #2941: niri 26.04 shares screencasts only as DMA-BUFs with a
+    /// mandatory modifier, which 0.6.1 never offered, so nothing was ever
+    /// captured. This records from a producer that negotiates and shares
+    /// frames the way niri does (scripts/linux-desktop-harness/niri-screencast)
+    /// through Cap's real PipeWire capture loop.
+    #[test]
+    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
+    fn frames_from_a_producer_that_shares_only_dmabufs_are_captured() {
+        let producer = Producer::start(false);
+        let (video_tx, mut video_rx) = futures::channel::mpsc::channel(4);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let capture = producer.capture(
+            VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
+            video_tx,
+            stop.clone(),
+        );
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let target_frames = std::env::var("CAP_PIPEWIRE_TEST_FRAMES")
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .expect("CAP_PIPEWIRE_TEST_FRAMES must be a count")
+            })
+            .unwrap_or(10)
+            .max(10);
+        let mut checked = 0;
         let mut frames = Vec::new();
         loop {
-            if frames.len() >= 10 || std::time::Instant::now() >= deadline || capture.is_finished()
+            if checked >= target_frames
+                || std::time::Instant::now() >= deadline
+                || capture.is_finished()
             {
                 break;
             }
             match video_rx.try_next() {
-                Ok(Some(frame)) => frames.push(frame.inner),
+                Ok(Some(frame)) => {
+                    let frame = frame.inner;
+                    let pixel = &frame.data(0)[..4];
+                    assert_eq!(&pixel[1..], &[0x40, 0x80, 0xff]);
+                    for row in frame
+                        .data(0)
+                        .chunks_exact(frame.stride(0))
+                        .take(frame.height() as usize)
+                    {
+                        assert!(
+                            row[..frame.width() as usize * 4]
+                                .chunks_exact(4)
+                                .all(|value| value == pixel),
+                            "torn producer frame {checked}"
+                        );
+                    }
+                    checked += 1;
+                    if checked > target_frames - 10 {
+                        frames.push(frame);
+                    }
+                }
                 Ok(None) => break,
                 Err(_) => std::thread::park_timeout(std::time::Duration::from_millis(10)),
             }
         }
-        stop.cancel();
-        let result = capture.join().unwrap();
-        drop(child);
         assert!(
-            frames.len() >= 10,
-            "captured {} frames; capture ended with {result:?}",
-            frames.len()
+            frames.iter().any(|frame| unsafe {
+                ffmpeg::sys::av_frame_is_writable(frame.as_ptr().cast_mut()) == 0
+            }),
+            "the producer never supplied a borrowed frame"
+        );
+        let pixels: Vec<_> = frames.iter().map(|frame| frame.data(0).to_vec()).collect();
+        stop.cancel();
+        let stopped = std::time::Instant::now();
+        while !capture.is_finished() && stopped.elapsed() < std::time::Duration::from_secs(3) {
+            std::thread::park_timeout(std::time::Duration::from_millis(10));
+        }
+        assert!(capture.is_finished(), "capture stop waited for held frames");
+        let result = capture.join().unwrap();
+        eprintln!(
+            "checked {checked} frames; capture stopped with {} held frames in {:?}",
+            frames.len(),
+            stopped.elapsed()
+        );
+        std::thread::park_timeout(std::time::Duration::from_millis(100));
+        for (frame, expected) in frames.iter().zip(&pixels) {
+            assert_eq!(
+                frame.data(0),
+                expected,
+                "held frame changed while the producer was still running after stop"
+            );
+        }
+        drop(producer);
+        let mut samples = Vec::with_capacity(frames.len());
+        for (frame, expected) in frames.iter().zip(&pixels) {
+            assert_eq!(
+                frame.data(0),
+                expected,
+                "held frame changed after stream and producer teardown"
+            );
+            let mut pixel = [0u8; 4];
+            let data = frame.data(0);
+            if data.len() >= 4 {
+                pixel.copy_from_slice(&data[..4]);
+            }
+            samples.push((frame.width(), frame.height(), pixel));
+        }
+        drop(video_rx);
+        assert!(
+            checked >= target_frames,
+            "captured {checked} of {target_frames} frames; capture ended with {result:?}"
         );
         result.unwrap();
         let mut levels = std::collections::BTreeSet::new();
-        for frame in &frames {
-            assert_eq!((frame.width(), frame.height()), (640, 360));
-            let pixel = &frame.data(0)[..4];
+        for (width, height, pixel) in &samples {
+            assert_eq!((*width, *height), (640, 360));
             assert_eq!(&pixel[1..3], &[0x40, 0x80], "{pixel:?}");
             levels.insert(pixel[0]);
         }
@@ -6523,6 +6741,60 @@ mod pipewire_frame_tests {
             levels.len() > 1,
             "every captured frame was the same picture"
         );
+
+        let expected_frames = frames.len();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("held-frames-after-stop.mp4");
+        let mut output = ffmpeg::format::output(&path).unwrap();
+        let mut encoder = cap_enc_ffmpeg::h264::H264Encoder::builder(VideoInfo::from_raw_ffmpeg(
+            ffmpeg::format::Pixel::BGRZ,
+            640,
+            360,
+            30,
+        ))
+        .with_encoder_priority_override(&["libx264"])
+        .build(&mut output)
+        .unwrap();
+        output.write_header().unwrap();
+        for (index, frame) in frames.into_iter().enumerate() {
+            encoder
+                .queue_frame(
+                    frame,
+                    std::time::Duration::from_secs_f64(index as f64 / 30.0),
+                    &mut output,
+                )
+                .unwrap();
+        }
+        encoder.flush(&mut output).unwrap();
+        output.write_trailer().unwrap();
+        drop(output);
+
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let stream_index = stream.index();
+        let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+            .unwrap()
+            .decoder()
+            .video()
+            .unwrap();
+        let mut decoded = ffmpeg::frame::Video::empty();
+        let mut decoded_frames = 0;
+        for (stream, packet) in input.packets() {
+            if stream.index() == stream_index {
+                decoder.send_packet(&packet).unwrap();
+                while decoder.receive_frame(&mut decoded).is_ok() {
+                    assert_eq!((decoded.width(), decoded.height()), (640, 360));
+                    decoded_frames += 1;
+                }
+            }
+        }
+        decoder.send_eof().unwrap();
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            assert_eq!((decoded.width(), decoded.height()), (640, 360));
+            decoded_frames += 1;
+        }
+        assert_eq!(decoded_frames, expected_frames);
+        eprintln!("encoded and decoded {decoded_frames} held frames after stop");
     }
 
     /// niri 26.04 shares only DMA-BUFs: the buffer is not mapped for the
@@ -6563,9 +6835,11 @@ mod pipewire_frame_tests {
             height: height as u32,
         });
         format.set_modifier(0);
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frames = PipewireFrames::new();
+        let (frame, leased) = frame_from_pipewire_data(data, format, None, &frames, 0, true)
             .unwrap()
             .expect("a frame");
+        assert!(leased);
         assert_eq!((frame.width(), frame.height()), (4, 3));
         assert_eq!(frame.format(), ffmpeg::format::Pixel::BGRZ);
         for y in 0..height {
@@ -6621,7 +6895,8 @@ mod pipewire_frame_tests {
             width: width as u32,
             height: height as u32,
         });
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frames = PipewireFrames::new();
+        let (frame, _) = frame_from_pipewire_data(data, format, None, &frames, 0, false)
             .unwrap()
             .expect("a frame");
         unsafe {
@@ -6630,6 +6905,70 @@ mod pipewire_frame_tests {
         for y in 0..height {
             let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
             assert_eq!(row, &bytes[y * stride..][..width * 4], "row {y}");
+        }
+    }
+
+    /// A packed memfd places this buffer at `spa_data.mapoffset`. `chunk.offset`
+    /// is relative to that mapping, so both the borrowed frame and the copy
+    /// have to start there rather than at byte zero of the fd.
+    #[test]
+    fn memfd_map_offset_is_applied_to_borrowed_and_copied_frames() {
+        let page =
+            usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("page size");
+        let (width, height, stride) = (4usize, 2usize, 32usize);
+        let chunk_offset = 48usize;
+        let map_offset = page;
+        let mut bytes = vec![0x5Au8; map_offset + chunk_offset + stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = &mut bytes[map_offset + chunk_offset + y * stride + x * 4..][..4];
+                pixel.copy_from_slice(&[x as u8, y as u8, 0x80, 0xff]);
+            }
+        }
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+
+        let mut chunk = spa::sys::spa_chunk {
+            offset: chunk_offset as u32,
+            size: (stride * height) as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemFd;
+        raw.flags = spa::sys::SPA_DATA_FLAG_READABLE;
+        raw.fd = i64::from(file.as_raw_fd());
+        raw.mapoffset = map_offset as u32;
+        raw.maxsize = (bytes.len() - map_offset) as u32;
+        raw.data = std::ptr::null_mut();
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_format(spa::param::video::VideoFormat::BGRx);
+        format.set_size(spa::utils::Rectangle {
+            width: width as u32,
+            height: height as u32,
+        });
+        let frames = PipewireFrames::new();
+        for lease in [true, false] {
+            let (frame, leased) = frame_from_pipewire_data(data, format, None, &frames, 0, lease)
+                .unwrap()
+                .expect("a frame");
+            assert_eq!(leased, lease);
+            assert_eq!(
+                (frame.width(), frame.height()),
+                (width as u32, height as u32)
+            );
+            for y in 0..height {
+                let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
+                let source = map_offset + chunk_offset + y * stride;
+                assert_eq!(
+                    row,
+                    &bytes[source..source + width * 4],
+                    "lease {lease} row {y}"
+                );
+            }
         }
     }
 
@@ -6683,7 +7022,8 @@ mod pipewire_frame_tests {
             width: width as u32,
             height: height as u32,
         });
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frames = PipewireFrames::new();
+        let (frame, _) = frame_from_pipewire_data(data, format, None, &frames, 0, false)
             .unwrap()
             .expect("a frame");
         (0..height)
