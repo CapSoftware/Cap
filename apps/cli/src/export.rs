@@ -1251,10 +1251,13 @@ fn completed_instant_output(project_path: &Path) -> Result<Option<PathBuf>, Stri
     {
         return Ok(Some(output));
     }
-    match cap_recording::recovery::RecoveryManager::validate_instant_output(
-        project_path,
-        required_audio,
-    ) {
+    use cap_recording::recovery::RecoveryManager;
+    let validated = if local_salvage {
+        RecoveryManager::validate_instant_output(project_path, required_audio)
+    } else {
+        RecoveryManager::validate_completed_instant_output(project_path, required_audio)
+    };
+    match validated {
         Ok(output) => Ok(Some(output)),
         Err(error) if required_audio && !has_audio_sources => Err(format!(
             "Instant output failed validation and required audio cannot be repaired: {error}; local recording retained"
@@ -2241,6 +2244,76 @@ mod tests {
         );
         std::fs::write(path.join("content/output.mp4"), b"broken").unwrap();
         assert!(completed_instant_output(path).unwrap().is_none());
+    }
+
+    #[test]
+    fn only_a_completed_instant_recording_skips_the_full_video_decode() {
+        let project = playable_instant_project();
+        let path = project.path();
+        let display = path.join("content/display");
+        std::fs::create_dir(path.join("content/audio")).unwrap();
+        std::fs::create_dir(&display).unwrap();
+        let output = path.join("content/output.mp4");
+        let mut bytes = std::fs::read(&output).unwrap();
+        let mut input = ffmpeg::format::input(&output).unwrap();
+        let mut packet = ffmpeg::Packet::empty();
+        let mut video = Vec::new();
+        let mut sizes = Vec::new();
+        for index in 0..30 {
+            packet.read(&mut input).unwrap();
+            let start = packet.position() as usize;
+            let recorded = &mut bytes[start..start + packet.size()];
+            if index == 20 {
+                recorded.fill(0);
+            }
+            video.extend_from_slice(recorded);
+            sizes.push(recorded.len() as u32);
+        }
+        drop(input);
+        std::fs::write(&output, bytes).unwrap();
+        assert!(completed_instant_output(path).unwrap().is_none());
+
+        let mp4_box = |kind: &[u8; 4], data: &[u8]| {
+            [&(data.len() as u32 + 8).to_be_bytes()[..], kind, data].concat()
+        };
+        let words = |values: &[u32]| {
+            values
+                .iter()
+                .flat_map(|v| v.to_be_bytes())
+                .collect::<Vec<_>>()
+        };
+        let tkhd = mp4_box(b"tkhd", &words(&[0, 0, 0, 1]));
+        let mdhd = mp4_box(b"mdhd", &words(&[0, 0, 0, 30]));
+        let trak = mp4_box(b"trak", &[tkhd, mp4_box(b"mdia", &mdhd)].concat());
+        let moof = |offset| {
+            let tfhd = mp4_box(b"tfhd", &words(&[0x20008, 1, 1]));
+            let tfdt = mp4_box(b"tfdt", &words(&[0, 0]));
+            let run = [&[0x201, sizes.len() as u32, offset][..], &sizes].concat();
+            let trun = mp4_box(b"trun", &words(&run));
+            mp4_box(b"moof", &mp4_box(b"traf", &[tfhd, tfdt, trun].concat()))
+        };
+        let moof = moof(moof(0).len() as u32 + 8);
+        let fragment = [moof, mp4_box(b"mdat", &video)].concat();
+        std::fs::write(display.join("init.mp4"), mp4_box(b"moov", &trak)).unwrap();
+        std::fs::write(display.join("segment_001.m4s"), fragment).unwrap();
+        std::fs::write(
+            display.join("manifest.json"),
+            br#"{"version":5,"type":"m4s_segments","init_segment":"init.mp4","segments":[{"path":"segment_001.m4s","is_complete":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(completed_instant_output(path).unwrap(), Some(output));
+
+        let marker = path.join("content/.instant-video-incomplete");
+        std::fs::write(&marker, []).unwrap();
+        assert!(completed_instant_output(path).unwrap().is_none());
+        std::fs::remove_file(marker).unwrap();
+
+        let mut meta = RecordingMeta::load_for_project(path).unwrap();
+        meta.inner = RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Failed {
+            error: cap_recording::instant_video::INCOMPLETE_MESSAGE.into(),
+        });
+        meta.save_for_project().unwrap();
+        assert!(completed_instant_output(path).is_err());
     }
 
     #[test]

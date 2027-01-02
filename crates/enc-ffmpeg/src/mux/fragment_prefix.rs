@@ -67,12 +67,15 @@ struct Fragment {
     decode_time: u64,
     duration: u64,
     runs: Vec<Run>,
+    samples: Vec<(u32, u32)>,
     starts_with_keyframe: bool,
 }
 
 pub struct FragmentPrefix {
     pub length: u64,
     pub duration: Duration,
+    /// `(size, count)` for each run of equally declared samples, in decode order.
+    pub samples: Vec<(u32, u32)>,
 }
 
 fn invalid() -> io::Error {
@@ -299,6 +302,7 @@ fn read_fragment(
         decode_time: decode_time.ok_or_else(invalid)?,
         duration: 0,
         runs: Vec::new(),
+        samples: Vec::new(),
         starts_with_keyframe: false,
     };
     let mut next_data = base;
@@ -346,6 +350,7 @@ fn read_fragment(
             next_data = next_data
                 .checked_add(u64::from(default_size) * u64::from(count))
                 .ok_or_else(invalid)?;
+            fragment.samples.push((default_size, count));
         }
         for index in 0..if per_sample == 0 { 0 } else { count } {
             let duration = if flags & 0x100 != 0 {
@@ -379,6 +384,7 @@ fn read_fragment(
                 .checked_add(u64::from(duration))
                 .ok_or_else(invalid)?;
             next_data = next_data.checked_add(u64::from(size)).ok_or_else(invalid)?;
+            fragment.samples.push((size, 1));
         }
         if reader.stream_position()? != run.end {
             return Err(invalid());
@@ -406,6 +412,7 @@ pub fn read_fragment_prefix(init: &Path, media: &Path) -> io::Result<FragmentPre
     let mut prefix = 0;
     let mut first_time = None;
     let mut end_time = 0;
+    let mut samples = Vec::new();
     let result = (|| -> io::Result<()> {
         while let Some(item) = header(&mut reader, end)? {
             match &item.kind {
@@ -446,6 +453,7 @@ pub fn read_fragment_prefix(init: &Path, media: &Path) -> io::Result<FragmentPre
                         .checked_add(fragment.duration)
                         .ok_or_else(invalid)?;
                     prefix = item.end;
+                    samples.extend(fragment.samples);
                 }
                 b"styp" | b"sidx" | b"emsg" | b"prft" | b"free" => {
                     if pending.is_some() {
@@ -478,6 +486,7 @@ pub fn read_fragment_prefix(init: &Path, media: &Path) -> io::Result<FragmentPre
             ticks / timescale,
             ((ticks % timescale) * 1_000_000_000 / timescale) as u32,
         ),
+        samples,
     })
 }
 
