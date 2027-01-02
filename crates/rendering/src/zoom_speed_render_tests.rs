@@ -124,6 +124,16 @@ impl<'a> Rig<'a> {
         let cursor = CursorEvents::default();
         let mut zoom = ZoomTransformTimeline::from_project(project, &cursor, DURATION, SCREEN);
         zoom.precompute();
+        self.render_with_zoom(project, frame_number, &zoom).await
+    }
+
+    async fn render_with_zoom(
+        &mut self,
+        project: &ProjectConfiguration,
+        frame_number: u32,
+        zoom: &ZoomTransformTimeline,
+    ) -> RenderedFrame {
+        let cursor = CursorEvents::default();
         let time = frame_number as f32 / FPS as f32;
         let frames = frames(time);
         let uniforms = ProjectUniforms::new(
@@ -135,7 +145,7 @@ impl<'a> Rig<'a> {
             &cursor,
             &frames,
             DURATION,
-            &zoom,
+            zoom,
         );
         self.renderer
             .render_immediate(frames, uniforms, &cursor, true, &mut self.layers)
@@ -168,6 +178,31 @@ fn max_difference(a: &RenderedFrame, b: &RenderedFrame) -> u8 {
         }
     }
     worst
+}
+
+#[tokio::test]
+async fn sparse_export_keeps_the_same_pixels_as_a_continuous_zoom() {
+    let constants = constants().await;
+    let mut reference = Rig::new(&constants);
+    let mut export = Rig::new(&constants);
+    let mut project = project(vec![
+        segment(1.0, 4.0, Some(0.5)),
+        sided(4.2, 6.0, Some(1.5), None),
+        segment(7.0, 8.0, None),
+    ]);
+    project.screen_movement_spring.damping = 1.0;
+    project.screen_motion_blur = 1.0;
+    let cursor = CursorEvents::default();
+    for window in [65..68, 249..254, 358..363, 419..422] {
+        let mut zoom = ZoomTransformTimeline::from_project(&project, &cursor, DURATION, SCREEN);
+        for frame in window {
+            let expected = reference.render(&project, frame).await;
+            let actual = export
+                .render_with_zoom(&project, frame, zoom.prepare_export_frame(frame, FPS))
+                .await;
+            assert_eq!(max_difference(&expected, &actual), 0, "frame {frame}");
+        }
+    }
 }
 
 const SPEEDS: [(&str, Option<f64>); 4] = [
