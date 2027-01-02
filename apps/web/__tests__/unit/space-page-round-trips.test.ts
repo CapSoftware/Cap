@@ -18,6 +18,7 @@ import {
 import { OrganisationsPolicy } from "../../../../packages/web-backend/src/Organisations/OrganisationsPolicy";
 import { Spaces } from "../../../../packages/web-backend/src/Spaces";
 import { SpacesPolicy } from "../../../../packages/web-backend/src/Spaces/SpacesPolicy";
+import { cardMetadata, fullVideoMetadata } from "../fixtures/cap-card-metadata";
 import { readDistinctVideoIds } from "../fixtures/distinct-video-ids";
 
 const mocks = vi.hoisted(() => ({
@@ -308,6 +309,44 @@ describe("space and organization page pagination", () => {
 			);
 			const [, params] = calls.find(([query]) => query.includes(alias)) ?? [];
 			expect(params?.slice(-2)).toEqual([10, 20]);
+		},
+	);
+});
+
+describe("space and organization page metadata", () => {
+	it.each([
+		{
+			name: "space",
+			spaceId: "space-1",
+			spaceOrOrg: {
+				variant: "space",
+				space: { id: "space-1", organizationId: "org-1", iconUrl: null },
+			},
+		},
+		{
+			name: "organization",
+			spaceId: "org-1",
+			spaceOrOrg: {
+				variant: "organization",
+				organization: { id: "org-1", name: "Org", ownerId: "owner-1" },
+			},
+		},
+	])(
+		"sends only the metadata the cards use on the $name page",
+		async ({ spaceId, spaceOrOrg }) => {
+			const row: unknown[] = ["video-1", ...LIST_COLUMNS.space];
+			row[4] = fullVideoMetadata;
+			mocks.query.mockImplementation(async (sql: string) => ({
+				rows: sql.includes(" group by ") ? [row] : [],
+			}));
+			mocks.spaceOrOrg = spaceOrOrg;
+			const page = await SharedCapsPage({
+				params: Promise.resolve({ spaceId }),
+				searchParams: Promise.resolve({}),
+			});
+
+			expect(page?.props.data).toMatchObject([{ id: "video-1" }]);
+			expect(page?.props.data[0].metadata).toEqual(cardMetadata);
 		},
 	);
 });

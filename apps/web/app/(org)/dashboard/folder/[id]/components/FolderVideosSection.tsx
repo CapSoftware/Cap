@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { useMemo } from "react";
 import { toast } from "sonner";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import type { CapCardMetadata } from "@/lib/cap-card-metadata";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import type { MoveLocation } from "@/lib/move-items";
 import { useVideosAnalyticsQuery } from "@/lib/Queries/Analytics";
@@ -31,7 +32,9 @@ import { useCapsMoved } from "../../../caps/components/useCapsMoved";
 import { useUploadingStatus } from "../../../caps/UploadingContext";
 
 interface FolderVideosSectionProps {
-	initialVideos: VideoData;
+	initialVideos: (Omit<VideoData[number], "metadata"> & {
+		metadata?: CapCardMetadata;
+	})[];
 	analyticsEnabled: boolean;
 	location: MoveLocation;
 	rootLabel: string;
