@@ -34,21 +34,16 @@ pub fn write_capture<W: std::io::Write>(
     height: u32,
     color: image::ExtendedColorType,
 ) -> image::ImageResult<()> {
-    let rgb;
-    let (data, color) = if color == image::ExtendedColorType::Rgba8
-        && data.len().is_multiple_of(4)
-        && crate::screenshot::is_opaque(data)
-    {
-        rgb = crate::codec::rgba_to_rgb(data);
-        (rgb.as_slice(), image::ExtendedColorType::Rgb8)
+    let level = if u64::from(width) * u64::from(height) > 8_000_000 {
+        FAST_LEVEL
     } else {
-        (data, color)
+        LEVEL
     };
-    if u64::from(width) * u64::from(height) > 8_000_000 {
-        write_fast(out, data, width, height, color)
-    } else {
-        write(out, data, width, height, color)
-    }
+    let encoding = Encoding {
+        strip_opaque_alpha: true,
+        ..Encoding::new(level)
+    };
+    write_strips(out, data, width, height, color, encoding)
 }
 
 pub fn write_fast<W: std::io::Write>(
@@ -63,6 +58,7 @@ pub fn write_fast<W: std::io::Write>(
 
 struct Encoding {
     level: u32,
+    strip_opaque_alpha: bool,
     strips: Option<usize>,
     max_chunk: usize,
     batch_bytes: usize,
@@ -72,6 +68,7 @@ impl Encoding {
     fn new(level: u32) -> Self {
         Self {
             level,
+            strip_opaque_alpha: false,
             strips: None,
             max_chunk: MAX_CHUNK,
             batch_bytes: BATCH_BYTES,
@@ -87,14 +84,14 @@ fn write_strips<W: std::io::Write>(
     color: image::ExtendedColorType,
     encoding: Encoding,
 ) -> image::ImageResult<()> {
-    let (bpp, color_type) = match color {
-        image::ExtendedColorType::Rgb8 => (3, 2),
-        image::ExtendedColorType::Rgba8 => (4, 6),
+    let input_bpp = match color {
+        image::ExtendedColorType::Rgb8 => 3,
+        image::ExtendedColorType::Rgba8 => 4,
         _ => return write_single(&mut out, data, width, height, color),
     };
     let rows = height as usize;
-    let stride = width as usize * bpp;
-    if stride.checked_mul(rows) != Some(data.len()) {
+    let input_stride = width as usize * input_bpp;
+    if input_stride.checked_mul(rows) != Some(data.len()) {
         return Err(image::ImageError::Parameter(
             image::error::ParameterError::from_kind(
                 image::error::ParameterErrorKind::DimensionMismatch,
@@ -104,6 +101,18 @@ fn write_strips<W: std::io::Write>(
     if width == 0 || height == 0 {
         return write_single(&mut out, data, width, height, color);
     }
+    let strip_alpha =
+        encoding.strip_opaque_alpha && input_bpp == 4 && crate::screenshot::is_opaque(data);
+    let bpp = if strip_alpha { 3 } else { input_bpp };
+    let color_type = if bpp == 3 { 2 } else { 6 };
+    let stride = width as usize * bpp;
+    let filter = |first, strip: &mut [u8]| {
+        if strip_alpha {
+            filter_opaque_rows(data, width as usize, first, strip);
+        } else {
+            filter_rows(data, stride, bpp, first, strip);
+        }
+    };
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
@@ -132,15 +141,13 @@ fn write_strips<W: std::io::Write>(
         let filtered = &mut buffer[..count * row_size];
         let strip_len = per_strip * row_size;
         let compressed = if count <= per_strip {
-            filter_rows(data, stride, bpp, first, filtered);
+            filter(first, filtered);
             adler.write(filtered);
             vec![compress_strip(filtered, &[], last, encoding.level)?]
         } else {
             std::thread::scope(|scope| {
                 for (i, strip) in filtered.chunks_mut(strip_len).enumerate() {
-                    scope.spawn(move || {
-                        filter_rows(data, stride, bpp, first + i * per_strip, strip)
-                    });
+                    scope.spawn(move || filter(first + i * per_strip, strip));
                 }
             });
             let filtered: &[u8] = filtered;
@@ -264,6 +271,28 @@ fn write_chunk<W: std::io::Write>(
         if remaining == 0 {
             return Ok(());
         }
+    }
+}
+
+fn filter_opaque_rows(data: &[u8], width: usize, first_row: usize, out: &mut [u8]) {
+    let input_stride = width * 4;
+    let stride = width * 3;
+    let mut previous = vec![0; stride];
+    let mut current = vec![0; stride];
+    let mut candidate = vec![0; stride];
+    let start = first_row * input_stride;
+    // PNG predictors use the preceding row even across strip and batch boundaries.
+    if first_row > 0 {
+        crate::scroll::copy_rgb(&mut previous, &data[start - input_stride..start]);
+    }
+    for (rgba, row_out) in data[start..]
+        .chunks_exact(input_stride)
+        .zip(out.chunks_exact_mut(stride + 1))
+    {
+        crate::scroll::copy_rgb(&mut current, rgba);
+        let (kind, filtered) = row_out.split_at_mut(1);
+        kind[0] = adaptive_filter(3, &previous, &current, filtered, &mut candidate);
+        std::mem::swap(&mut previous, &mut current);
     }
 }
 
@@ -679,10 +708,10 @@ mod tests {
                             79,
                             color,
                             Encoding {
-                                level,
                                 strips: Some(strips),
                                 max_chunk: 233,
                                 batch_bytes,
+                                ..Encoding::new(level)
                             },
                         )
                         .unwrap();
@@ -690,6 +719,41 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn opaque_capture_matches_packed_rgb_across_strips_and_batches() {
+        let (width, height) = (137, 79);
+        let rgb = screen_like(width, height, 3);
+        let rgba: Vec<_> = rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
+            .collect();
+        for (strips, batch_rows) in [(1, 79), (3, 79), (3, 17), (1, 1)] {
+            let encode = |data: &[u8], color| {
+                let mut bytes = Vec::new();
+                write_strips(
+                    &mut bytes,
+                    data,
+                    width,
+                    height,
+                    color,
+                    Encoding {
+                        strip_opaque_alpha: true,
+                        strips: Some(strips),
+                        batch_bytes: batch_rows * (width as usize * 3 + 1),
+                        ..Encoding::new(FAST_LEVEL)
+                    },
+                )
+                .unwrap();
+                bytes
+            };
+            let expected = encode(&rgb, image::ExtendedColorType::Rgb8);
+            let actual = encode(&rgba, image::ExtendedColorType::Rgba8);
+            assert_eq!(actual, expected, "{strips} strips, {batch_rows} rows");
         }
     }
 
