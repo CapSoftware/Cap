@@ -11,9 +11,9 @@ pub(super) fn words_from_subword_tokens(
 ) -> Vec<CaptionWord> {
     let mut words: Vec<CaptionWord> = Vec::new();
     let mut open = false;
-    for token in tokens {
+    for mut token in tokens {
         let text = token.text.trim_start();
-        if text.trim().is_empty() {
+        if text.is_empty() {
             open = false;
             continue;
         }
@@ -26,11 +26,16 @@ pub(super) fn words_from_subword_tokens(
                     word.end = token.end.min(token.start + TOKEN_REACH_SECONDS);
                 }
             }
-            _ => words.push(CaptionWord {
-                text: text.to_string(),
-                start: token.start,
-                end: token.end.min(token.start + TOKEN_REACH_SECONDS),
-            }),
+            _ => {
+                let prefix = token.text.len() - text.len();
+                if prefix > 1 || token.text.capacity() > token.text.len() {
+                    token.text = text.to_owned();
+                } else if prefix == 1 {
+                    token.text.remove(0);
+                }
+                token.end = token.end.min(token.start + TOKEN_REACH_SECONDS);
+                words.push(token);
+            }
         }
         open = true;
     }
@@ -465,6 +470,46 @@ mod tests {
         assert_eq!((words[2].start, words[2].end), (0.4, 0.64));
         assert!((words[1].end - 0.4).abs() < 1e-6);
         assert!(words_from_subword_tokens(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn subword_tokens_reuse_word_starts_without_retaining_oversized_buffers() {
+        let first = token(" café", 0.0, 0.8);
+        let buffer = first.text.as_ptr();
+        let mut last = token(" end", 1.0, 1.1);
+        last.text.reserve(4096);
+        let words = words_from_subword_tokens([first, last]);
+        assert_eq!(words[0].text, "café");
+        assert_eq!(words[0].text.as_ptr(), buffer);
+        assert_eq!(words[0].end, TOKEN_REACH_SECONDS);
+        assert_eq!(words[1].text, "end");
+        assert!(words[1].text.capacity() < 4096);
+    }
+
+    #[test]
+    fn subword_tokens_keep_boundaries_and_the_last_spoken_time() {
+        let words = words_from_subword_tokens([
+            token("\u{2003}we", 0.0, 0.1),
+            token(" 're", 0.1, 0.2),
+            token("!", 0.2, 0.6),
+            token("\t \u{a0}", 0.6, 0.7),
+            token("再", 0.7, 0.8),
+            token("\t见", 0.8, 0.9),
+            token("  hi", 1.0, 1.1),
+            token(" -five ", 1.1, 1.2),
+        ]);
+        let actual: Vec<_> = words
+            .iter()
+            .map(|word| (word.text.as_str(), word.start, word.end))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("we're!", 0.0, 0.2),
+                ("再见", 0.7, 0.9),
+                ("hi-five ", 1.0, 1.2)
+            ]
+        );
     }
 
     fn bursts(seconds: f64, spans: &[(f64, f64)], noise: f32) -> Vec<f32> {
