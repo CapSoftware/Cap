@@ -4,8 +4,8 @@
 //! a caption lasts while it is drawn or fading out, and where two captions
 //! overlap only the one on screen is kept.
 
-use cap_project::caption_words::caption_display_segment;
-use cap_project::{CaptionTrackSegment, MAX_CAPTION_WORD_DURATION, ProjectConfiguration};
+use cap_project::ProjectConfiguration;
+use cap_project::caption_words::{caption_display_segment, caption_segment_effective_end};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaptionFormat {
@@ -36,15 +36,6 @@ pub(crate) struct Cue {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
-}
-
-fn drawn_until(segment: &CaptionTrackSegment) -> f64 {
-    match segment.words.last() {
-        Some(last) => segment
-            .end
-            .min(f64::from(last.start) + f64::from(MAX_CAPTION_WORD_DURATION)),
-        None => segment.end,
-    }
 }
 
 fn milliseconds(seconds: f64) -> u64 {
@@ -132,7 +123,8 @@ pub(crate) fn cues(project: &ProjectConfiguration) -> Vec<Cue> {
         .filter_map(|segment| {
             let display = caption_display_segment(segment, hide_fillers)?;
             let start = display.start.max(segment.start).max(0.0);
-            let end = drawn_until(&display).min(drawn_until(segment));
+            let end =
+                caption_segment_effective_end(&display).min(caption_segment_effective_end(segment));
             let fade = f64::from(
                 display
                     .fade_duration_override
@@ -379,7 +371,7 @@ mod tests {
         ]));
         let settings = &mut project.captions.as_mut().unwrap().settings;
         settings.filler_language = Some("en".into());
-        let linger = (2.0 + f64::from(MAX_CAPTION_WORD_DURATION) + 0.15) * 1000.0;
+        let linger = (2.0 + f64::from(cap_project::MAX_CAPTION_WORD_DURATION) + 0.15) * 1000.0;
         assert_eq!(
             cues(&project),
             [cue(1500, linger.round() as u64, "so this")]

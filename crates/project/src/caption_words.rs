@@ -15,6 +15,20 @@ pub const TARGET_CAPTION_WORDS_PER_SEGMENT: usize = 6;
 pub const MAX_CAPTION_WORDS_PER_SEGMENT: usize = 8;
 pub const MIN_FINAL_CAPTION_WORDS: usize = 3;
 
+pub fn caption_segment_effective_end(segment: &CaptionTrackSegment) -> f64 {
+    let Some((last, rest)) = segment.words.split_last() else {
+        return segment.end;
+    };
+    let limit = |word: &CaptionWord| f64::from(word.start) + f64::from(MAX_CAPTION_WORD_DURATION);
+    let last_limit = limit(last);
+    if last_limit >= segment.end {
+        return segment.end;
+    }
+    segment
+        .end
+        .min(rest.iter().map(limit).fold(last_limit, f64::max))
+}
+
 fn caption_char_attaches_to_previous(value: char) -> bool {
     matches!(
         value,
@@ -237,20 +251,25 @@ pub fn caption_display_segment(
     }
     let mut start = segment.start;
     let mut end = segment.end;
-    if let (Some(first), Some(last)) = (words.first(), words.last()) {
+    if !words.is_empty() && words.len() < segment.words.len() {
+        let first = words.iter().map(|w| w.start).fold(f32::INFINITY, f32::min);
+        let last = words
+            .iter()
+            .map(|w| w.end)
+            .fold(f32::NEG_INFINITY, f32::max);
         if segment
             .words
-            .first()
-            .is_some_and(|word| is_hesitation_filler(&word.text))
+            .iter()
+            .any(|w| w.start <= first && is_hesitation_filler(&w.text))
         {
-            start = start.max(f64::from(first.start));
+            start = start.max(f64::from(first));
         }
         if segment
             .words
-            .last()
-            .is_some_and(|word| is_hesitation_filler(&word.text))
+            .iter()
+            .any(|w| w.end >= last && is_hesitation_filler(&w.text))
         {
-            end = end.min(f64::from(last.end)).max(start);
+            end = end.min(f64::from(last)).max(start);
         }
     }
     Some(Cow::Owned(CaptionTrackSegment {
@@ -515,6 +534,38 @@ mod tests {
             background_color_override: None,
             font_size_override: Some(40),
         }
+    }
+
+    #[test]
+    fn hidden_fillers_inside_the_text_can_be_first_and_last_in_time() {
+        let mut segment = track(
+            "late um uh early",
+            &[
+                ("late", 4.0, 4.4),
+                ("um", 5.5, 6.0),
+                ("uh", 1.0, 1.2),
+                ("early", 1.9, 4.4),
+            ],
+        );
+        segment.start = 1.0;
+        segment.end = 6.0;
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!(shown.text, "late early");
+        assert_eq!(shown.start, f64::from(1.9_f32));
+        assert_eq!(shown.end, f64::from(4.4_f32));
+        assert_eq!(caption_segment_effective_end(&shown), shown.end);
+    }
+
+    #[test]
+    fn fillers_tied_with_visible_edges_still_trim_caption_padding() {
+        let mut segment = track(
+            "um so uh",
+            &[("um", 1., 1.2), ("so", 1., 2.), ("uh", 1.9, 2.)],
+        );
+        segment.start = 0.;
+        segment.end = 3.;
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!((shown.start, shown.end), (1., 2.));
     }
 
     #[test]
