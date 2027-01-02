@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 use tracing::info;
@@ -165,7 +165,55 @@ struct PendingRequest {
     reply: oneshot::Sender<DecodedFrame>,
 }
 
+struct Requests<'a> {
+    rx: &'a mpsc::Receiver<VideoDecoderMessage>,
+    wake: Option<VideoDecoderMessage>,
+    idle: Option<Duration>,
+}
+
+impl Requests<'_> {
+    fn recv(&mut self) -> Option<VideoDecoderMessage> {
+        if let Some(message) = self.wake.take() {
+            return Some(message);
+        }
+        match self.idle {
+            Some(idle) => self.rx.recv_timeout(idle).ok(),
+            None => self.rx.recv().ok(),
+        }
+    }
+
+    fn try_recv(&mut self) -> Result<VideoDecoderMessage, mpsc::TryRecvError> {
+        match self.wake.take() {
+            Some(message) => Ok(message),
+            None => self.rx.try_recv(),
+        }
+    }
+}
+
 const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
+// Paused recordings open a screen and a camera decoder per segment. A decoder
+// idle this long drops its input, libavcodec context, threads and cache, and
+// the next request reopens it as a newly spawned decoder would. Clearing the
+// cache alone keeps the memory: decoded planes go back to libavcodec's buffer
+// pool or the PlanePool, which live as long as the decoder.
+#[cfg(target_os = "linux")]
+const IDLE_DECODER_RETAIN: Option<Duration> = Some(Duration::from_secs(5));
+#[cfg(not(target_os = "linux"))]
+const IDLE_DECODER_RETAIN: Option<Duration> = None;
+
+// glibc keeps what a released decoder freed in its per-thread arenas. On a
+// paused ten-segment 1440p project, PSS settled near 1.35 GB without a trim
+// and near 0.4 GB with one.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn return_freed_memory() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    // SAFETY: malloc_trim only walks the allocator's own free lists.
+    unsafe {
+        malloc_trim(0);
+    }
+}
 /// Cache weight of a frame still on the GPU (it pins an NVDEC surface).
 #[cfg(target_os = "linux")]
 const CUDA_FRAME_CACHE_WEIGHT: usize = 16 * 1024 * 1024;
@@ -737,6 +785,26 @@ impl FfmpegDecoder {
         .unwrap()
     }
 
+    #[cfg(test)]
+    pub(super) fn spawn_idle_test_worker(
+        path: PathBuf,
+        rx: mpsc::Receiver<VideoDecoderMessage>,
+        ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
+        idle: Duration,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            Self::serve(
+                "idle-test",
+                DecoderInput::Ordinary(path),
+                30,
+                rx,
+                ready_tx,
+                false,
+                Some(idle),
+            );
+        })
+    }
+
     pub(super) fn spawn_managed(
         name: &'static str,
         input: ManagedVideoInput,
@@ -769,19 +837,31 @@ impl FfmpegDecoder {
         let is_managed = managed.is_some();
         let worker = move || {
             if let Some(control) = &managed {
-                control.run_worker(|| {
+                control.run_worker(move || {
                     Self::run(
                         name,
-                        input,
+                        &input,
                         fps,
-                        rx,
+                        &mut Requests {
+                            rx: &rx,
+                            wake: None,
+                            idle: None,
+                        },
                         ready_tx,
                         use_hw_acceleration,
-                        managed.clone(),
+                        Some(Arc::clone(control)),
                     );
                 });
             } else {
-                Self::run(name, input, fps, rx, ready_tx, use_hw_acceleration, None);
+                Self::serve(
+                    name,
+                    input,
+                    fps,
+                    rx,
+                    ready_tx,
+                    use_hw_acceleration,
+                    IDLE_DECODER_RETAIN,
+                );
             }
         };
         if is_managed {
@@ -794,11 +874,63 @@ impl FfmpegDecoder {
         }
     }
 
-    fn run(
+    fn serve(
         name: &'static str,
         input: DecoderInput,
         fps: u32,
         rx: mpsc::Receiver<VideoDecoderMessage>,
+        ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
+        use_hw_acceleration: bool,
+        idle: Option<Duration>,
+    ) {
+        let mut ready_tx = Some(ready_tx);
+        let mut requests = Requests {
+            rx: &rx,
+            wake: None,
+            idle,
+        };
+        loop {
+            let (reopen_tx, mut reopen_rx) = oneshot::channel();
+            Self::run(
+                name,
+                &input,
+                fps,
+                &mut requests,
+                ready_tx.take().unwrap_or(reopen_tx),
+                use_hw_acceleration,
+                None,
+            );
+            if let Ok(Err(error)) = reopen_rx.try_recv() {
+                tracing::warn!(name, %error, "Could not reopen an idle video decoder");
+            }
+            if let Some(VideoDecoderMessage::GetFrame(_, request, reply)) = requests.wake.take() {
+                if let Some(exact) = request.exact {
+                    exact.fail();
+                }
+                drop(reply);
+            }
+            if idle.is_none() {
+                return;
+            }
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            return_freed_memory();
+            requests.wake = loop {
+                let Ok(message) = rx.recv() else {
+                    return;
+                };
+                let VideoDecoderMessage::GetFrame(_, _, reply) = &message;
+                if !reply.is_closed() {
+                    break Some(message);
+                }
+            };
+        }
+    }
+
+    fn run(
+        name: &'static str,
+        input: &DecoderInput,
+        fps: u32,
+        rx: &mut Requests<'_>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
         use_hw_acceleration: bool,
         managed: Option<Arc<ManagedVideoControl>>,
@@ -821,7 +953,7 @@ impl FfmpegDecoder {
                         && !cap_enc_ffmpeg::vaapi_decode_render_nodes().is_empty(),
                 );
                 #[cfg(test)]
-                let device = test_forced_device(&input).or(device);
+                let device = test_forced_device(input).or(device);
                 device
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -1016,7 +1148,7 @@ impl FfmpegDecoder {
                 sw_first_ever_frame.borrow().as_ref(),
                 sw_cache.values().next(),
             );
-            while let Ok(r) = rx.recv() {
+            while let Some(r) = rx.recv() {
                 if managed_stopped(managed.as_ref()) {
                     return;
                 }
@@ -1079,7 +1211,7 @@ impl FfmpegDecoder {
                         sw_cache.clear();
                         let result = sw_clips.read(
                             name,
-                            &input,
+                            input,
                             &mut sw_this,
                             &mut sw_converter,
                             ClipRequest {
@@ -1686,15 +1818,15 @@ impl FfmpegDecoder {
                             continue;
                         }
                         match rx.recv() {
-                            Ok(message) => message,
-                            Err(_) => break,
+                            Some(message) => message,
+                            None => break,
                         }
                     }
                 }
             } else {
                 match rx.recv() {
-                    Ok(message) => message,
-                    Err(_) => break,
+                    Some(message) => message,
+                    None => break,
                 }
             };
             if managed_stopped(managed.as_ref()) {
@@ -1759,7 +1891,7 @@ impl FfmpegDecoder {
                     cache.clear();
                     let result = clips.read(
                         name,
-                        &input,
+                        input,
                         &mut this,
                         &mut converter,
                         ClipRequest {
@@ -1866,7 +1998,7 @@ impl FfmpegDecoder {
                     retried = true;
                     let restart = restart_for_exact_frame(
                         name,
-                        &input,
+                        input,
                         managed.as_ref(),
                         &mut this,
                         &mut hardware,
@@ -2000,7 +2132,7 @@ impl FfmpegDecoder {
                                 retried = true;
                                 let restart = restart_for_exact_frame(
                                     name,
-                                    &input,
+                                    input,
                                     managed.as_ref(),
                                     &mut this,
                                     &mut hardware,

@@ -503,3 +503,276 @@ fn linux_cuda_that_falls_back_after_the_first_frame_is_not_reopened() {
     assert_eq!(init.decoder_type, DecoderType::FFmpegSoftware);
     assert_eq!(registration.take_vended(), vec![0]);
 }
+
+#[cfg(target_os = "linux")]
+fn write_reordered_packets(
+    encoder: &mut ffmpeg::encoder::Video,
+    output: &mut ffmpeg::format::context::Output,
+    time_base: ffmpeg::Rational,
+) -> bool {
+    let mut packet = ffmpeg::Packet::empty();
+    let mut reordered = false;
+    while encoder.receive_packet(&mut packet).is_ok() {
+        reordered |= packet.pts() != packet.dts();
+        packet.set_stream(0);
+        packet.rescale_ts((1, 30), time_base);
+        packet.write_interleaved(output).unwrap();
+    }
+    reordered
+}
+
+#[cfg(target_os = "linux")]
+fn encode_reordered_h264(path: &std::path::Path) {
+    ffmpeg::init().unwrap();
+    let codec = ffmpeg::encoder::find(ffmpeg::codec::Id::H264).unwrap();
+    let mut output = ffmpeg::format::output_as(path, "mp4").unwrap();
+    let global_header = output
+        .format()
+        .flags()
+        .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
+    let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
+        .encoder()
+        .video()
+        .unwrap();
+    encoder.set_width(320);
+    encoder.set_height(240);
+    encoder.set_format(format::Pixel::YUV420P);
+    encoder.set_frame_rate(Some((30, 1)));
+    encoder.set_time_base((1, 30));
+    encoder.set_gop(30);
+    encoder.set_max_b_frames(3);
+    if global_header {
+        encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
+    }
+    let mut options = ffmpeg::Dictionary::new();
+    options.set("x264-params", "b-adapt=0");
+    let mut encoder = encoder.open_as_with(codec, options).unwrap();
+    {
+        let mut stream = output.add_stream(codec).unwrap();
+        stream.set_time_base((1, 30));
+        stream.set_parameters(&encoder);
+    }
+    output.write_header().unwrap();
+    let time_base = output.stream(0).unwrap().time_base();
+    let mut reordered = false;
+    for index in 0..90_u32 {
+        let mut frame = frame::Video::new(format::Pixel::YUV420P, 320, 240);
+        for plane in 0..3 {
+            let stride = frame.stride(plane);
+            for (offset, byte) in frame.data_mut(plane).iter_mut().enumerate() {
+                let (x, y) = ((offset % stride) as u32, (offset / stride) as u32);
+                *byte = ((x * 3 + y * 2 + index * 7 + plane as u32 * 50) % 200 + 20) as u8;
+            }
+        }
+        frame.set_pts(Some(index.into()));
+        encoder.send_frame(&frame).unwrap();
+        reordered |= write_reordered_packets(&mut encoder, &mut output, time_base);
+    }
+    encoder.send_eof().unwrap();
+    reordered |= write_reordered_packets(&mut encoder, &mut output, time_base);
+    output.write_trailer().unwrap();
+    assert!(reordered, "the test video needs B-frames");
+}
+
+#[cfg(target_os = "linux")]
+fn visible_pixels(frame: &DecodedFrame) -> (Option<f64>, Vec<u8>) {
+    let rows = |plane: Option<&[u8]>, stride: u32, width: u32, height: u32| {
+        plane
+            .unwrap()
+            .chunks(stride as usize)
+            .take(height as usize)
+            .flat_map(|row| row[..width as usize].to_vec())
+            .collect::<Vec<_>>()
+    };
+    let (width, height) = (frame.width(), frame.height());
+    let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+    let mut pixels = rows(frame.y_plane(), frame.y_stride(), width, height);
+    match frame.format() {
+        PixelFormat::Yuv420p => {
+            pixels.extend(rows(
+                frame.u_plane(),
+                frame.uv_stride(),
+                chroma_width,
+                chroma_height,
+            ));
+            pixels.extend(rows(
+                frame.v_plane(),
+                frame.uv_stride(),
+                chroma_width,
+                chroma_height,
+            ));
+        }
+        PixelFormat::Nv12 => pixels.extend(rows(
+            frame.uv_plane(),
+            frame.uv_stride(),
+            chroma_width * 2,
+            chroma_height,
+        )),
+        PixelFormat::Rgba => panic!("software decoding returns YUV frames"),
+    }
+    (frame.presentation_secs(), pixels)
+}
+
+#[cfg(target_os = "linux")]
+fn idle_worker(
+    path: &std::path::Path,
+    idle: Duration,
+) -> (
+    mpsc::Sender<VideoDecoderMessage>,
+    std::thread::JoinHandle<()>,
+) {
+    let (sender, receiver) = mpsc::channel();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let join = FfmpegDecoder::spawn_idle_test_worker(path.to_path_buf(), receiver, ready_tx, idle);
+    ready_rx.blocking_recv().unwrap().unwrap();
+    (sender, join)
+}
+
+#[cfg(target_os = "linux")]
+fn send_request(
+    sender: &mpsc::Sender<VideoDecoderMessage>,
+    time: f32,
+    exact: bool,
+) -> oneshot::Receiver<DecodedFrame> {
+    let (reply, frame) = oneshot::channel();
+    let mut request = crate::decoder::FrameRequest::new(FRAME_CACHE_SIZE as u32);
+    request.exact = exact.then(ExactFrame::default);
+    sender
+        .send(VideoDecoderMessage::GetFrame(time, request, reply))
+        .unwrap();
+    frame
+}
+
+#[cfg(target_os = "linux")]
+fn request_pixels(
+    sender: &mpsc::Sender<VideoDecoderMessage>,
+    time: f32,
+    exact: bool,
+) -> (Option<f64>, Vec<u8>) {
+    visible_pixels(&send_request(sender, time, exact).blocking_recv().unwrap())
+}
+
+#[cfg(target_os = "linux")]
+fn descriptors_open_on(path: &std::path::Path) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target == path)
+        .count()
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    condition()
+}
+
+/// Every request after an idle release reopens the input like a newly spawned
+/// decoder, and answers with the bytes a decoder that never released gives:
+/// across B-frames, GOP boundaries, backward seeks and exact export requests.
+#[cfg(target_os = "linux")]
+#[test]
+fn idle_decoder_closes_its_input_and_reopens_to_the_same_frames() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("idle.mp4");
+    let reference_path = path.with_file_name("reference.mp4");
+    encode_reordered_h264(&path);
+    std::fs::copy(&path, &reference_path).unwrap();
+    let requests = [
+        (0.0, false),
+        (1.5, false),
+        (1.534, false),
+        (0.4, false),
+        (2.95, true),
+        (1.0, false),
+        (0.1, true),
+        (2.0, false),
+        (2.033, false),
+    ];
+    let playback = (0..90).map(|frame| frame as f32 / 30.0).collect::<Vec<_>>();
+
+    let (reference, reference_join) = idle_worker(&reference_path, Duration::from_secs(3600));
+    let expected = requests.map(|(time, exact)| request_pixels(&reference, time, exact));
+    let expected_playback = playback
+        .iter()
+        .map(|&time| request_pixels(&reference, time, false))
+        .collect::<Vec<_>>();
+
+    let (decoder, join) = idle_worker(&path, Duration::from_millis(100));
+    for ((time, exact), expected) in requests.iter().zip(&expected) {
+        assert!(
+            wait_for(|| descriptors_open_on(&path) == 0),
+            "idle decoder kept its input open"
+        );
+        assert_eq!(
+            &request_pixels(&decoder, *time, *exact),
+            expected,
+            "time {time}"
+        );
+    }
+    assert!(wait_for(|| descriptors_open_on(&path) == 0));
+    for ((time, exact), expected) in requests.iter().zip(&expected) {
+        assert_eq!(
+            &request_pixels(&decoder, *time, *exact),
+            expected,
+            "time {time} after one reopen"
+        );
+    }
+    for (index, (&time, expected)) in playback.iter().zip(&expected_playback).enumerate() {
+        if index == 45 {
+            assert!(wait_for(|| descriptors_open_on(&path) == 0));
+        }
+        assert_eq!(
+            &request_pixels(&decoder, time, false),
+            expected,
+            "playback {time}"
+        );
+    }
+
+    drop((reference, decoder));
+    reference_join.join().unwrap();
+    join.join().unwrap();
+    assert_eq!(descriptors_open_on(&path), 0);
+}
+
+/// A request that cannot reopen the input drops its reply, marks an exact
+/// request failed so export does not take it for a missing frame, and leaves
+/// the worker waiting; one after the input is back decodes as before, and closing
+/// the channel while idle ends the worker.
+#[cfg(target_os = "linux")]
+#[test]
+fn idle_decoder_survives_a_failed_reopen_and_exits_when_dropped() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("idle.mp4");
+    let moved = path.with_file_name("moved.mp4");
+    encode_reordered_h264(&path);
+
+    let (decoder, join) = idle_worker(&path, Duration::from_millis(100));
+    let expected = request_pixels(&decoder, 1.2, false);
+    assert!(wait_for(|| descriptors_open_on(&path) == 0));
+
+    std::fs::rename(&path, &moved).unwrap();
+    assert!(send_request(&decoder, 1.2, false).blocking_recv().is_err());
+    let exact = ExactFrame::default();
+    let (reply, frame) = oneshot::channel();
+    let mut request = crate::decoder::FrameRequest::new(FRAME_CACHE_SIZE as u32);
+    request.exact = Some(exact.clone());
+    decoder
+        .send(VideoDecoderMessage::GetFrame(1.2, request, reply))
+        .unwrap();
+    assert!(frame.blocking_recv().is_err());
+    assert!(exact.failed());
+    std::fs::rename(&moved, &path).unwrap();
+    assert_eq!(request_pixels(&decoder, 1.2, false), expected);
+
+    assert!(wait_for(|| descriptors_open_on(&path) == 0));
+    drop(decoder);
+    assert!(wait_for(|| join.is_finished()), "idle worker did not exit");
+    join.join().unwrap();
+}
