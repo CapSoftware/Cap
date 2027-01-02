@@ -590,7 +590,7 @@ impl Editor {
             return self.block(start.block).insertion_marks(start.offset);
         }
         let mut result: Option<MarkSet> = None;
-        for (index, range) in self.selected_ranges() {
+        for (index, range) in self.selected_ranges_iter() {
             let block = self.block(index);
             if range.is_empty() || !block.kind.takes_marks() {
                 continue;
@@ -601,8 +601,11 @@ impl Editor {
                     continue;
                 }
                 match &mut result {
-                    None => result = Some(run.marks.clone()),
+                    None => result = Some(run.marks),
                     Some(set) => set.intersect(&run.marks),
+                }
+                if result.as_ref().is_some_and(MarkSet::is_empty) {
+                    return MarkSet::new();
                 }
             }
         }
@@ -610,19 +613,21 @@ impl Editor {
     }
 
     pub(crate) fn selected_ranges(&self) -> Vec<(usize, Range<usize>)> {
+        self.selected_ranges_iter().collect()
+    }
+
+    fn selected_ranges_iter(&self) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
         let (start, end) = self.ordered();
-        (start.block..=end.block)
-            .map(|index| {
-                let len = self.block(index).len();
-                let from = if index == start.block {
-                    start.offset
-                } else {
-                    0
-                };
-                let to = if index == end.block { end.offset } else { len };
-                (index, from..to.max(from))
-            })
-            .collect()
+        (start.block..=end.block).map(move |index| {
+            let len = self.block(index).len();
+            let from = if index == start.block {
+                start.offset
+            } else {
+                0
+            };
+            let to = if index == end.block { end.offset } else { len };
+            (index, from..to.max(from))
+        })
     }
 
     pub fn toggle_mark(&mut self, mark: Mark) -> Change {

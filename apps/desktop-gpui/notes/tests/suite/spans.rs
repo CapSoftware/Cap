@@ -158,6 +158,13 @@ fn marks_at_selection_is_intersection() {
 }
 
 #[test]
+fn selection_marks_stay_empty_after_a_gap() {
+    let mut editor = editor("**first**\n\nplain\n\n**last**");
+    select(&mut editor, (2, 4), (0, 0));
+    assert!(editor.marks_at_selection().is_empty());
+}
+
+#[test]
 fn indent_never_exceeds_max_depth() {
     let source: String = (0..=MAX_INDENT)
         .map(|depth| format!("{}- item\n", "    ".repeat(depth as usize)))
