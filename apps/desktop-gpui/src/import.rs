@@ -1507,6 +1507,8 @@ impl SoundStart {
     /// first picture's time is known. Anything beyond is a broken file.
     const LONGEST: f64 = 3600.;
     const LONGEST_HELD: f64 = 60.;
+    /// A distance that is exactly a limit can come out a hair below it.
+    const ROUNDING: f64 = 1e-6;
 
     fn find(
         input: &avformat::context::Input,
@@ -1550,30 +1552,27 @@ impl SoundStart {
         }
     }
 
-    /// Seconds from the first picture to a sound.
     fn distance(&self, sound: &ffmpeg::frame::Audio) -> Option<f64> {
         Some(sound.timestamp()? as f64 * self.audio_time_base - self.video_start?)
     }
 
-    /// Distances come from whole ticks, so half a tick decides at the limits.
-    fn is_gap(&self, seconds: f64) -> bool {
-        seconds >= Self::LATE - self.audio_time_base / 2.
+    fn is_gap(seconds: f64) -> bool {
+        seconds >= Self::LATE - Self::ROUNDING
     }
 
     /// A sound said to start after the last picture has a broken time and
     /// stays as it is.
     fn is_late(&self, distance: f64) -> bool {
-        self.is_gap(distance) && distance < self.picture_length
+        Self::is_gap(distance) && distance < self.picture_length
     }
 
     fn is_early(&self, distance: f64) -> bool {
-        distance <= self.audio_time_base / 2. - Self::EARLY && -distance < self.longest
+        distance <= Self::ROUNDING - Self::EARLY && -distance < self.longest
     }
 }
 
 /// What is left to do before the sound can go on as it comes.
 enum Placement {
-    /// Nothing of the sound has been placed yet.
     First(SoundStart),
     /// Sound before the picture is cut. Holds where the last one ended, for
     /// sounds without a time of their own.
@@ -1739,7 +1738,7 @@ impl ImportAudio {
                     .held
                     .front()
                     .and_then(|next| start.distance(next))
-                    .filter(|next| start.is_late(*next) && start.is_gap(next - end));
+                    .filter(|next| start.is_late(*next) && SoundStart::is_gap(next - end));
                 if start.is_early(distance) || goes_on.is_some() && end <= 0. {
                     self.was_cut = true;
                     self.placement = Placement::Cutting(start, distance);
@@ -3448,7 +3447,6 @@ struct OpusOutput {
     channel_layout: ChannelLayout,
     sample_rate: u32,
     next_pts: i64,
-    /// Bytes still to cut from the front of the sound.
     cut: usize,
     packet: ffmpeg::Packet,
     last_written_dts: Option<i64>,
@@ -3550,7 +3548,6 @@ impl OpusOutput {
         (seconds * f64::from(self.sample_rate)).round() as usize
     }
 
-    /// Leaves out this much of the sound that comes next.
     fn cut_front(&mut self, seconds: f64) {
         self.cut = self.samples_in(seconds) * self.bytes_per_sample;
     }
@@ -4831,7 +4828,7 @@ mod tests {
         };
         assert!(distance(10030) < SoundStart::LATE);
         assert!(start.is_late(distance(10030)) && !start.is_late(distance(10029)));
-        assert!(start.is_gap(distance(10030)) && !start.is_gap(distance(10029)));
+        assert!(SoundStart::is_gap(distance(10030)) && !SoundStart::is_gap(0.0295));
         assert!(start.is_early(distance(9900)) && !start.is_early(distance(9901)));
         assert!(start.is_late(distance(75_000)) && !start.is_late(distance(100_000)));
     }
