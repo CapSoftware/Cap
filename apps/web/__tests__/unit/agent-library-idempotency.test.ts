@@ -1,8 +1,14 @@
 import * as Db from "@cap/database/schema";
 import type { DbClient } from "@cap/web-backend";
+import { Organisation, User } from "@cap/web-domain";
 import type { SQL } from "drizzle-orm";
 import { MySqlDialect, type MySqlTable } from "drizzle-orm/mysql-core";
+import { Effect, Schema } from "effect";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	agentTranscriptMutationIdentity,
+	agentTranscriptRevision,
+} from "@/lib/agent-api";
 
 const mocks = vi.hoisted(() => ({
 	db: vi.fn(),
@@ -158,7 +164,7 @@ function makeDatabase() {
 	return { client, rowsFor };
 }
 
-describe("agent library creation idempotency", () => {
+describe("agent mutation idempotency", () => {
 	let POST: typeof import("@/app/api/v1/[...route]/route").POST;
 	let database: ReturnType<typeof makeDatabase>;
 
@@ -186,6 +192,75 @@ describe("agent library creation idempotency", () => {
 		mocks.role = "owner";
 		mocks.isPro.mockReturnValue(true);
 		mocks.scopes = ["caps:read", "library:write"];
+	});
+
+	it("replays transcript saves across the VTT escaping change without conflating new edits", async () => {
+		const { Database } = await import("@cap/web-backend");
+		const { runAgentMutation } = await import("@/lib/agent-write");
+		const id = "cap_one";
+		const expectedRevision = agentTranscriptRevision("original");
+		const identity = (text: string, revision = expectedRevision) =>
+			agentTranscriptMutationIdentity(id, revision, [
+				{ startMs: 0, endMs: 1000, text },
+			]);
+		let writes = 0;
+		const save = (
+			idempotencyKey: string,
+			input: { request: unknown; legacyRequest?: () => unknown },
+		) =>
+			runAgentMutation({
+				principal: {
+					id: User.UserId.make(mocks.userId),
+					email: "test@example.com",
+					activeOrganizationId: Organisation.OrganisationId.make("org_one"),
+					scopes: new Set(["caps:write"]),
+					tokenId: "token_one",
+					tokenKind: "agent",
+					expiresAt: null,
+				},
+				operation: "replace_transcript",
+				idempotencyKey,
+				...input,
+				requestId: "request_one",
+				decodeReplay: Schema.decodeUnknownSync(Schema.String),
+				execute: async () => ({ state: "success", response: String(++writes) }),
+			}).pipe(
+				Effect.provide(Database.Default),
+				Effect.either,
+				Effect.runPromise,
+			);
+
+		const original = await save("old-transcript", {
+			request: {
+				id,
+				expectedRevision,
+				desiredRevision: agentTranscriptRevision(
+					"WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\nJean Luc & <team>\n",
+				),
+			},
+		});
+		expect(original).toMatchObject({ right: "1" });
+		const text = "Jean\u00a0Luc & <team>";
+		const retry = identity(text);
+		expect(await save("old-transcript", retry)).toEqual(original);
+		expect(
+			await save(
+				"old-transcript",
+				identity(text, agentTranscriptRevision("other")),
+			),
+		).toMatchObject({ left: { code: "IDEMPOTENCY_CONFLICT" } });
+		expect(await save("old-transcript", identity("Changed"))).toMatchObject({
+			left: { code: "IDEMPOTENCY_CONFLICT" },
+		});
+		const current = await save("new-transcript", retry);
+		expect(current).toMatchObject({ right: "2" });
+		expect(await save("new-transcript", identity(text))).toEqual(current);
+		expect(
+			await save("new-transcript", identity("Jean Luc & <team>")),
+		).toMatchObject({
+			left: { code: "IDEMPOTENCY_CONFLICT" },
+		});
+		expect(writes).toBe(2);
 	});
 
 	describe("Loom retries", () => {

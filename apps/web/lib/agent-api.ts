@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import type { VideoMetadata } from "@cap/database/types";
 import type { Agent, Comment, User, Video } from "@cap/web-domain";
+import { escapeVttText } from "./developer-transcript-vtt";
+import {
+	decodeVttText,
+	normalizeTranscriptCueText,
+	timedVttCues,
+} from "./transcript-vtt";
 
 export type AgentCursor = {
 	updatedAt: string;
@@ -99,17 +105,6 @@ export const decodeAgentCursor = (value: string | undefined) => {
 	}
 };
 
-const parseVttTimestamp = (value: string) => {
-	const match = value.trim().match(/^(\d{1,3}):(\d{2}):(\d{2})[.,](\d{3})$/);
-	if (!match) return null;
-	const hours = Number(match[1]);
-	const minutes = Number(match[2]);
-	const seconds = Number(match[3]);
-	const milliseconds = Number(match[4]);
-	if (minutes > 59 || seconds > 59) return null;
-	return ((hours * 60 + minutes) * 60 + seconds) * 1000 + milliseconds;
-};
-
 const stripVttCueTags = (value: string) => {
 	const text: string[] = [];
 	let insideTag = false;
@@ -129,18 +124,8 @@ const stripVttCueTags = (value: string) => {
 	return text.join("");
 };
 
-const parseVttTimingLine = (line: string) => {
-	const match = line.trim().match(/^(.+?)\s*-->\s*(\S+)(?:\s+.*)?$/);
-	if (!match) return null;
-	const startMs = parseVttTimestamp(match[1] ?? "");
-	const endMs = parseVttTimestamp(match[2] ?? "");
-	return startMs !== null && endMs !== null && endMs >= startMs
-		? { startMs, endMs }
-		: null;
-};
-
 const normalizeCueText = (lines: string[]) =>
-	stripVttCueTags(lines.join("\n")).trim();
+	decodeVttText(stripVttCueTags(lines.join("\n")).trim());
 
 export const parseAgentVtt = (
 	vtt: string,
@@ -148,27 +133,8 @@ export const parseAgentVtt = (
 	const lines = vtt.replace(/\r\n?/g, "\n").split("\n");
 	const cues: (typeof Agent.AgentTranscriptCue)["Type"][] = [];
 
-	for (let index = 0; index < lines.length; index++) {
-		const line = lines[index]?.trim() ?? "";
-		const timing = parseVttTimingLine(line);
-		if (!timing) continue;
-
-		const textLines: string[] = [];
-		for (let cueIndex = index + 1; cueIndex < lines.length; cueIndex++) {
-			const cueLine = lines[cueIndex] ?? "";
-			if (!cueLine.trim()) {
-				index = cueIndex;
-				break;
-			}
-			if (parseVttTimingLine(cueLine)) {
-				index = cueIndex - 1;
-				break;
-			}
-			textLines.push(cueLine);
-			if (cueIndex === lines.length - 1) index = cueIndex;
-		}
-
-		const text = normalizeCueText(textLines);
+	for (const { timing, start, end } of timedVttCues(lines)) {
+		const text = normalizeCueText(lines.slice(start, end));
 		if (text) cues.push({ ...timing, text });
 	}
 
@@ -187,8 +153,9 @@ const formatVttTimestamp = (milliseconds: number) => {
 	return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}.${remainder.toString().padStart(3, "0")}`;
 };
 
-export const renderAgentVtt = (
+const formatAgentVtt = (
 	cues: ReadonlyArray<(typeof Agent.AgentTranscriptCue)["Type"]>,
+	formatText: (text: string) => string,
 ) =>
 	[
 		"WEBVTT",
@@ -196,13 +163,35 @@ export const renderAgentVtt = (
 		...cues.flatMap((cue, index) => [
 			String(index + 1),
 			`${formatVttTimestamp(cue.startMs)} --> ${formatVttTimestamp(cue.endMs)}`,
-			cue.text.replace(/\s+/g, " ").trim(),
+			formatText(cue.text),
 			"",
 		]),
 	].join("\n");
 
+export const renderAgentVtt = (
+	cues: ReadonlyArray<(typeof Agent.AgentTranscriptCue)["Type"]>,
+) =>
+	formatAgentVtt(cues, (text) =>
+		escapeVttText(normalizeTranscriptCueText(text)),
+	);
+
 export const agentTranscriptRevision = (vtt: string) =>
 	createHash("sha256").update(vtt, "utf8").digest("hex");
+
+export const agentTranscriptMutationIdentity = (
+	id: string,
+	expectedRevision: string,
+	cues: ReadonlyArray<(typeof Agent.AgentTranscriptCue)["Type"]>,
+) => ({
+	request: { id, expectedRevision, cues },
+	legacyRequest: () => ({
+		id,
+		expectedRevision,
+		desiredRevision: agentTranscriptRevision(
+			formatAgentVtt(cues, (text) => text.replace(/\s+/g, " ").trim()),
+		),
+	}),
+});
 
 export const normalizeAgentMetadata = (metadata: unknown) => {
 	if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {

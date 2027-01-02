@@ -35,6 +35,7 @@ vi.mock("@/lib/ai/provider", () => ({
 		})),
 }));
 
+import { updateVttEntryText } from "@/lib/transcript-vtt";
 import { generateAiWorkflow } from "@/workflows/generate-ai";
 
 const section = {
@@ -82,6 +83,37 @@ describe("long-video AI generation", () => {
 				`WEBVTT\n\n00:00:00.000 --> 00:05:00.000\n${"a".repeat(24000)}\n\n00:05:00.000 --> 00:10:00.000\nI explain the release checklist.\n`,
 			),
 		);
+	});
+
+	it("uses edited caption text in prompts without double decoding", async () => {
+		const vtt = "WEBVTT\n\n1\n00:01.000 --> 00:02.000\nOriginal\n";
+		const text = "R&D <example> &amp; A --> B";
+		mocks.runWorkflowPromise.mockResolvedValue(
+			Option.some(updateVttEntryText(vtt, 1, text).content),
+		);
+		mocks.generateText.mockResolvedValue({
+			text: JSON.stringify({ ...final, chapters: section.chapters }),
+		});
+		await generateAiWorkflow({ videoId: "video-1", userId: "user-1" });
+		expect(mocks.generateText.mock.calls[0]?.[0].prompt).toContain(
+			`[0:01] ${text}`,
+		);
+	});
+
+	it("keeps spoken arrows and the following line at the cue start", async () => {
+		mocks.runWorkflowPromise.mockResolvedValue(
+			Option.some(
+				"WEBVTT\n\n1\n00:10.000 --> 00:15.000\n00:01.000 --> output value\nStill the same cue\n2\n00:16.000 --> 00:17.000\nNext caption\n",
+			),
+		);
+		mocks.generateText.mockResolvedValue({
+			text: JSON.stringify({ ...final, chapters: section.chapters }),
+		});
+		await generateAiWorkflow({ videoId: "video-1", userId: "user-1" });
+		const prompt = mocks.generateText.mock.calls[0]?.[0].prompt;
+		expect(prompt).toContain("[0:10] Still the same cue");
+		expect(prompt).toContain("[0:10] 00:01.000 --> output value");
+		expect(prompt).toContain("[0:16] Next caption");
 	});
 
 	it.each(["invalid JSON", JSON.stringify(final)])(

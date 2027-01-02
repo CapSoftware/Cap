@@ -133,6 +133,9 @@ export const getMcpCap = async (userId: User.UserId, id: string) => {
 	};
 };
 
+const transcriptSearchText = (text: string) =>
+	text.replaceAll("\u00a0", " ").toLowerCase();
+
 export const getMcpCapContext = async (
 	userId: User.UserId,
 	id: string,
@@ -140,7 +143,7 @@ export const getMcpCapContext = async (
 ) => {
 	const row = await getOwnedCap(userId, id);
 	if (!row) return null;
-	const search = query?.trim().toLowerCase();
+	const search = transcriptSearchText(query?.trim() ?? "");
 	if (search && search.length > 80)
 		throw new Error("Query must be 80 characters or less");
 	const spaceRows = await db()
@@ -186,7 +189,9 @@ export const getMcpCapContext = async (
 		}
 	}
 	const matching = search
-		? transcript.filter((cue) => cue.text.toLowerCase().includes(search))
+		? transcript.filter((cue) =>
+				transcriptSearchText(cue.text).includes(search),
+			)
 		: transcript;
 	return {
 		id: row.id,

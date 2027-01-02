@@ -78,6 +78,7 @@ import {
 	agentCapabilities,
 	agentCapComments,
 	agentStatus,
+	agentTranscriptMutationIdentity,
 	agentTranscriptRevision,
 	decodeAgentCursor,
 	encodeAgentCursor,
@@ -233,6 +234,7 @@ import {
 	TOR_EXIT_REFUSAL_MESSAGE,
 } from "@/lib/tor-exit-gate";
 import { transcribeVideo } from "@/lib/transcribe";
+import { normalizeTranscriptCueText } from "@/lib/transcript-vtt";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
@@ -2896,7 +2898,7 @@ const normalizeTranscriptCues = (
 	let previousStartMs = -1;
 	const normalized: (typeof Agent.AgentTranscriptCue)["Type"][] = [];
 	for (const cue of cues) {
-		const text = cue.text.replace(/\s+/g, " ").trim();
+		const text = normalizeTranscriptCueText(cue.text);
 		if (
 			!Number.isSafeInteger(cue.startMs) ||
 			!Number.isSafeInteger(cue.endMs) ||
@@ -8187,11 +8189,11 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							principal,
 							operation: "replace_transcript",
 							idempotencyKey: yield* requestIdempotencyKey,
-							request: {
-								id: path.id,
-								expectedRevision: payload.expectedRevision,
-								desiredRevision,
-							},
+							...agentTranscriptMutationIdentity(
+								path.id,
+								payload.expectedRevision,
+								normalized.cues,
+							),
 							requestId,
 							decodeReplay: Schema.decodeUnknownSync(
 								Agent.AgentTranscriptUpdateResponse,

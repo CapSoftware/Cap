@@ -34,6 +34,7 @@ type IdempotencyInput = {
 	operation: string;
 	key: string;
 	requestHash: string;
+	legacyRequest?: () => unknown;
 	expiresAt: Date;
 };
 
@@ -100,9 +101,13 @@ const acquireIdempotency = async (tx: Transaction, input: IdempotencyInput) => {
 			.where(eq(Db.agentApiIdempotency.id, record.id));
 		return { state: "new" as const, record };
 	}
-	if (record.requestHash !== input.requestHash) {
-		return { state: "conflict" as const };
-	}
+	const matchesRequest =
+		record.requestHash === input.requestHash ||
+		(record.state === "complete" &&
+			input.legacyRequest &&
+			record.requestHash ===
+				agentMutationRequestHash(input.operation, input.legacyRequest()));
+	if (!matchesRequest) return { state: "conflict" as const };
 	if (record.state === "complete") {
 		return { state: "replay" as const, record };
 	}
@@ -205,6 +210,7 @@ export const runAgentMutation = <
 	operation: string;
 	idempotencyKey: string;
 	request: unknown;
+	legacyRequest?: () => unknown;
 	requestId: string;
 	decodeReplay: (value: unknown) => A;
 	execute: (tx: Transaction) => Promise<AgentMutationOutcome<NoInfer<A>>>;
@@ -250,6 +256,7 @@ export const runAgentMutation = <
 					operation: input.operation,
 					key: input.idempotencyKey,
 					requestHash,
+					legacyRequest: input.legacyRequest,
 					expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
 				});
 				if (idempotency.state === "conflict") {

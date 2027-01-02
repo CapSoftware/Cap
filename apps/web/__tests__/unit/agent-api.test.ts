@@ -16,6 +16,7 @@ import {
 	safeDownloadFileName,
 	transcriptTextFromCues,
 } from "@/lib/agent-api";
+import { updateVttEntryText } from "@/lib/transcript-vtt";
 import { makeSyntheticVtt, syntheticAgentCaps } from "../fixtures/agent-caps";
 
 describe("agent API normalization", () => {
@@ -75,6 +76,69 @@ describe("agent API normalization", () => {
 		const rendered = renderAgentVtt(cues);
 		expect(parseAgentVtt(rendered)).toEqual(cues);
 		expect(agentTranscriptRevision(rendered)).toMatch(/^[a-f0-9]{64}$/);
+	});
+
+	it("keeps edited text searchable without treating literal tags as markup", () => {
+		const vtt = "WEBVTT\n\n1\n00:01.000 --> 00:02.000\nOriginal\n";
+		const text = "R&D <b>literal</b> &amp; A --> B";
+		const saved = updateVttEntryText(vtt, 1, text);
+		const cues = parseAgentVtt(saved.content);
+		expect(transcriptTextFromCues(cues)).toBe(text);
+		expect(parseAgentVtt(renderAgentVtt(cues))).toEqual(cues);
+	});
+
+	it("keeps adjacent cue IDs out of speech when editing through the agent", () => {
+		const cues = parseAgentVtt(
+			"WEBVTT\n\n1\n00:01.000 --> 00:02.000\nFirst\n2\n00:03.000 --> 00:04.000 align:start\n2026\n",
+		);
+		expect(cues).toEqual([
+			{ startMs: 1000, endMs: 2000, text: "First" },
+			{ startMs: 3000, endMs: 4000, text: "2026" },
+		]);
+		expect(parseAgentVtt(renderAgentVtt(cues))).toEqual(cues);
+	});
+
+	it.each([
+		["1", "2"],
+		["006", "7"],
+	])("skips empty cue %s before ID %s in an agent edit", (id, next) => {
+		const cues = parseAgentVtt(
+			`WEBVTT\n\n${id}\n00:01.000 --> 00:02.000\n${next}\n00:03.000 --> 00:04.000\nNext\n`,
+		);
+		const edited = cues.map((cue) =>
+			cue.text === "Next" ? { ...cue, text: "Edited" } : cue,
+		);
+		expect(parseAgentVtt(renderAgentVtt(edited))).toEqual([
+			{ startMs: 3000, endMs: 4000, text: "Edited" },
+		]);
+	});
+
+	it.each([
+		["", "2026"],
+		["6\n", "007"],
+	])("preserves numeric speech after label %j on edit", (label, text) => {
+		const cues = parseAgentVtt(
+			`WEBVTT\n\n${label}00:01.000 --> 00:02.000\n${text}\n00:03.000 --> 00:04.000\nNext\n`,
+		);
+		const edited = cues.map((cue) =>
+			cue.startMs === 3000 ? { ...cue, text: "Edited" } : cue,
+		);
+		expect(parseAgentVtt(renderAgentVtt(edited))).toEqual([
+			{ startMs: 1000, endMs: 2000, text },
+			{ startMs: 3000, endMs: 4000, text: "Edited" },
+		]);
+	});
+
+	it("keeps nonbreaking spaces in untouched cues during an agent edit", () => {
+		const cues = parseAgentVtt(
+			"WEBVTT\n\n00:01.000 --> 00:02.000\nJean&nbsp;Luc\n\n00:03.000 --> 00:04.000\nOriginal\n",
+		);
+		const edited = cues.map((cue, index) =>
+			index === 1 ? { ...cue, text: "New\ncaption" } : cue,
+		);
+		expect(
+			parseAgentVtt(renderAgentVtt(edited)).map((cue) => cue.text),
+		).toEqual(["Jean\u00a0Luc", "New caption"]);
 	});
 
 	it("preserves spoken arrows inside cue text and stops only at actual time boundaries", () => {

@@ -100,6 +100,25 @@ describe("hosted MCP data limits", () => {
 		});
 	});
 
+	it.each(["jean luc", "Jean\u00a0Luc"])(
+		"matches both space types for %s without rewriting the captions",
+		async (query) => {
+			databaseState.results = [[ownedRow], []];
+			runPromise.mockResolvedValue(
+				"WEBVTT\n\n00:01.000 --> 00:02.000\nJean&nbsp;Luc\n\n00:03.000 --> 00:04.000\nJean Luc\n\n00:05.000 --> 00:06.000\nJeanette\n",
+			);
+			const context = await getMcpCapContext(
+				User.UserId.make("owner"),
+				"video-1",
+				query,
+			);
+			expect(context?.cues.map((cue) => cue.text)).toEqual([
+				"Jean\u00a0Luc",
+				"Jean Luc",
+			]);
+		},
+	);
+
 	it("reads the transcript as a read-only caller that may use cached text", async () => {
 		databaseState.results = [[ownedRow], []];
 		const getObject = vi.fn(() =>

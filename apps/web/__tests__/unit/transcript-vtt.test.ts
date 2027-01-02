@@ -54,6 +54,16 @@ describe("updateVttEntryText", () => {
 		expect(result.content).not.toContain("across multiple payload lines");
 	});
 
+	it("preserves nonbreaking spaces without double encoding literal entities", () => {
+		const saved = updateVttEntryText(
+			vtt,
+			1,
+			"\u00a0Jean\u00a0Luc &nbsp;\u00a0",
+		);
+		expect(saved.content).toContain("\n&nbsp;Jean&nbsp;Luc &amp;nbsp;&nbsp;\n");
+		expect(normalizeTranscriptCueText(" \u00a0\t")).toBe("");
+	});
+
 	it("leaves the file unchanged when the cue id does not exist", () => {
 		const result = updateVttEntryText(vtt, 99, "Missing caption");
 

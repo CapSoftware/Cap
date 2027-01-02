@@ -36,6 +36,57 @@ describe("transcript numeric captions", () => {
 		]);
 	});
 
+	it("never assigns a spoken number to the next cue as its ID", () => {
+		const input =
+			"WEBVTT\n\n00:01.000 --> 00:02.000\n2026\n00:03.000 --> 00:04.000\nNext\n";
+		expect(parse(input)).toMatchObject([
+			{ id: 1, text: "2026" },
+			{ id: 2, text: "Next" },
+		]);
+		expect(updateVttEntryText(input, 2, "Edited").content).toBe(
+			input.replace("Next", "Edited"),
+		);
+	});
+
+	it("keeps 007 as speech after cue 6 when editing the next cue", () => {
+		const input =
+			"WEBVTT\n\n6\n00:01.000 --> 00:02.000\n007\n00:03.000 --> 00:04.000\nNext\n";
+		expect(parse(input)).toMatchObject([
+			{ id: 6, text: "007" },
+			{ id: 1, text: "Next" },
+		]);
+		expect(updateVttEntryText(input, 1, "Edited").content).toBe(
+			input.replace("Next", "Edited"),
+		);
+	});
+
+	it.each(["007", "07", "7"])("keeps ID %s after empty cue 006", (id) => {
+		const input = `WEBVTT\n\n006\n00:01.000 --> 00:02.000\n${id}\n00:03.000 --> 00:04.000\nNext\n`;
+		expect(parse(input)).toMatchObject([{ id: 7, text: "Next" }]);
+		expect(updateVttEntryText(input, 7, "Edited").content).toBe(
+			input.replace("Next", "Edited"),
+		);
+	});
+
+	it("skips consecutive empty cues without shifting the next edit", () => {
+		const input =
+			"WEBVTT\n\n0\n00:00.000 --> 00:01.000\n1\n00:01.000 --> 00:02.000\n2\n00:02.000 --> 00:03.000\nNext\n";
+		expect(parse(input)).toMatchObject([{ id: 2, text: "Next", startTime: 2 }]);
+		expect(updateVttEntryText(input, 2, "Edited").content).toBe(
+			input.replace("Next", "Edited"),
+		);
+	});
+
+	it("keeps spoken numbers separate from the numbering of adjacent cues", () => {
+		const input =
+			"WEBVTT\n\n1\n00:01.000 --> 00:02.000\n2026\n00:03.000 --> 00:04.000\n2027\n00:05.000 --> 00:06.000\nNext\n";
+		expect(parse(input)).toMatchObject([
+			{ id: 1, text: "2026" },
+			{ id: 2, text: "2027" },
+			{ id: 3, text: "Next" },
+		]);
+	});
+
 	it("keeps the next caption's ID when an earlier cue has no text", () => {
 		const vtt =
 			"WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\n\n2\n00:00:01.000 --> 00:00:02.000\nHello\n";
