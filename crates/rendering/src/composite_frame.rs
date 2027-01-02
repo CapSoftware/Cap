@@ -168,6 +168,39 @@ mod scissor_tests {
     }
 
     #[test]
+    fn only_opaque_stationary_interiors_cover_the_target() {
+        let covered = CompositeVideoFrameUniforms {
+            target_bounds: [-12.0, -12.0, 332.0, 192.0],
+            target_size: [344.0, 204.0],
+            rounding_px: 10.0,
+            ..Default::default()
+        };
+        assert!(covered.covers_target(TARGET));
+        for bounds in [
+            [0.0, 0.0, 320.0, 180.0],
+            [-12.0, -12.0, 332.0, 180.0],
+            [-12.0, -1.0, 332.0, 192.0],
+        ] {
+            let mut card = covered;
+            card.target_bounds = bounds;
+            card.target_size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+            assert!(!card.covers_target(TARGET));
+        }
+        let mut card = covered;
+        card.opacity = 0.99;
+        assert!(!card.covers_target(TARGET));
+        card = covered;
+        card.preserve_source_alpha = 1.0;
+        assert!(!card.covers_target(TARGET));
+        card = covered;
+        card.motion_blur_params[0] = 1.0;
+        assert!(!card.covers_target(TARGET));
+        card = covered;
+        card.rounding_px = 50.0;
+        assert!(!card.covers_target(TARGET));
+    }
+
+    #[test]
     fn composite_bounds_include_the_border_and_shadow_and_clip_to_the_attachment() {
         let mut card = card();
         assert_eq!(card.scissor(TARGET), Some([98, 22, 86, 46]));
@@ -898,6 +931,24 @@ impl ColorGradeUniformParams {
 }
 
 impl CompositeVideoFrameUniforms {
+    pub(crate) fn covers_target(&self, target: wgpu::Extent3d) -> bool {
+        let [left, top, right, bottom] = self.target_bounds;
+        // Stay inside every rounded corner and leave a full derivative quad
+        // for the composite shader's antialiased edge. An exact fit can leak.
+        let inset = self.rounding_px + 2.0;
+        self.opacity == 1.0
+            && self.preserve_source_alpha == 0.0
+            && self.motion_blur_params[0] == 0.0
+            && self.rounding_px >= 0.0
+            && self.corner_radii.iter().all(|r| (0.0..=1.0).contains(r))
+            && self.target_bounds.into_iter().all(f32::is_finite)
+            && self.target_size == [right - left, bottom - top]
+            && left <= -inset
+            && top <= -inset
+            && right >= target.width as f32 + inset
+            && bottom >= target.height as f32 + inset
+    }
+
     pub(crate) fn scissor(&self, target: wgpu::Extent3d) -> Option<[u32; 4]> {
         let [left, top, right, bottom] = self.target_bounds;
         let [width, height] = self.target_size;

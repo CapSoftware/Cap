@@ -99,8 +99,9 @@ fn uniforms_for(
     segment_frames: &DecodedSegmentFrames,
 ) -> ProjectUniforms {
     let cursor = CursorEvents::default();
-    let zoom =
+    let mut zoom =
         ZoomTransformTimeline::from_project(project, &cursor, 3.0, constants.options.screen_size);
+    zoom.ensure_precomputed_until((frame + 1) as f32 / 30.0);
     ProjectUniforms::new(
         constants,
         &std::sync::Arc::new(project.clone()),
@@ -527,6 +528,39 @@ async fn restricted_late_uniforms_fail_before_prepare_or_direct_render_work() {
         }
     }
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn zoom_skips_hidden_blur_and_restores_the_background_on_exit() {
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants(directory.path()).await;
+    let mut project = project();
+    blurred_background(&mut project);
+    project.timeline.as_mut().unwrap().zoom_segments = serde_json::from_value(serde_json::json!([{
+        "start": 0.0, "end": 1.5, "amount": 2.0, "instantAnimation": true,
+        "mode": {"manual": {"x": 0.5, "y": 0.5}}
+    }]))
+    .unwrap();
+    let layers = || {
+        RendererLayers::new_with_options(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+        )
+    };
+    let mut reused = layers();
+    let zoomed = pixels(&render(&constants, &project, &mut reused, 30).await.0);
+    assert!(!reused.background_blur.has_cached_result());
+    assert!(zoomed.chunks_exact(4).all(|p| p == &zoomed[..4]));
+    assert_eq!(zoomed[3], 255);
+
+    let revealed = pixels(&render(&constants, &project, &mut reused, 75).await.0);
+    assert!(reused.background_blur.has_cached_result());
+    assert_ne!(revealed, zoomed);
+    assert_eq!(
+        revealed,
+        pixels(&render(&constants, &project, &mut layers(), 75).await.0)
+    );
 }
 
 #[tokio::test]
