@@ -654,6 +654,39 @@ fn waveform_amplitude(peaks: &[f32], source_time: Option<f64>) -> f64 {
     (1. + clamped / -WAVEFORM_MIN_DB).clamp(0., 1.)
 }
 
+struct WaveformHoldCursor<'a> {
+    remaining: &'a [(f64, f64)],
+    held: f64,
+}
+
+impl<'a> WaveformHoldCursor<'a> {
+    fn new(holds: &'a [(f64, f64)]) -> Self {
+        Self {
+            remaining: holds,
+            held: 0.,
+        }
+    }
+
+    fn source_time_at(
+        &mut self,
+        output_time: f64,
+        segment_start: f64,
+        timescale: f64,
+    ) -> Option<f64> {
+        while let Some((&(start, end), rest)) = self.remaining.split_first() {
+            if output_time >= end {
+                self.held += end - start;
+                self.remaining = rest;
+            } else if output_time > start {
+                return None;
+            } else {
+                break;
+            }
+        }
+        Some(segment_start + (output_time - self.held) * timescale)
+    }
+}
+
 /// `createWaveformPath` (`TL/ClipTrack.tsx:69-127`) in absolute pixels.
 ///
 /// The source builds the path in a 0..1 unit box and lets the 2D context scale
@@ -693,19 +726,10 @@ pub fn waveform_path(geometry: &WaveformGeometry) -> Option<gpui::Path<Pixels>> 
     // `sourceTimeAt` (`TL/ClipTrack.tsx:185-193`): output time back to
     // recording time, or `null` inside a hold -- the mixer renders silence
     // there, so the waveform drops to the baseline.
-    let source_time_at = |output_time: f64| -> Option<f64> {
-        let mut held = 0.;
-        for (start, end) in holds {
-            if output_time >= *end {
-                held += end - start;
-            } else if output_time > *start {
-                return None;
-            } else {
-                break;
-            }
-        }
-        Some(segment_start + (output_time - held) * timescale)
-    };
+    // Keep independent cursors for both increasing sample sequences: subtracting
+    // the step does not necessarily reproduce the previous sample bit for bit.
+    let mut current_holds = WaveformHoldCursor::new(holds);
+    let mut previous_holds = WaveformHoldCursor::new(holds);
 
     let width = f32::from(size.width) as f64;
     let height = f32::from(size.height) as f64;
@@ -738,8 +762,19 @@ pub fn waveform_path(geometry: &WaveformGeometry) -> Option<gpui::Path<Pixels>> 
         let normalized_x = (time - range.0) / duration;
         let prev_time = time - time_step;
         let prev_x = ((prev_time - range.0) / duration).max(0.);
-        let y = 1. - waveform_amplitude(peaks, source_time_at(time));
-        let prev_y = 1. - waveform_amplitude(peaks, source_time_at(prev_time));
+        let (source_time, previous_source_time) = if holds.is_empty() {
+            (
+                Some(segment_start + time * timescale),
+                Some(segment_start + prev_time * timescale),
+            )
+        } else {
+            (
+                current_holds.source_time_at(time, segment_start, timescale),
+                previous_holds.source_time_at(prev_time, segment_start, timescale),
+            )
+        };
+        let y = 1. - waveform_amplitude(peaks, source_time);
+        let prev_y = 1. - waveform_amplitude(peaks, previous_source_time);
         let cp_x1 = prev_x + control_step / 2.;
         let cp_x2 = normalized_x - control_step / 2.;
         builder.cubic_bezier_to(map(normalized_x, y), map(cp_x1, prev_y), map(cp_x2, y));
@@ -6645,6 +6680,55 @@ mod tests {
                 origin: gpui::point(px(10.), px(0.)),
                 size: gpui::size(px(300.), px(44.)),
             },
+        }
+    }
+
+    #[test]
+    fn waveform_hold_cursors_match_rescanning_at_boundaries_and_fractional_samples() {
+        fn reference(holds: &[(f64, f64)], time: f64, start: f64, speed: f64) -> Option<u64> {
+            let mut held = 0.;
+            for &(begin, end) in holds {
+                if time >= end {
+                    held += end - begin;
+                } else if time > begin {
+                    return None;
+                } else {
+                    break;
+                }
+            }
+            Some((start + (time - held) * speed).to_bits())
+        }
+
+        for holds in [
+            vec![],
+            vec![(0., 1.)],
+            vec![(0.1, 0.3), (0.5, 0.9), (0.9, 1.), (4.1, 4.65)],
+        ] {
+            for speed in [0.25, 1., 2., 8.] {
+                for (from, to, samples) in [(0., 8., 800), (3.13, 7.82, 113), (0.9, 1.8, 77)] {
+                    let step = (to - from) / f64::from(samples);
+                    let mut current = WaveformHoldCursor::new(&holds);
+                    let mut previous = WaveformHoldCursor::new(&holds);
+                    for i in 0..=samples {
+                        let time = from + f64::from(i) * step;
+                        for (cursor, at) in [(&mut current, time), (&mut previous, time - step)] {
+                            assert_eq!(
+                                cursor.source_time_at(at, 12.34, speed).map(f64::to_bits),
+                                reference(&holds, at, 12.34, speed),
+                            );
+                        }
+                    }
+                }
+            }
+            let mut cursor = WaveformHoldCursor::new(&holds);
+            for &(begin, end) in &holds {
+                for time in [begin, (begin + end) / 2., end] {
+                    assert_eq!(
+                        cursor.source_time_at(time, 0., 1.).map(f64::to_bits),
+                        reference(&holds, time, 0., 1.),
+                    );
+                }
+            }
         }
     }
 
