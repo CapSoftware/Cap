@@ -199,25 +199,43 @@ fn chunk_spans(len: usize, weak: impl Fn(usize) -> bool) -> Vec<std::ops::Range<
 /// The caption as it should be drawn: with `hide_fillers`, hesitation fillers
 /// leave its words and text, and a filler at either edge no longer holds the
 /// caption on screen. `None` when nothing but fillers is left.
+#[inline]
 pub fn caption_display_segment(
     segment: &CaptionTrackSegment,
     hide_fillers: bool,
 ) -> Option<Cow<'_, CaptionTrackSegment>> {
-    if !hide_fillers
-        || (!segment
-            .words
-            .iter()
-            .any(|word| is_hesitation_filler(&word.text))
-            && !segment.text.split_whitespace().any(is_hesitation_filler))
-    {
+    if !hide_fillers || (segment.words.is_empty() && segment.text.is_empty()) {
         return Some(Cow::Borrowed(segment));
     }
-    let words: Vec<CaptionWord> = segment
+    caption_without_fillers(segment)
+}
+
+fn caption_without_fillers(segment: &CaptionTrackSegment) -> Option<Cow<'_, CaptionTrackSegment>> {
+    let first_filler = segment
         .words
         .iter()
-        .filter(|word| !is_hesitation_filler(&word.text))
-        .cloned()
-        .collect();
+        .position(|word| is_hesitation_filler(&word.text));
+    let words = if let Some(index) = first_filler {
+        let remaining = segment.words[index + 1..]
+            .iter()
+            .filter(|word| !is_hesitation_filler(&word.text));
+        segment.words[..index]
+            .iter()
+            .chain(remaining)
+            .cloned()
+            .collect()
+    } else {
+        let mut text = segment.text.split_whitespace().peekable();
+        for word in &segment.words {
+            if text.next_if_eq(&word.text.as_str()).is_none() {
+                break;
+            }
+        }
+        if !text.any(is_hesitation_filler) {
+            return Some(Cow::Borrowed(segment));
+        }
+        segment.words.clone()
+    };
     let text_follows_words = segment
         .text
         .split_whitespace()
@@ -238,11 +256,7 @@ pub fn caption_display_segment(
     let mut start = segment.start;
     let mut end = segment.end;
     if let (Some(first), Some(last)) = (words.first(), words.last()) {
-        if segment
-            .words
-            .first()
-            .is_some_and(|word| is_hesitation_filler(&word.text))
-        {
+        if first_filler == Some(0) {
             start = start.max(f64::from(first.start));
         }
         if segment
@@ -258,7 +272,13 @@ pub fn caption_display_segment(
         end,
         text,
         words,
-        ..segment.clone()
+        id: segment.id.clone(),
+        fade_duration_override: segment.fade_duration_override,
+        linger_duration_override: segment.linger_duration_override,
+        position_override: segment.position_override.clone(),
+        color_override: segment.color_override.clone(),
+        background_color_override: segment.background_color_override.clone(),
+        font_size_override: segment.font_size_override,
     }))
 }
 
@@ -564,6 +584,39 @@ mod tests {
         let fillers = track("Um, uh.", &[("Um,", 1.0, 1.4), ("uh.", 1.5, 1.9)]);
         assert!(caption_display_segment(&fillers, true).is_none());
         assert!(caption_display_segment(&fillers, false).is_some());
+    }
+
+    #[test]
+    fn display_keeps_timing_and_style_when_only_the_edit_has_a_filler() {
+        let mut segment = track("we um ship", &[("we", 1.0, 1.5), ("ship", 1.6, 2.0)]);
+        segment.start = 0.5;
+        segment.end = 2.5;
+        segment.linger_duration_override = Some(0.2);
+        segment.position_override = Some("bottom".into());
+        segment.color_override = Some("#ffffff".into());
+        segment.background_color_override = Some("#000000".into());
+
+        let shown = caption_display_segment(&segment, true).unwrap();
+        let mut expected = segment.clone();
+        expected.text = "we ship".into();
+        assert_eq!(
+            serde_json::to_value(shown.as_ref()).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn display_checks_edited_tokens_past_the_last_timed_word() {
+        let mut segment = track("we ship today", &[("we", 1.0, 1.5), ("ship", 1.6, 2.0)]);
+        assert!(matches!(
+            caption_display_segment(&segment, true),
+            Some(Cow::Borrowed(_))
+        ));
+        segment.text = "we ship uh".into();
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!(shown.text, "we ship");
+        assert_eq!(shown.words.len(), 2);
+        assert_eq!(shown.end, 2.0);
     }
 
     #[test]
