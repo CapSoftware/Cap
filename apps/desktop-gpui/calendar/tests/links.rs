@@ -774,3 +774,15 @@ fn provider_slugs_are_stable_and_serde_compatible() {
     let unknown: Provider = serde_json::from_str("\"some-future-provider\"").unwrap();
     assert_eq!(unknown, Provider::Other);
 }
+
+#[test]
+fn reads_a_teams_desktop_join_link_in_an_invitation() {
+    let link = event_meeting_link(&[], None,
+        Some("Join: msteams://teams.microsoft.com/l/meetup-join/19%3ameeting_app%40thread.v2/0?context=abc"), None).unwrap();
+    assert_eq!(link.provider, Provider::Teams);
+    assert_eq!(link.meeting_id.as_deref(), Some("19:meeting_app@thread.v2"));
+    assert_eq!(
+        link.url,
+        "https://teams.microsoft.com/l/meetup-join/19%3ameeting_app%40thread.v2/0?context=abc"
+    );
+}
