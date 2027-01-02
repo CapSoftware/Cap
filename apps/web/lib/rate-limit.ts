@@ -24,9 +24,11 @@ export function firewallRequestHeaders(source: Headers): Headers {
  *
  * Each `ruleId` should also exist as a Rate Limit rule in the Vercel Firewall
  * dashboard with a `@vercel/firewall` condition matching the id. When the
- * firewall answers (allowed, limited or blocked) its decision is final. When it
- * cannot answer (non-production, rule not configured, missing client address
- * or any firewall error) the request is counted against a fixed-window limit
+ * firewall answers on Vercel (allowed, limited or blocked) its decision is final.
+ * Self-hosted ingress may return 403 for the Vercel-only endpoint, which the SDK
+ * treats as a block. Off Vercel, or when the firewall cannot answer (non-production,
+ * rule not configured, missing client address or any firewall error), the request
+ * is counted against a fixed-window limit
  * kept in this process (`FALLBACK_RATE_LIMITS`). That fallback is per instance,
  * so it is a backstop, not a replacement for the dashboard rule.
  *
@@ -112,7 +114,9 @@ async function checkFirewallRateLimit(
 	headersList: Headers,
 	key: string | undefined,
 ): Promise<boolean | undefined> {
-	if (process.env.NODE_ENV !== "production") return undefined;
+	if (process.env.NODE_ENV !== "production" || process.env.VERCEL !== "1") {
+		return undefined;
+	}
 
 	try {
 		const request = new Request("https://cap.so/api/rate-limit", {
@@ -193,9 +197,9 @@ export const RATE_LIMIT_IDS = {
 	AGENT_AUTHORIZATION: "rl_agent_authorization",
 	AGENT_UNLOCK: "rl_agent_unlock",
 	AGENT_LOOM_IMPORT: "rl_loom_import_per_user",
-	/** Email OTP verification attempts (brute-force guard). Suggested: 20 / 10m per key (email). */
+	/** Email OTP verification attempts (brute-force guard). Suggested: 20 / 10m per email and per network. */
 	AUTH_OTP_VERIFY: "rl_auth_otp_verify",
-	/** Email OTP / magic-link send (mailbomb + token-reseed guard). Suggested: 10 / 10m per key (email). */
+	/** Email OTP / magic-link send (mailbomb + token-reseed guard). Suggested: 10 / 10m per email and per network. */
 	AUTH_OTP_SEND: "rl_auth_otp_send",
 	/** Unauthed Loom download/convert (ffmpeg + memory DoS). Suggested: 10 / 1m per IP. */
 	LOOM_DOWNLOAD: "rl_loom_download",
@@ -248,6 +252,8 @@ export const RATE_LIMIT_IDS = {
 	/** Card update links opened from failed payment emails and the past due banner, per user. Suggested: 20 / 10m per key (user). */
 	CARD_UPDATE: "rl_card_update",
 	CHECKOUT: "rl_checkout",
+	/** Cap Pro gift links opened per IP, and claims per user. Suggested: 30 / 10m per key. */
+	PRO_GIFT: "rl_pro_gift",
 	/** Password attempts per video or collection and viewer, keyed like PASSWORD_PER_RESOURCE. Suggested: 1 / 1h per key. */
 	PASSWORD_PER_VIEWER: "rl_video_password_per_viewer",
 	/** Comments, replies and reactions per author. Suggested: 60 / 1m per key (user). */
@@ -341,6 +347,7 @@ const FALLBACK_RATE_LIMITS: Record<string, FallbackRateLimit> = {
 	[RATE_LIMIT_IDS.SEAT_REQUEST]: { limit: 10, windowMs: 60 * MINUTE_MS },
 	[RATE_LIMIT_IDS.CARD_UPDATE]: { limit: 20, windowMs: 10 * MINUTE_MS },
 	[RATE_LIMIT_IDS.CHECKOUT]: { limit: 20, windowMs: 10 * MINUTE_MS },
+	[RATE_LIMIT_IDS.PRO_GIFT]: { limit: 30, windowMs: 10 * MINUTE_MS },
 	[RATE_LIMIT_IDS.PASSWORD_PER_VIEWER]: {
 		limit: 1,
 		windowMs: 60 * MINUTE_MS,

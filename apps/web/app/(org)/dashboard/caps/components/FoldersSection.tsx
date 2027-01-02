@@ -260,5 +260,3 @@ export const FoldersSection = ({
 		</section>
 	);
 };
-
-export default FoldersSection;

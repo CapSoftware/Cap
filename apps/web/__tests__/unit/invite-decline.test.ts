@@ -131,7 +131,11 @@ describe("POST /api/invite/decline", () => {
 			email: "attacker@example.com",
 		});
 		mockDb.for.mockResolvedValueOnce([
-			{ id: "invite-1", invitedEmail: "invitee@example.com" },
+			{
+				id: "invite-1",
+				invitedEmail: "invitee@example.com",
+				status: "pending",
+			},
 		]);
 
 		const response = await POST(makeRequest({ inviteId: "invite-1" }));
@@ -152,6 +156,7 @@ describe("POST /api/invite/decline", () => {
 				id: "invite-1",
 				invitedEmail: "invitee@example.com",
 				organizationId: "org-1",
+				status: "pending",
 			},
 		]);
 		mockDb.limit.mockReturnValueOnce(mockDb);
@@ -162,5 +167,30 @@ describe("POST /api/invite/decline", () => {
 		expect(await response.json()).toEqual({ success: true });
 		expect(mockDb.delete).toHaveBeenCalledTimes(1);
 		expect(mockDb.transaction).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps the membership when the invite was already accepted through SSO", async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "invitee@example.com",
+			activeOrganizationId: "org-1",
+			defaultOrgId: "org-1",
+		});
+		mockDb.for
+			.mockResolvedValueOnce([
+				{
+					id: "invite-1",
+					invitedEmail: "invitee@example.com",
+					organizationId: "org-1",
+					status: "accepted",
+				},
+			])
+			.mockResolvedValueOnce([{ id: "member-1", hasProSeat: false }]);
+		mockDb.limit.mockReturnValueOnce(mockDb);
+
+		const response = await POST(makeRequest({ inviteId: "invite-1" }));
+
+		expect(response.status).toBe(404);
+		expect(mockDb.delete).not.toHaveBeenCalled();
 	});
 });

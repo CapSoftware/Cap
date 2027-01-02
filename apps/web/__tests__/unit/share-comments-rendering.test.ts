@@ -5,6 +5,7 @@ import {
 	createElement,
 	Profiler,
 	type ProfilerOnRenderCallback,
+	type ReactElement,
 	type ReactNode,
 	useOptimistic,
 	useState,
@@ -14,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlaybackProvider } from "@/app/s/[videoId]/_components/playback/PlaybackContext";
 import { Comments } from "@/app/s/[videoId]/_components/tabs/Activity/Comments";
 import type { CommentType } from "@/app/s/[videoId]/Share";
+import { PublicEnvContext } from "@/utils/public-env";
 
 const mocks = vi.hoisted(() => ({
 	user: { id: "viewer", name: "Viewer", imageUrl: null },
@@ -35,7 +37,9 @@ vi.mock("next/navigation", () => ({
 	useSearchParams: () => mocks.params,
 }));
 vi.mock("next/dynamic", () => ({ default: () => () => null }));
-vi.mock("sonner", () => ({ toast: { error: mocks.showError } }));
+vi.mock("@/components/lazy-toast", () => ({
+	toast: { error: mocks.showError },
+}));
 vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_WEB_URL: "http://localhost:3000" },
 }));
@@ -139,6 +143,19 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
+const publicEnv = {
+	webUrl: "https://cap.so",
+	googleAuthAvailable: false,
+	googleOneTapClientId: null,
+	workosAuthAvailable: false,
+	oidcAuthAvailable: false,
+	oidcName: "SSO",
+};
+
+function withPublicEnv(node: ReactElement) {
+	return createElement(PublicEnvContext, { value: publicEnv }, node);
+}
+
 async function render(onSeek = seek, disabled = false) {
 	await act(async () => {
 		const props = {
@@ -159,7 +176,7 @@ async function render(onSeek = seek, disabled = false) {
 				}),
 			),
 		};
-		root.render(createElement(PlaybackProvider, props));
+		root.render(withPublicEnv(createElement(PlaybackProvider, props)));
 	});
 }
 
@@ -332,6 +349,39 @@ describe("share comments rendering", () => {
 		expect(updatedSeek).toHaveBeenCalledWith(12);
 	});
 
+	it("brings a sent reply into view once it is in the list", async () => {
+		comments = discussion(30);
+		await render();
+		await reply("root-0");
+		await type(row("root-0").querySelector("textarea"), "Thanks");
+		const scrolledTo: string[] = [];
+		Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+			configurable: true,
+			value(this: HTMLElement) {
+				scrolledTo.push(this.id);
+			},
+		});
+		success.mockImplementationOnce((saved: CommentType) => {
+			comments = [...comments, saved];
+		});
+		await click(button("Reply"));
+		await render();
+		expect(scrolledTo).toEqual(["comment-saved"]);
+		await render();
+		expect(scrolledTo).toEqual(["comment-saved"]);
+	});
+
+	it("saves no video time on a share that cannot seek", async () => {
+		comments = discussion(1);
+		await render(null as never);
+		await reply("root-0");
+		await type(row("root-0").querySelector("textarea"), "On a screenshot");
+		await click(button("Reply"));
+		expect(mocks.post).toHaveBeenCalledWith(
+			expect.objectContaining({ content: "On a screenshot", timestamp: null }),
+		);
+	});
+
 	it("refreshes replies after optimistic additions, settlement and deletion", async () => {
 		comments = discussion(2);
 		await render();
@@ -363,6 +413,13 @@ describe("share comments rendering", () => {
 		comments = comments.filter((entry) => entry.id !== "saved");
 		await render();
 		expect(container.querySelector("#comment-saved")).toBeNull();
+	});
+
+	it("offers reply only once a comment is saved", async () => {
+		comments = [...discussion(1), { ...comment("pending"), sending: true }];
+		await render();
+		expect(row("pending").querySelector('[title="Reply"]')).toBeNull();
+		expect(row("root-0").querySelector('[title="Reply"]')).not.toBeNull();
 	});
 
 	it("offers delete only once your comment is saved, and says so when deleting fails", async () => {
@@ -466,7 +523,9 @@ describe("share comments rendering", () => {
 					commentsDisabled: false,
 				});
 			}
-			await act(async () => root.render(createElement(LiveComments)));
+			await act(async () =>
+				root.render(withPublicEnv(createElement(LiveComments))),
+			);
 			const input = container.querySelector("textarea");
 			if (!input) throw new Error("Missing comment editor");
 			await type(input, "Unsent draft");

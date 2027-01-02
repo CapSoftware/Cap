@@ -32,6 +32,7 @@ export function WelcomePage() {
 
 	const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
 		e.preventDefault();
+		if (!firstName.trim()) return;
 		welcomeMutation.mutate({ firstName, lastName });
 	};
 
@@ -64,7 +65,7 @@ export function WelcomePage() {
 				<div className="w-full h-px bg-gray-4" />
 				<Button
 					spinner={welcomeMutation.isPending}
-					disabled={!firstName || welcomeMutation.isPending}
+					disabled={!firstName.trim() || welcomeMutation.isPending}
 					type="submit"
 					variant="dark"
 					className="mx-auto w-full"

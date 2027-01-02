@@ -8,6 +8,7 @@ export type ServerSecretPurpose =
 	| "developer-upload-token"
 	| "edit-transcript"
 	| "email-change-code"
+	| "email-unsubscribe"
 	| "google-drive-state"
 	| "meeting-ask-boundary"
 	| "mobile-email-code"

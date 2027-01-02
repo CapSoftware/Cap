@@ -158,6 +158,7 @@ export function DashboardSearch({
 	const router = useRouter();
 	const pathname = usePathname();
 	const { activeOrganization, spacesData, user } = useDashboardContext();
+	const activeOrganizationId = activeOrganization?.organization.id;
 	const { platform } = useDetectPlatform();
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
@@ -169,7 +170,6 @@ export function DashboardSearch({
 	const lastSearchRef = useRef<Promise<void>>(Promise.resolve());
 	const videoCacheRef = useRef(new Map<string, DashboardSearchResults>());
 	const shortcutKey = platform === "macos" ? "⌘K" : "Ctrl K";
-	const organizationId = activeOrganization?.organization.id;
 
 	const currentMember = activeOrganization?.members.find(
 		(member) => member.userId === user.id,
@@ -332,6 +332,11 @@ export function DashboardSearch({
 		return () => window.cancelAnimationFrame(animationFrame);
 	}, [open]);
 
+	// Caps can change while the dialog is closed.
+	useEffect(() => {
+		if (!open) videoCacheRef.current.clear();
+	}, [open]);
+
 	useEffect(() => {
 		if (!open || !canSearchVideos) {
 			requestIdRef.current += 1;
@@ -340,7 +345,7 @@ export function DashboardSearch({
 			return;
 		}
 
-		const cacheKey = `${organizationId}:${normalizedQuery}`;
+		const cacheKey = `${activeOrganizationId}:${normalizedQuery}`;
 		const cachedResults = videoCacheRef.current.get(cacheKey);
 		if (cachedResults) {
 			requestIdRef.current += 1;
@@ -360,7 +365,7 @@ export function DashboardSearch({
 			if (requestIdRef.current !== requestId) return;
 			lastSearchRef.current = searchDashboardVideos(
 				normalizedQuery,
-				organizationId,
+				activeOrganizationId,
 			)
 				.then((results) => {
 					if (requestIdRef.current !== requestId) return;
@@ -386,7 +391,7 @@ export function DashboardSearch({
 			requestIdRef.current += 1;
 			window.clearTimeout(timeout);
 		};
-	}, [canSearchVideos, normalizedQuery, open, organizationId]);
+	}, [activeOrganizationId, canSearchVideos, normalizedQuery, open]);
 
 	const navigateTo = (href: string) => {
 		setOpen(false);
