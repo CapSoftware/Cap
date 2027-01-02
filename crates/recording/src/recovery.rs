@@ -1019,14 +1019,7 @@ impl RecoveryManager {
                 }
             }
         }
-        info.fragments.sort_by_key(|path| {
-            let path = if path.extension().is_some_and(|extension| extension == "tmp") {
-                path.with_extension("")
-            } else {
-                path.clone()
-            };
-            Self::m4s_fragment_index(&path)
-        });
+        Self::sort_studio_fragments(&mut info.fragments);
         info.init_segment = Some(init);
         info
     }
@@ -1606,6 +1599,16 @@ impl RecoveryManager {
                 metadata.is_file() && metadata.len() >= MIN_VALID_FRAGMENT_SIZE
             })
             && tail_is_complete(path).unwrap_or(false)
+    }
+
+    fn sort_studio_fragments(fragments: &mut [PathBuf]) {
+        fragments.sort_by_cached_key(|path| {
+            if path.extension().is_some_and(|extension| extension == "tmp") {
+                Self::m4s_fragment_index(&path.with_extension(""))
+            } else {
+                Self::m4s_fragment_index(path)
+            }
+        });
     }
 
     fn m4s_fragment_index(path: &Path) -> Option<u64> {
@@ -12649,6 +12652,34 @@ mod timed_fragment_tests {
         partial.extend(&boxed(b"mdat", &[0; 60])[..24]);
         std::fs::write(&path, partial).unwrap();
         (path, complete)
+    }
+
+    #[test]
+    fn studio_fragment_sort_preserves_numeric_order_and_stable_ties() {
+        let mut fragments = [
+            "segment_1000.m4s",
+            "segment_007.m4s.tmp",
+            "missing-index.m4s",
+            "segment_010.m4s",
+            "segment_7.m4s",
+            "segment_bad.m4s.tmp",
+            "segment_002.m4s.tmp",
+        ]
+        .map(PathBuf::from);
+        RecoveryManager::sort_studio_fragments(&mut fragments);
+        assert_eq!(
+            fragments,
+            [
+                "missing-index.m4s",
+                "segment_bad.m4s.tmp",
+                "segment_002.m4s.tmp",
+                "segment_007.m4s.tmp",
+                "segment_7.m4s",
+                "segment_010.m4s",
+                "segment_1000.m4s",
+            ]
+            .map(PathBuf::from)
+        );
     }
 
     #[test]
