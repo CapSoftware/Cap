@@ -980,6 +980,13 @@ async fn saved_copies_keep_the_source_extension_unless_the_template_names_one() 
         (screenshot(), "{date}.", "{date}..png"),
         (screenshot(), "", ""),
         (screenshot(), "archive/", "archive/"),
+        (screenshot(), "archive.png/...", "archive.png/....png"),
+        (screenshot(), "archive.png\\...", "archive.png\\....png"),
+        (
+            screenshot(),
+            "archive.png/capture",
+            "archive.png/capture.png",
+        ),
         (screenshot(), "{window}.png", "{window}.png"),
         (screenshot(), "{window}.jpeg", "{window}.jpeg"),
         (screenshot(), "{window}.png.", "{window}.png."),
