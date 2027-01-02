@@ -99,20 +99,31 @@ function readTrackRanges(bytes: Uint8Array, contentStart: number) {
 
 export async function readMp4Presentation(file: Blob, signal?: AbortSignal) {
 	let remaining = 1024;
+	let windowStart = 0;
+	let headerBytes: Uint8Array = new Uint8Array();
 	for (let offset = 0; offset < file.size; ) {
 		signal?.throwIfAborted();
 		if (--remaining < 0) throw unreadable();
-		const header = readBoxHeader(
-			new Uint8Array(await file.slice(offset, offset + 16).arrayBuffer()),
-			0,
-		);
+		if (Math.min(offset + 16, file.size) > windowStart + headerBytes.length) {
+			windowStart = offset;
+			headerBytes = new Uint8Array(
+				await file.slice(offset, offset + 4096).arrayBuffer(),
+			);
+			signal?.throwIfAborted();
+		}
+		const start = offset - windowStart;
+		const header = readBoxHeader(headerBytes, start);
 		const size = header.size || file.size - offset;
 		if (size < header.header || size > file.size - offset) throw unreadable();
 		if (header.type === "moov") {
 			if (size > 64 * 1024 * 1024) throw unreadable();
-			const bytes = new Uint8Array(
-				await file.slice(offset, offset + size).arrayBuffer(),
-			);
+			const bytes =
+				start + size <= headerBytes.length
+					? headerBytes.subarray(start, start + size)
+					: new Uint8Array(
+							await file.slice(offset, offset + size).arrayBuffer(),
+						);
+			signal?.throwIfAborted();
 			return readTrackRanges(bytes, header.header);
 		}
 		offset += size;
