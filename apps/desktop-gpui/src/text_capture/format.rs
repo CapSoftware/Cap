@@ -134,10 +134,11 @@ pub fn format_lines(lines: &[TextLine], keep_line_breaks: bool) -> String {
     if rows.is_empty() {
         return String::new();
     }
+    let pitches = line_pitches(&rows);
     let mut paragraphs: Vec<Vec<&Row>> = vec![vec![&rows[0]]];
     for pair in rows.windows(2) {
         let (previous, next) = (&pair[0], &pair[1]);
-        if starts_paragraph(previous, next, &rows) {
+        if starts_paragraph(previous, next, &pitches) {
             paragraphs.push(Vec::new());
         }
         if let Some(paragraph) = paragraphs.last_mut() {
@@ -265,25 +266,29 @@ fn pair_em(previous: &Row, next: &Row) -> f32 {
     .max(f32::EPSILON)
 }
 
-/// The line spacing of text this size: the tightest centre-to-centre step
-/// between neighbouring same-size rows of a similar size, so tightly set
-/// footnotes do not set the spacing body text is judged by.
-fn line_pitch_near(rows: &[Row], em: f32) -> Option<f32> {
-    rows.windows(2)
+struct LinePitch {
+    step: f32,
+    em: f32,
+}
+
+fn line_pitches(rows: &[Row]) -> Vec<LinePitch> {
+    let mut pitches: Vec<_> = rows
+        .windows(2)
         .filter(|pair| same_size(&pair[0], &pair[1]))
-        .filter(|pair| {
-            let size = pair_em(&pair[0], &pair[1]);
-            size.max(em) / size.min(em).max(f32::EPSILON) <= 1.3
+        .map(|pair| LinePitch {
+            step: pair[1].center - pair[0].center,
+            em: pair_em(&pair[0], &pair[1]),
         })
-        .map(|pair| pair[1].center - pair[0].center)
-        .filter(|pitch| *pitch > 0.)
-        .min_by(f32::total_cmp)
+        .filter(|pitch| pitch.step > 0.)
+        .collect();
+    pitches.sort_unstable_by(|a, b| a.step.total_cmp(&b.step));
+    pitches
 }
 
 /// A paragraph starts at a change of text size (a heading), at a step clearly
 /// wider than the text's line spacing or wider than 2.2 ems outright, or at a
 /// line that starts more than 2 ems right of the one above (an indent).
-fn starts_paragraph(previous: &Row, next: &Row, rows: &[Row]) -> bool {
+fn starts_paragraph(previous: &Row, next: &Row, pitches: &[LinePitch]) -> bool {
     if !same_size(previous, next) {
         return true;
     }
@@ -291,8 +296,11 @@ fn starts_paragraph(previous: &Row, next: &Row, rows: &[Row]) -> bool {
     let pitch = next.center - previous.center;
     let indent = next.left - previous.left;
     pitch > em * 2.2
-        || line_pitch_near(rows, em).is_some_and(|line| pitch > line * 1.35)
         || indent > em * 2.
+        || pitches
+            .iter()
+            .take_while(|line| pitch > line.step * 1.35)
+            .any(|line| line.em.max(em) / line.em.min(em).max(f32::EPSILON) <= 1.3)
 }
 
 fn join_line(mut joined: String, line: &str) -> String {
