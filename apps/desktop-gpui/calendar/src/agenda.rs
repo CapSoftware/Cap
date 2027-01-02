@@ -243,15 +243,18 @@ impl Agenda {
     }
 
     pub fn next(&self, now: DateTime<Utc>) -> Option<&CalendarEvent> {
-        self.timed().find(|e| e.start > now)
+        let first = self.events.partition_point(|e| e.start <= now);
+        self.events[first..].iter().find(|e| !e.all_day)
     }
 
     pub fn upcoming(&self, now: DateTime<Utc>, horizon: Duration) -> Vec<&CalendarEvent> {
         let until = now
             .checked_add_signed(horizon)
             .unwrap_or(DateTime::<Utc>::MAX_UTC);
-        self.timed()
-            .filter(|e| effective_end(e) > now && e.start < until)
+        let end = self.events.partition_point(|e| e.start < until);
+        self.events[..end]
+            .iter()
+            .filter(|e| !e.all_day && effective_end(e) > now)
             .collect()
     }
 
