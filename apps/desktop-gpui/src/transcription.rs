@@ -3467,10 +3467,8 @@ pub fn write_caption_edit_to_source(
 /// are rewritten, so the caption keeps its timing and the words its other
 /// pieces show.
 ///
-/// `base` is the source caption as it was when the field edit began: while
-/// the edited caption (or piece) has as many words as it had then, its words
-/// keep the timings they had then, so deleting a word and typing it back
-/// leaves every word where it was.
+/// `base` is the source caption when the field edit began, so deleting a word
+/// and typing it back leaves every word where it was.
 pub fn write_caption_text_edit_to_source(
     project: &mut ProjectConfiguration,
     index: usize,
@@ -3601,13 +3599,10 @@ fn write_caption_piece_text(
     true
 }
 
-/// Puts `text` in place of the words `piece` shows. Same word count as
-/// `base_words` (the piece when the field edit began) keeps those timings,
-/// same count as now keeps these; otherwise the words are spread inside the
-/// piece, so every
-/// typed word shows where it was typed. The caller never passes text with
-/// no words, so the piece never drops out of the track mid-edit and moves
-/// the edit onto the next caption.
+/// Puts `text` in place of the words `piece` shows. A new word count spreads
+/// the words inside the piece, so every typed word shows where it was typed.
+/// The caller never passes text with no words, so the piece never drops out
+/// of the track mid-edit and moves the edit onto the next caption.
 fn replace_caption_piece_words(
     source: &mut CaptionSegment,
     piece: &cap_project::CaptionPiece,

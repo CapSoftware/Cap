@@ -3796,6 +3796,21 @@ impl EditorWindow {
             self.canvas_mouse_up(window, cx);
             self.end_timeline_gesture(window, cx);
         }
+        let open_caption = match self.field_editing {
+            Some(crate::editor_panels::FieldKey::CaptionText(index)) => Some(index),
+            _ => None,
+        };
+        let words_of = |caption: Option<cap_project::CaptionSegment>| {
+            caption.map(|caption| {
+                caption
+                    .words
+                    .into_iter()
+                    .map(|word| (word.text, word.start.to_bits(), word.end.to_bits()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let open_words_before =
+            words_of(open_caption.and_then(|index| self.source_caption_of_track(index)));
         let landed = landing.land(&mut self.project);
         self.history.amend_all(|entry| {
             landing.land(entry);
@@ -3803,10 +3818,13 @@ impl EditorWindow {
         let Some(moved_cuts) = landed else {
             return;
         };
-        // A caption field still open keeps refined timings, not the ones it
-        // opened with.
-        if let Some(crate::editor_panels::FieldKey::CaptionText(index)) = self.field_editing {
-            self.caption_text_base = self.source_caption_of_track(index);
+        // A caption field still open on a caption the refinement retimed
+        // keeps the refined timings from here on.
+        if let Some(index) = open_caption {
+            let after = self.source_caption_of_track(index);
+            if words_of(after.clone()) != open_words_before {
+                self.caption_text_base = after;
+            }
         }
         self.caption_sync_signature = self.caption_projection_signature();
         self.transcript.dirty = true;
