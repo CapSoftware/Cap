@@ -359,6 +359,34 @@ fn keys_are_classed_and_placed_across_the_keyboard() {
 }
 
 #[test]
+fn key_pan_matches_the_staggered_keyboard_rows() {
+    for (first, row) in [
+        (0.5, "Escape F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12"),
+        (
+            0.5,
+            "Grave Key1 Key2 Key3 Key4 Key5 Key6 Key7 Key8 Key9 Key0 Minus Equal Backspace",
+        ),
+        (
+            0.5,
+            "Tab Q W E R T Y U I O P LeftBracket RightBracket BackSlash",
+        ),
+        (
+            0.75,
+            "CapsLock A S D F G H J K L Semicolon Apostrophe Enter",
+        ),
+        (1.25, "LShift Z X C V B N M Comma Dot Slash RShift"),
+    ] {
+        for (index, code) in row.split_whitespace().enumerate() {
+            let column = first + index as f32;
+            assert_eq!(key_pan(code), (column / 14.0 - 0.5) * 0.7, "{code}");
+        }
+    }
+    for code in ["", "a", "Key00", "F01", "Numpad1", "é"] {
+        assert_eq!(key_pan(code), 0.0, "{code}");
+    }
+}
+
+#[test]
 fn muted_clips_stay_silent_and_clip_volume_carries_over() {
     let mut project = project(cut_and_sped_timeline(), true, true);
     project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(0.0, 10.0)];
