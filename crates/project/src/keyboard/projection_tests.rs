@@ -14,16 +14,16 @@ fn baseline_clip<'a>(
     ordered: &[&'a KeyPressEvent],
     start: f64,
     end: f64,
-) -> Vec<(&'a KeyPressEvent, bool)> {
-    let mut modifiers: Vec<&KeyPressEvent> = Vec::new();
+) -> Vec<(&'a KeyPressEvent, bool, usize)> {
+    let mut modifiers: Vec<(usize, &KeyPressEvent)> = Vec::new();
     let mut presses = Vec::new();
-    for &event in ordered {
+    for (index, &event) in ordered.iter().enumerate() {
         let source = event.time_ms / 1000.0;
         if source < start {
             if is_modifier_key(&event.key) {
-                modifiers.retain(|key| key.key != event.key);
+                modifiers.retain(|(_, key)| key.key != event.key);
                 if event.down {
-                    modifiers.push(event);
+                    modifiers.push((index, event));
                 }
             }
             continue;
@@ -32,9 +32,13 @@ fn baseline_clip<'a>(
             break;
         }
         if presses.is_empty() {
-            presses.extend(modifiers.drain(..).map(|event| (event, true)));
+            presses.extend(
+                modifiers
+                    .drain(..)
+                    .map(|(index, event)| (event, true, index)),
+            );
         }
-        presses.push((event, false));
+        presses.push((event, false, index));
     }
     presses
 }
@@ -58,18 +62,18 @@ fn indexed_clip_preserves_modifier_order_and_boundaries() {
     assert_eq!(
         selected,
         vec![
-            (&events.presses[2], true),
-            (&events.presses[5], false),
-            (&events.presses[6], false),
-            (&events.presses[7], false),
+            (&events.presses[2], true, 2),
+            (&events.presses[5], false, 5),
+            (&events.presses[6], false, 6),
+            (&events.presses[7], false, 7),
         ]
     );
     let selected: Vec<_> = index.for_clip(0.15, 0.2).collect();
     assert!(selected.is_empty());
     let selected: Vec<_> = index.for_clip(0.2, 0.3).collect();
-    assert_eq!(selected[0], (&events.presses[0], true));
-    assert_eq!(selected[1], (&events.presses[1], true));
-    assert_eq!(selected.last().unwrap(), &(&events.presses[4], false));
+    assert_eq!(selected[0], (&events.presses[0], true, 0));
+    assert_eq!(selected[1], (&events.presses[1], true, 1));
+    assert_eq!(selected.last().unwrap(), &(&events.presses[4], false, 4));
 }
 
 #[test]
