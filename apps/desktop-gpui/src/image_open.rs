@@ -267,6 +267,14 @@ fn is_heif(bytes: &[u8]) -> bool {
         )
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn demultiply_heif(pixels: &mut [u8]) {
+    // Bound the second pass when a transparent pixel follows a long opaque prefix.
+    for block in pixels.chunks_mut(4096) {
+        cap_gpui_kernels::screenshot::demultiply(block);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod heif {
     use std::ffi::c_void;
@@ -489,14 +497,7 @@ mod heif {
             );
         }
         drop(context);
-        for pixel in pixels.chunks_exact_mut(4) {
-            let alpha = u16::from(pixel[3]);
-            if alpha != 0 && alpha != 255 {
-                for channel in &mut pixel[..3] {
-                    *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-                }
-            }
-        }
+        super::demultiply_heif(&mut pixels);
         image::RgbaImage::from_raw(w, h, pixels)
             .ok_or_else(|| OpenError::Undecodable("bad buffer".into()))
     }
@@ -565,6 +566,76 @@ fn finish(bundle: PathBuf, then: Then, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reference_heif_alpha(pixels: &mut [u8]) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            if alpha != 0 && alpha != 255 {
+                for channel in &mut pixel[..3] {
+                    *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn heif_alpha_matches_core_graphics_cleanup_for_every_channel_and_alpha() {
+        let mut pixels = Vec::new();
+        for alpha in 0..=255 {
+            for value in 0..=255 {
+                pixels.extend_from_slice(&[value, 255 - value, value, alpha]);
+            }
+        }
+        let mut expected = pixels.clone();
+        reference_heif_alpha(&mut expected);
+        demultiply_heif(&mut pixels);
+        assert!(pixels == expected);
+    }
+
+    #[test]
+    fn heif_alpha_handles_transparency_at_block_boundaries_and_in_the_tail() {
+        let mut pixels = [21, 42, 63, 255].repeat(3073);
+        for index in [1023, 1024, 3072] {
+            pixels[4 * index + 3] = 127;
+        }
+        let mut expected = pixels.clone();
+        reference_heif_alpha(&mut expected);
+        demultiply_heif(&mut pixels);
+        assert_eq!(pixels, expected);
+    }
+
+    #[test]
+    #[ignore = "manual HEIF alpha benchmark"]
+    fn benchmark_heif_alpha() {
+        let mut pixels = [0, 0, 0, 255].repeat(3840 * 2160);
+        time_heif_alpha("opaque", &mut pixels);
+        *pixels.last_mut().unwrap() = 0;
+        time_heif_alpha("transparent last pixel", &mut pixels);
+        for alpha in pixels.iter_mut().skip(3).step_by(4) {
+            *alpha = 128;
+        }
+        time_heif_alpha("translucent", &mut pixels);
+    }
+
+    fn time_heif_alpha(label: &str, pixels: &mut [u8]) {
+        let mut times = [Vec::with_capacity(21), Vec::with_capacity(21)];
+        for i in 0..21 {
+            for j in [i % 2, 1 - i % 2] {
+                let start = std::time::Instant::now();
+                let data = std::hint::black_box(&mut *pixels);
+                if j == 0 {
+                    reference_heif_alpha(data);
+                } else {
+                    demultiply_heif(data);
+                }
+                times[j].push(start.elapsed().as_micros());
+            }
+        }
+        for samples in &mut times {
+            samples.sort_unstable();
+        }
+        eprintln!("HEIF {label} {} vs {} us", times[0][10], times[1][10]);
+    }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
