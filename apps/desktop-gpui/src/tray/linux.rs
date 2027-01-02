@@ -73,12 +73,11 @@ fn status_icons(png: &[u8]) -> Vec<StatusIcon> {
         tracing::warn!("could not decode a tray icon");
         return Vec::new();
     };
+    let image = image.into_rgba8();
     ICON_SIZES
         .iter()
         .filter_map(|&size| {
-            let scaled = image
-                .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
-                .into_rgba8();
+            let scaled = cap_gpui_kernels::thumbnail::resize_lanczos3(&image, size, size);
             StatusIcon::from_rgba(size, size, scaled.as_raw()).ok()
         })
         .collect()
@@ -1089,6 +1088,37 @@ pub fn menu_snapshot(cx: &App) -> Vec<Entry> {
 mod tests {
     use super::*;
     use global_hotkey::hotkey::{Code, Modifiers};
+
+    #[test]
+    fn every_tray_pixmap_matches_the_lanczos_reference() {
+        for state in [IconState::Idle, IconState::Recording, IconState::Paused] {
+            let png = icon_png(state);
+            let image = image::load_from_memory(png).unwrap();
+            let expected = ICON_SIZES.map(|size| {
+                let scaled = image
+                    .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+                    .into_rgba8();
+                StatusIcon::from_rgba(size, size, scaled.as_raw()).unwrap()
+            });
+            assert_eq!(status_icons(png), expected);
+        }
+        assert!(status_icons(b"broken").is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual Linux tray startup benchmark"]
+    fn benchmark_tray_pixmaps() {
+        let mut samples = [0; 11];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let icons = [IconState::Idle, IconState::Recording, IconState::Paused]
+                .map(|state| status_icons(icon_png(state)));
+            *sample = start.elapsed().as_micros();
+            assert!(icons.iter().all(|set| set.len() == ICON_SIZES.len()));
+        }
+        samples.sort_unstable();
+        eprintln!("tray pixmaps {} us", samples[5]);
+    }
 
     #[test]
     fn recording_controls_stay_with_the_original_registration() {
