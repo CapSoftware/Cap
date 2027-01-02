@@ -8,13 +8,14 @@ fn project() -> ProjectConfiguration {
         timeline: Some(
         serde_json::from_value(serde_json::json!({
             "segments": [
-                {"recordingClip": 0, "start": 2.0, "end": 14.0, "timescale": 1.5},
-                {"recordingClip": 1, "start": 1.0, "end": 10.0, "timescale": 0.5},
-                {"recordingClip": 0, "start": 0.0, "end": 4.0, "timescale": 1.0}
+                {"recordingSegment": 0, "start": 2.0, "end": 6.5, "timescale": 1.5},
+                {"recordingSegment": 0, "start": 7.5, "end": 15.0, "timescale": 1.5},
+                {"recordingSegment": 1, "start": 1.0, "end": 10.0, "timescale": 0.5},
+                {"recordingSegment": 0, "start": 0.0, "end": 4.0, "timescale": 1.0}
             ],
             "transitions": [
-                {"segmentIndex": 0, "type": "cross-fade", "duration": 0.6},
-                {"segmentIndex": 1, "type": "fade-through-black", "duration": 0.4}
+                {"segmentIndex": 2, "type": "cross-fade", "duration": 0.6},
+                {"segmentIndex": 3, "type": "fade-through-black", "duration": 0.4}
             ],
             "zoomSegments": [
                 {"start": 0.0, "end": 6.0, "amount": 2.0, "mode": "auto"},

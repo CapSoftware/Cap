@@ -979,6 +979,7 @@ fn cursor_events_across_cut(
     segment: &ZoomSegment,
     recording_clip: Option<u32>,
     cursor_events: &CursorEvents,
+    moves_time_ordered: bool,
 ) -> Option<(CursorEvents, f64, f64)> {
     // A zoom ending exactly at a cut maps its end into the incoming range, so
     // the span starting there still counts as a cut even though it adds no time.
@@ -1028,12 +1029,50 @@ fn cursor_events_across_cut(
         .map(|range| range.1)
         .fold(f64::NEG_INFINITY, f64::max)
         / 1000.0;
-    let finite_moves = cursor_events
-        .moves
-        .iter()
-        .filter(|event| event.x.is_finite() && event.y.is_finite() && event.time_ms.is_finite());
+    Some((
+        CursorEvents {
+            moves: moves_in_kept_ranges(&cursor_events.moves, moves_time_ordered, &ranges),
+            clicks: Vec::new(),
+        },
+        recording_start,
+        recording_end,
+    ))
+}
+
+fn moves_in_kept_ranges(
+    moves: &[cap_project::CursorMoveEvent],
+    moves_time_ordered: bool,
+    ranges: &[(f64, f64, bool)],
+) -> Vec<cap_project::CursorMoveEvent> {
+    let finite = |event: &&cap_project::CursorMoveEvent| {
+        event.x.is_finite() && event.y.is_finite() && event.time_ms.is_finite()
+    };
     // The cursor shown when a kept range starts is the last position at or
     // before it, even if that move was cut out.
+    if moves_time_ordered
+        && ranges.iter().all(|&(start, end, _)| {
+            start.is_finite() && end.is_finite() && start.is_sign_positive() && start <= end
+        })
+        && ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+    {
+        let mut selected = Vec::new();
+        for &(start_ms, end_ms, closed) in ranges {
+            let (prior, after) = moves.split_at(moves.partition_point(|m| m.time_ms <= start_ms));
+            let count =
+                after.partition_point(|m| m.time_ms < end_ms || closed && m.time_ms == end_ms);
+            selected.reserve(count + 1);
+            if let Some(previous) = prior.iter().rev().find(finite) {
+                selected.push(cap_project::CursorMoveEvent {
+                    time_ms: start_ms,
+                    ..previous.clone()
+                });
+            }
+            selected.extend(after[..count].iter().filter(finite).cloned());
+        }
+        return selected;
+    }
+
+    let finite_moves = moves.iter().filter(finite);
     let carried = ranges.iter().filter_map(|&(start_ms, ..)| {
         finite_moves
             .clone()
@@ -1056,14 +1095,7 @@ fn cursor_events_across_cut(
         .chain(carried)
         .collect();
     moves.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
-    Some((
-        CursorEvents {
-            moves,
-            clicks: Vec::new(),
-        },
-        recording_start,
-        recording_end,
-    ))
+    moves
 }
 
 /// One precomputed step. Sample times are implicit: `samples[i]` is the state
@@ -1490,9 +1522,11 @@ impl ZoomTransformTimeline {
         let moves_time_ordered = zoom_segments
             .iter()
             .any(|segment| matches!(segment.mode, ZoomMode::Auto))
-            && cursor_events
-                .moves
-                .is_sorted_by(|a, b| a.time_ms <= b.time_ms);
+            && cursor_events.moves.is_sorted_by(|a, b| {
+                // The scan prefers +0.0 over a later -0.0 when carrying a move across a cut.
+                a.time_ms < b.time_ms
+                    || (a.time_ms == b.time_ms && a.time_ms.total_cmp(&b.time_ms).is_le())
+            });
 
         let time_map = if zoom_segments.is_empty() {
             Vec::new()
@@ -1517,8 +1551,13 @@ impl ZoomTransformTimeline {
                         prefer_outgoing,
                     )
                     .max(recording_start);
-                    let cut =
-                        cursor_events_across_cut(&time_map, segment, recording_clip, cursor_events);
+                    let cut = cursor_events_across_cut(
+                        &time_map,
+                        segment,
+                        recording_clip,
+                        cursor_events,
+                        moves_time_ordered,
+                    );
                     let (events, recording_start, recording_end) = match &cut {
                         Some((events, start, end)) => (events, *start, *end),
                         None => (cursor_events, recording_start, recording_end),
@@ -4099,7 +4138,11 @@ mod tests {
         );
     }
 
-    fn benchmark_project(duration_secs: f64, zoom_count: usize) -> ProjectConfiguration {
+    fn benchmark_project(
+        duration_secs: f64,
+        zoom_count: usize,
+        cuts: Option<(usize, f64)>,
+    ) -> ProjectConfiguration {
         let spacing = duration_secs / zoom_count as f64;
         let zoom_segments = (0..zoom_count)
             .map(|i| {
@@ -4108,19 +4151,24 @@ mod tests {
             })
             .collect();
         let mut project = project_with_crop_styles(zoom_segments, Vec::new());
-        if let Some(timeline) = project.timeline.as_mut() {
-            timeline.segments.push(TimelineSegment {
-                recording_clip: 0,
-                timescale: 1.0,
-                start: 0.0,
-                end: duration_secs,
-                name: None,
-                speed_audio_mode: None,
-                volume: None,
-                hide_cursor: None,
-                voice_eq: None,
-            });
+        let timeline = project.timeline.as_mut().unwrap();
+        let clip = |start, end| TimelineSegment {
+            start,
+            end,
+            timescale: 1.0,
+            ..Default::default()
+        };
+        let mut start = 0.0;
+        let mut removed = 0.0;
+        if let Some((stride, gap)) = cuts {
+            for zoom in timeline.zoom_segments.iter().step_by(stride) {
+                let cut = (zoom.start + zoom.end) * 0.5 + removed;
+                timeline.segments.push(clip(start, cut));
+                start = cut + gap;
+                removed += gap;
+            }
         }
+        timeline.segments.push(clip(start, duration_secs + removed));
         project
     }
 
@@ -4526,13 +4574,22 @@ mod tests {
         };
 
         println!(
-            "| recording | auto zooms | playhead | build p50 | precompute p50 | rebuild p50 | rebuild p95 | samples hash |"
+            "| timeline | auto zooms | cuts inside zooms | gap per cut | playhead | build p50 | precompute p50 | rebuild p50 | rebuild p95 | samples hash |"
         );
-        println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
-        for (minutes, zoom_count) in [(10.0, 20), (30.0, 60), (60.0, 120)] {
+        println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
+        for (minutes, zoom_count, cuts) in [
+            (10.0, 20, None),
+            (30.0, 60, None),
+            (60.0, 120, None),
+            (60.0, 120, Some((5, 0.5))),
+            (10.0, 20, Some((1, 120.0))),
+        ] {
             let duration_secs = minutes * 60.0;
-            let project = benchmark_project(duration_secs, zoom_count);
-            let cursor = benchmark_cursor(duration_secs);
+            let project = benchmark_project(duration_secs, zoom_count, cuts);
+            let clips = &project.timeline.as_ref().unwrap().segments;
+            let gap = cuts.map_or(0.0, |(_, gap)| gap);
+            let cuts = clips.len() - 1;
+            let cursor = benchmark_cursor(clips.last().unwrap().end);
             for playhead_fraction in [0.5, 1.0] {
                 let playhead = (duration_secs * playhead_fraction) as f32;
                 let mut build_times = Vec::with_capacity(RUNS);
@@ -4562,7 +4619,7 @@ mod tests {
                 }
                 std::hint::black_box(checksum);
                 println!(
-                    "| {minutes} min | {zoom_count} | {:.0}% | {:.3} ms | {:.3} ms | {:.3} ms | {:.3} ms | {hash:016x} |",
+                    "| {minutes} min | {zoom_count} | {cuts} | {gap} s | {:.0}% | {:.3} ms | {:.3} ms | {:.3} ms | {:.3} ms | {hash:016x} |",
                     playhead_fraction * 100.0,
                     percentile(&mut build_times, 0.5),
                     percentile(&mut precompute_times, 0.5),
@@ -4571,6 +4628,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ordered_cut_moves_match_full_scan_at_shared_and_excluded_boundaries() {
+        let moves = [
+            move_event(f64::NEG_INFINITY, 0.0, 0.0),
+            move_event(500.0, 0.1, 0.1),
+            move_event(500.0, 0.2, 0.2),
+            move_event(500.0, f64::NAN, 0.3),
+            move_event(1000.0, 0.4, 0.4),
+            move_event(1000.0, 0.5, 0.5),
+            move_event(1500.0, -1.0, -1.0),
+            move_event(2000.0, 0.6, f64::INFINITY),
+            move_event(2500.0, 0.7, 0.7),
+            move_event(2500.0, 0.8, 0.8),
+        ];
+        let cut = [(500.0, 1000.0, false), (2000.0, 2500.0, true)];
+        assert_eq!(
+            moves_in_kept_ranges(&moves, true, &cut),
+            [
+                move_event(500.0, 0.2, 0.2),
+                move_event(2000.0, -1.0, -1.0),
+                move_event(2500.0, 0.7, 0.7),
+                move_event(2500.0, 0.8, 0.8),
+            ]
+        );
+        for ranges in [
+            cut,
+            [(0.0, 1000.0, true), (1000.0, 2500.0, false)],
+            [(0.0, 1000.0, true), (1000.0, 1000.0, false)],
+            [(0.0, 2000.0, false), (500.0, 2500.0, true)],
+            [(2000.0, 2500.0, true), (0.0, 1000.0, false)],
+        ] {
+            assert_eq!(
+                moves_in_kept_ranges(&moves, true, &ranges),
+                moves_in_kept_ranges(&moves, false, &ranges),
+                "{ranges:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cut_carry_prefers_positive_zero_over_a_later_negative_zero() {
+        let build = |moves| {
+            cut_zoom_timeline(
+                auto_segment(0.5, 7.5, 2.0),
+                &[(0.0, 4.0), (10.0, 14.0)],
+                moves,
+            )
+        };
+        assert_samples_identical(
+            &build(vec![move_event(0.0, 0.2, 0.2)]),
+            &build(vec![move_event(0.0, 0.2, 0.2), move_event(-0.0, 0.8, 0.8)]),
+        );
     }
 
     #[test]
