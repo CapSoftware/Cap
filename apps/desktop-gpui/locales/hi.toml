@@ -1728,7 +1728,6 @@ recording_studio = "Studio टेस्ट रिकॉर्ड हो रह�
 starting = "डायग्नोस्टिक शुरू हो रहा है..."
 
 [dialog]
-no_microphone_body = "इस रिकॉर्डिंग में आपकी आवाज़ शामिल नहीं होगी।"
 open_recording_failed = "यह रिकॉर्डिंग नहीं खुल सकी: {error}"
 
 [dialog.capture]

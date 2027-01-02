@@ -1728,7 +1728,6 @@ recording_studio = "正在录制 Studio 测试..."
 starting = "正在启动诊断..."
 
 [dialog]
-no_microphone_body = "此录制将不包含你的声音。"
 open_recording_failed = "无法打开此录制：{error}"
 
 [dialog.capture]

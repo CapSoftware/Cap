@@ -1728,7 +1728,6 @@ recording_studio = "Studioテストを録画中..."
 starting = "診断を開始中..."
 
 [dialog]
-no_microphone_body = "この録画にはあなたの声は入りません。"
 open_recording_failed = "この録画を開けませんでした：{error}"
 
 [dialog.capture]
