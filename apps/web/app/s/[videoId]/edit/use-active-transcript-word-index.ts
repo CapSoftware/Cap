@@ -23,9 +23,19 @@ export function useActiveTranscriptWordIndex(
 
 		let boundVideo: HTMLVideoElement | null = null;
 		let detachVideoListeners: (() => void) | null = null;
+		let observedParent: HTMLElement | null | undefined;
 
 		const attachVideoListeners = () => {
-			const video = videoRef.current;
+			const video = videoRef.current?.isConnected ? videoRef.current : null;
+			const parent = video?.parentElement ?? null;
+			if (parent !== observedParent) {
+				if (observedParent !== undefined) videoObserver.disconnect();
+				videoObserver.observe(parent ?? document.body, {
+					childList: true,
+					subtree: parent === null,
+				});
+				observedParent = parent;
+			}
 			if (video === boundVideo) return;
 
 			detachVideoListeners?.();
@@ -98,10 +108,6 @@ export function useActiveTranscriptWordIndex(
 		};
 
 		const videoObserver = new MutationObserver(attachVideoListeners);
-		videoObserver.observe(document.body, {
-			childList: true,
-			subtree: true,
-		});
 		attachVideoListeners();
 
 		return () => {
