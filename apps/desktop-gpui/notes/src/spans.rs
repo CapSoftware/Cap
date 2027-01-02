@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::model::{Block, Mark, Span};
@@ -85,6 +86,13 @@ impl FromIterator<Mark> for MarkSet {
 }
 
 pub(crate) fn normalize_spans(text: &str, spans: &mut Vec<Span>) {
+    if !has_unknown_marks(spans) && known_spans_are_normalized(text, spans) {
+        return;
+    }
+    repair_spans(text, spans);
+}
+
+fn repair_spans(text: &str, spans: &mut Vec<Span>) {
     for span in spans.iter_mut() {
         let start = floor_char(text, span.range.start);
         let end = floor_char(text, span.range.end);
@@ -133,14 +141,50 @@ pub(crate) fn normalize_spans(text: &str, spans: &mut Vec<Span>) {
 }
 
 pub(crate) fn is_normalized(text: &str, spans: &[Span]) -> bool {
-    let mut copy = spans.to_vec();
-    normalize_spans(text, &mut copy);
-    copy == spans
-        && spans.iter().all(|span| {
-            span.range.end <= text.len()
-                && text.is_char_boundary(span.range.start)
-                && text.is_char_boundary(span.range.end)
-        })
+    if !has_unknown_marks(spans) {
+        return known_spans_are_normalized(text, spans);
+    }
+    // Unknown marks sort by serialized JSON but merge by value. Signed zeros can compare equal across distinct sort groups.
+    let mut repaired = spans.to_vec();
+    repair_spans(text, &mut repaired);
+    repaired == spans
+}
+
+fn has_unknown_marks(spans: &[Span]) -> bool {
+    spans
+        .iter()
+        .any(|span| matches!(span.mark, Mark::Unknown { .. }))
+}
+
+fn known_spans_are_normalized(text: &str, spans: &[Span]) -> bool {
+    let mut ends = HashMap::new();
+    let mut previous = None;
+    let mut exclusive_end = 0;
+    for span in spans {
+        let start = span.range.start;
+        let end = span.range.end;
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return false;
+        }
+        let key = (start, end, &span.mark);
+        if previous.is_some_and(|last| last > key) {
+            return false;
+        }
+        previous = Some(key);
+        if span.mark.is_exclusive() {
+            if start < exclusive_end {
+                return false;
+            }
+            exclusive_end = end;
+        }
+        if ends
+            .insert(&span.mark, end)
+            .is_some_and(|last| last >= start)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn map_delete(p: usize, range: &Range<usize>) -> usize {
