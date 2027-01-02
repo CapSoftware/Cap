@@ -2901,6 +2901,7 @@ link = "Enlace para compartir"
 
 [editor.export.done]
 copy_file = "Copiar al portapapeles"
+duplicate_file = "Copiar archivo"
 copy_link = "Copiar enlace"
 file_copied = "Copiado"
 instant_hint = "Usa el modo Instant en tu próxima grabación si quieres un enlace en cuanto te detengas."
@@ -2909,6 +2910,7 @@ open_file = "Abrir archivo"
 open_link = "Abrir enlace"
 retry_copy = "Reintentar copia"
 reuploaded = "Tu última edición está lista en el mismo enlace"
+saved_copy = "Copia guardada como {name}"
 uploaded = "Tu Cap se subió correctamente"
 
 [editor.export.enhance]

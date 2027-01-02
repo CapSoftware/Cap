@@ -2903,6 +2903,7 @@ link = { text = "Shareable link", context = "Export destination." }
 
 [editor.export.done]
 copy_file = "Copy to clipboard"
+duplicate_file = "Save a copy"
 copy_link = "Copy link"
 file_copied = "Copied"
 instant_hint = "Use Instant mode for your next recording if you want a link the moment you stop."
@@ -2911,6 +2912,7 @@ open_file = "Open file"
 open_link = "Open link"
 retry_copy = "Retry copy"
 reuploaded = "Your latest edit is ready at the same link"
+saved_copy = { text = "Saved a copy as {name}", context = "{name} is the new file's name, for example Demo copy.mp4." }
 uploaded = "Your Cap has been uploaded successfully"
 
 [editor.export.enhance]

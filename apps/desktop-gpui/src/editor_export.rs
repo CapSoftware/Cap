@@ -422,6 +422,7 @@ pub struct ExportUi {
     pub rendered: u32,
     pub total_frames: u32,
     pub output_path: Option<PathBuf>,
+    copied_file: Option<PathBuf>,
     pub error: Option<String>,
     pub cancel: Arc<AtomicBool>,
     pub export_task: Option<gpui::Task<()>>,
@@ -591,6 +592,7 @@ impl ExportUi {
             rendered: 0,
             total_frames: 0,
             output_path: None,
+            copied_file: None,
             error: None,
             cancel: Arc::new(AtomicBool::new(false)),
             export_task: None,
@@ -1460,6 +1462,7 @@ impl EditorWindow {
         ui.rendered = 0;
         ui.total_frames = 0;
         ui.output_path = None;
+        ui.copied_file = None;
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2136,6 +2139,44 @@ impl EditorWindow {
                         format_estimate_range([size, size], false)
                     )),
             )
+    }
+
+    /// Runs in the `Copying` phase so closing the panel, starting another
+    /// export and installing an update all wait for the copy to finish.
+    fn duplicate_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ui) = self
+            .export
+            .as_mut()
+            .filter(|ui| ui.phase == ExportPhase::Done)
+        else {
+            return;
+        };
+        let Some(source) = ui.output_path.clone() else {
+            return;
+        };
+        ui.phase = ExportPhase::Copying;
+        ui.copied_file = None;
+        ui.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { library::duplicate_file(&source) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if let Some(ui) = this.export.as_mut() {
+                    ui.phase = ExportPhase::Done;
+                    match result {
+                        Ok(path) => ui.copied_file = Some(path),
+                        Err(error) => ui.error = Some(error),
+                    }
+                }
+                cx.notify();
+                this.finish_requested_export_close(window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn retry_clipboard_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4278,7 +4319,7 @@ impl EditorWindow {
             Some(ui.upload_progress.clamp(0.0, 1.0))
         } else if ui.phase == ExportPhase::Done {
             Some(1.0)
-        } else if ui.total_frames == 0 {
+        } else if ui.phase == ExportPhase::Copying || ui.total_frames == 0 {
             None
         } else {
             Some(ui.rendered as f32 / ui.total_frames as f32)
@@ -4330,6 +4371,7 @@ impl EditorWindow {
         // A dark scrim in both themes, so the card reads as raised over the
         // page rather than the page fading to white.
         let wash = gpui::hsla(0., 0., 0., if theme.is_dark() { 0.55 } else { 0.32 });
+        let cancellable = ui.phase.is_busy() && ui.phase != ExportPhase::Copying;
 
         // Everything sits on one raised card, the popovers' surface.
         let card = div()
@@ -4417,7 +4459,20 @@ impl EditorWindow {
                         .child(error),
                 )
             })
-            .when(ui.phase.is_busy(), |this| {
+            .when_some(
+                ui.copied_file.as_ref().and_then(|path| path.file_name()),
+                |this, name| {
+                    this.child(
+                        div()
+                            .max_w(px(360.))
+                            .text_size(px(12.))
+                            .text_color(Hsla::from(editor.text_2))
+                            .text_center()
+                            .child(tr::editor::export::done::saved_copy(name.to_string_lossy())),
+                    )
+                },
+            )
+            .when(cancellable, |this| {
                 this.child(
                     ui::Button::editor(
                         &theme,
@@ -4560,6 +4615,15 @@ impl EditorWindow {
                                         })),
                                 )
                             })
+                        })
+                        .when(file_done && !tracks && !retry, |this| {
+                            this.child(
+                                button("export-duplicate-file", false)
+                                    .label(tr::editor::export::done::duplicate_file())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.duplicate_output(window, cx);
+                                    })),
+                            )
                         })
                         .when(link_done, |this| {
                             let copied = ui.copy_link_pressed;
