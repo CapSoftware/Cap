@@ -18,6 +18,8 @@ export interface VideoMetadata {
 		importPriority?: "customer" | "bulk";
 		mediaDispatch?: {
 			attemptId: string;
+			// The last attempt that failed. It can no longer finish.
+			endedAttemptId?: string;
 			videoId?: string;
 			state: "accepted" | "rejected" | "uncertain";
 			jobId?: string;

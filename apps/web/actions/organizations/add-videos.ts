@@ -10,7 +10,7 @@ import {
 	videos,
 } from "@cap/database/schema";
 import type { Organisation, Video } from "@cap/web-domain";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, inArray, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 
 export async function addVideosToOrganization(
@@ -132,7 +132,7 @@ export async function addVideosToOrganization(
 		return {
 			success: false,
 			error:
-				error instanceof Error
+				error instanceof Error && !(error instanceof DrizzleQueryError)
 					? error.message
 					: "Failed to add videos to organization",
 		};

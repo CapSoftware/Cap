@@ -39,6 +39,8 @@ export const PasswordOverlay: React.FC<PasswordOverlayProps> = ({
 		},
 	});
 
+	const canSubmit = !verifyPassword.isPending && Boolean(password.trim());
+
 	return (
 		<Dialog open={isOpen}>
 			<DialogContent className="w-[95vw] max-w-sm p-4 sm:p-6 md:p-8 sm:max-w-md">
@@ -69,6 +71,11 @@ export const PasswordOverlay: React.FC<PasswordOverlayProps> = ({
 								type="password"
 								value={password}
 								onChange={(e) => setPassword(e.target.value)}
+								// An iframe sandboxed without `allow-forms` can't submit a form.
+								onKeyDown={(e) => {
+									if (e.repeat || e.nativeEvent.isComposing) return;
+									if (e.key === "Enter" && canSubmit) verifyPassword.mutate();
+								}}
 								placeholder="Enter password"
 								className="w-full"
 								autoFocus
@@ -80,7 +87,7 @@ export const PasswordOverlay: React.FC<PasswordOverlayProps> = ({
 							size="lg"
 							className="w-full"
 							spinner={verifyPassword.isPending}
-							disabled={verifyPassword.isPending || !password.trim()}
+							disabled={!canSubmit}
 							onClick={() => verifyPassword.mutate()}
 						>
 							{verifyPassword.isPending ? "Verifying..." : "Access Video"}

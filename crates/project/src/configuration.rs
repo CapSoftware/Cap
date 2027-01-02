@@ -22,7 +22,7 @@ mod style_resolution_tests;
 
 pub use markers::{PlacedMarker, TimelineMarker};
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AspectRatio {
     #[default]
