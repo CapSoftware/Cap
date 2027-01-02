@@ -9,7 +9,7 @@
 //! *applied*, so a preset written by a newer Tauri build with fields this
 //! build has never heard of survives every rename/reorder untouched.
 
-use cap_project::ProjectConfiguration;
+use cap_project::{CaptionSettings, CaptionsData, ProjectConfiguration};
 use serde_json::{Map, Value, json};
 
 use crate::store::{set_store_setting, store_section};
@@ -147,23 +147,46 @@ pub fn default_project_config(current: &ProjectConfiguration) -> ProjectConfigur
 /// Presets store styling without recording cuts, caption text, the caption
 /// transcript's language or layer order.
 pub fn preset_config(project: &ProjectConfiguration) -> Value {
-    let mut value = serde_json::to_value(project).unwrap_or(Value::Null);
-    if let Some(map) = value.as_object_mut() {
-        map.insert("timeline".into(), Value::Null);
-        map.insert("clips".into(), Value::Array(Vec::new()));
-        map.remove("overlayOrder");
-        map.remove("markers");
-        map.remove("autoZoomVersion");
-        map.remove("autoZoomPending");
-        map.remove("screenMotionVersion");
-        map.remove("cameraPicture");
-        if let Some(captions) = map.get_mut("captions").and_then(Value::as_object_mut) {
-            captions.insert("segments".into(), Value::Array(Vec::new()));
-            captions.remove("sourceTimed");
-            if let Some(settings) = captions.get_mut("settings").and_then(Value::as_object_mut) {
-                settings.remove("fillerLanguage");
-            }
-        }
+    let stripped = ProjectConfiguration {
+        aspect_ratio: project.aspect_ratio.clone(),
+        background: project.background.clone(),
+        camera: project.camera.clone(),
+        audio: project.audio.clone(),
+        cursor: project.cursor.clone(),
+        hotkeys: project.hotkeys.clone(),
+        timeline: None,
+        overlay_order: Vec::new(),
+        overlay_order_with_shapes: project.overlay_order_with_shapes.clone(),
+        captions: project.captions.as_ref().map(|captions| CaptionsData {
+            segments: Vec::new(),
+            settings: CaptionSettings {
+                filler_language: None,
+                ..captions.settings.clone()
+            },
+            source_timed: false,
+        }),
+        keyboard: project.keyboard.clone(),
+        clips: Vec::new(),
+        annotations: project.annotations.clone(),
+        hidden_text_segments: Vec::new(),
+        screen_motion_blur: project.screen_motion_blur,
+        screen_movement_spring: project.screen_movement_spring,
+        screen_enhancement: Default::default(),
+        color_correction: project.color_correction.clone(),
+        clip_alignment_version: project.clip_alignment_version,
+        text_size_version: project.text_size_version,
+        text_anim_version: project.text_anim_version,
+        auto_zoom_version: 0,
+        auto_zoom_pending: false,
+        screen_motion_version: 0,
+        markers: Vec::new(),
+        audio_visuals: project.audio_visuals.clone(),
+        camera_picture: None,
+    };
+    let mut value = serde_json::to_value(&stripped).unwrap_or(Value::Null);
+    // Serde always writes the default `sourceTimed`, which presets never stored.
+    if let Some(captions) = value.get_mut("captions").and_then(Value::as_object_mut) {
+        captions.remove("sourceTimed");
     }
     value
 }
@@ -542,6 +565,48 @@ mod tests {
         let store = PresetsStore::from_section(section);
         assert_eq!(store.presets.len(), 1);
         assert_eq!(store.presets[0].name, "ok");
+    }
+
+    #[test]
+    fn preset_config_drops_recording_data_and_keeps_nondefault_styling() {
+        let mut project = captioned_project("Other recording", true);
+        project.aspect_ratio = Some(cap_project::AspectRatio::Vertical);
+        project.background.blur = 42.0;
+        project.screen_movement_spring.start_zooms_early = true;
+        project.markers = vec![cap_project::TimelineMarker::new(1, 4.0)];
+        project.clips = vec![cap_project::ClipConfiguration::default()];
+        project.overlay_order = vec![cap_project::OverlayTrack {
+            kind: cap_project::OverlayTrackKind::Image,
+            track: 2,
+        }];
+        project.overlay_order_with_shapes = vec![cap_project::OverlayTrack {
+            kind: cap_project::OverlayTrackKind::Shape,
+            track: 3,
+        }];
+        project.auto_zoom_version = 1;
+        project.camera_picture = Some("content/images/other.jpg".into());
+
+        let config = preset_config(&project);
+        assert_eq!(config["aspectRatio"], json!("vertical"));
+        assert_eq!(config["background"]["blur"], json!(42.0));
+        assert_eq!(
+            config["screenMovementSpring"]["startZoomsEarly"],
+            json!(true)
+        );
+        assert_eq!(
+            config["overlayOrderWithShapes"],
+            serde_json::to_value(&project.overlay_order_with_shapes).unwrap()
+        );
+        for dropped in [
+            "overlayOrder",
+            "markers",
+            "autoZoomVersion",
+            "cameraPicture",
+        ] {
+            assert!(config.get(dropped).is_none(), "{dropped} must be dropped");
+        }
+        assert_eq!(config["timeline"], Value::Null);
+        assert_eq!(config["clips"], json!([]));
     }
 
     #[test]
