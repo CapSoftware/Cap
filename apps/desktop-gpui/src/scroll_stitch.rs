@@ -1046,7 +1046,22 @@ impl Stitcher {
             Axis::Vertical => frame,
             Axis::Horizontal => frame.transposed(),
         };
+        if self.push_if_identical(&frame) {
+            return Step::Still;
+        }
         self.push_oriented(frame)
+    }
+
+    fn push_if_identical(&mut self, frame: &Frame) -> bool {
+        if self.lost || !self.prev.as_ref().is_some_and(|(prev, _)| **prev == *frame) {
+            return false;
+        }
+        self.repainted = false;
+        self.drew_blank = false;
+        self.too_fast = false;
+        self.identical = self.identical.saturating_add(1);
+        self.followed = self.followed.saturating_add(1);
+        true
     }
 
     fn push_oriented(&mut self, frame: Frame) -> Step {
@@ -1062,10 +1077,6 @@ impl Stitcher {
 
     fn place(&mut self, frame: Frame, expected_max: Option<i32>) -> Step {
         self.too_fast = false;
-        if !self.lost && self.prev.as_ref().is_some_and(|(prev, _)| **prev == frame) {
-            self.identical = self.identical.saturating_add(1);
-            return Step::Still;
-        }
         let signature = Signature::of(&frame);
         let frame = std::sync::Arc::new(frame);
 
@@ -1586,6 +1597,9 @@ impl AnyDirection {
         if stitcher.full {
             return Step::Full;
         }
+        if stitcher.push_if_identical(&frame) {
+            return Step::Still;
+        }
         stitcher.repainted = false;
         stitcher.drew_blank = false;
         let step = stitcher.place(frame, Some(expected_max));
@@ -1603,16 +1617,10 @@ impl AnyDirection {
             horizontal.push_oriented(frame.transposed());
             return self.primary.push(frame);
         }
-        if !self.primary.lost
-            && self
-                .primary
-                .prev
-                .as_ref()
-                .is_some_and(|(prev, _)| **prev == frame)
-        {
-            return self.primary.push(frame);
+        if self.primary.push_if_identical(&frame) {
+            return Step::Still;
         }
-        let along = self.primary.push(frame.clone());
+        let along = self.primary.push_oriented(frame.clone());
         if matches!(along, Step::Moved { .. }) {
             self.horizontal = None;
             return along;
@@ -2589,6 +2597,53 @@ mod tests {
             }
         }
         assert_eq!(stitcher.length(), 500 + 90 * 10);
+    }
+
+    #[test]
+    fn idle_frames_keep_both_directions_available() {
+        let page = Page::new(180, 1600, 42);
+        let viewport = Viewport {
+            page: &page,
+            height: 600,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut capture = AnyDirection::new(LIMIT);
+        assert_eq!(capture.push(viewport.frame(0).transposed()), Step::Started);
+        capture.primary.repainted = true;
+        capture.primary.drew_blank = true;
+        capture.primary.too_fast = true;
+        assert_eq!(capture.push(viewport.frame(0).transposed()), Step::Still);
+        assert_eq!(
+            (capture.primary.identical, capture.primary.followed),
+            (1, 2)
+        );
+        assert!(
+            !capture.primary.repainted && !capture.primary.drew_blank && !capture.primary.too_fast
+        );
+        assert!(matches!(
+            capture.push(viewport.frame(120).transposed()),
+            Step::Moved { .. }
+        ));
+        assert_eq!(capture.primary.axis, Axis::Horizontal);
+    }
+
+    #[test]
+    #[ignore = "manual scrolling capture benchmark"]
+    fn benchmark_idle_capture() {
+        let frame = Frame::new(1920, 1080, vec![128; 1920 * 1080 * 4]).unwrap();
+        let mut capture = AnyDirection::new(LIMIT);
+        assert_eq!(capture.push(frame.clone()), Step::Started);
+        let mut times = [0; 21];
+        for time in &mut times {
+            let next = frame.clone();
+            let start = std::time::Instant::now();
+            let step = capture.push(next);
+            *time = start.elapsed().as_micros();
+            assert_eq!(step, Step::Still);
+        }
+        times.sort_unstable();
+        eprintln!("idle frame: {} us", times[10]);
     }
 
     #[test]
