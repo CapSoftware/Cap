@@ -85,6 +85,7 @@ export type VideoData = {
 }[];
 
 export const Caps = ({
+	workspaceId,
 	data,
 	count,
 	analyticsEnabled,
@@ -95,6 +96,7 @@ export const Caps = ({
 	view = "library",
 	teamPath,
 }: {
+	workspaceId?: string | null;
 	data: VideoData;
 	count: number;
 	folders: FolderDataType[];
@@ -108,7 +110,7 @@ export const Caps = ({
 	const router = useRouter();
 	const params = useSearchParams();
 	const page = parsePageParam(params.get("page"));
-	const { user, activeOrganization } = useDashboardContext();
+	const { user } = useDashboardContext();
 	const isArchivedView = view === "archived";
 	const [openNewFolderDialog, setOpenNewFolderDialog] = useState(false);
 	const totalPages = Math.ceil(count / pageSize);
@@ -148,9 +150,8 @@ export const Caps = ({
 	// Switching workspace keeps this page mounted, and a selection from the
 	// previous workspace would reach Caps that are no longer listed. Cleared
 	// while rendering, so the bar never shows it in the new workspace.
-	const workspaceId = activeOrganization?.organization.id;
 	const [selectionWorkspace, setSelectionWorkspace] = useState(workspaceId);
-	if (workspaceId && workspaceId !== selectionWorkspace) {
+	if (workspaceId !== selectionWorkspace) {
 		setSelectionWorkspace(workspaceId);
 		if (selectedCaps.length > 0) setSelectedCaps([]);
 	}
