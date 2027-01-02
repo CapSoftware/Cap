@@ -1524,7 +1524,7 @@ fn mix_music(
     let sample_rate = AudioData::SAMPLE_RATE as f64;
     let frame_start = frame_start as i64;
     let frame_end = frame_start + samples as i64;
-    let mut mixed = vec![false; samples];
+    let mut mixed = Vec::new();
 
     for segment in &timeline.audio_segments {
         if !segment.enabled || segment.end <= segment.start {
@@ -1568,9 +1568,35 @@ fn mix_music(
             continue;
         }
         let first_output = lo + (-src_index).max(0);
-        let input = data.samples()[first_source * channels..].chunks_exact(channels);
+        if first_output >= hi {
+            continue;
+        }
+        let input = &data.samples()[first_source * channels..data.sample_count() * channels];
 
-        for (out_sample, source) in (first_output..hi).zip(input) {
+        // A single segment can clip on write. Overlaps must sum before clipping.
+        if timeline.audio_segments.len() == 1
+            && first_output - start_sample >= fade_in
+            && end_sample - hi >= fade_out
+            && matches!(channels, 1 | 2)
+        {
+            let dest = &mut out
+                [(first_output - frame_start) as usize * 2..(hi - frame_start) as usize * 2];
+            if channels == 1 {
+                for (frame, sample) in dest.chunks_exact_mut(2).zip(input) {
+                    let value = sample * 0.707 * gain;
+                    frame[0] = (frame[0] + value).clamp(-1.0, 1.0);
+                    frame[1] = (frame[1] + value).clamp(-1.0, 1.0);
+                }
+            } else {
+                for (value, sample) in dest.iter_mut().zip(input) {
+                    *value = (*value + sample * gain).clamp(-1.0, 1.0);
+                }
+            }
+            return;
+        }
+
+        mixed.resize(samples, false);
+        for (out_sample, source) in (first_output..hi).zip(input.chunks_exact(channels)) {
             let local = out_sample - start_sample;
             let mut g = gain;
             if local < fade_in {
@@ -5396,6 +5422,76 @@ mod tests {
                 ..Default::default()
             }],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn single_music_segment_matches_overlap_mixer_across_trims_fades_and_short_sources() {
+        for channels in [1, 2] {
+            let input = (0..12_345 * usize::from(channels) + 1)
+                .map(|i| (i % 97) as f32 / 60.0 - 0.8)
+                .collect();
+            let track = Arc::new(AudioData::from_raw_f32(input, channels));
+            let music: MusicTracks = [("clip.wav".into(), Arc::from([track]))]
+                .into_iter()
+                .collect();
+            for fade in [0.0, 0.025] {
+                let mut clip = music_track_segment("clip.wav", 0.03125, 0.375, fade, fade);
+                clip.trim_start = 0.05;
+                clip.volume_db = -4.0;
+                let mut muted = clip.clone();
+                muted.enabled = false;
+                let single = music_project(vec![clip.clone()]).timeline.unwrap();
+                let multiple = music_project(vec![clip, muted]).timeline.unwrap();
+                let mut actual: Vec<f32> = (0..2039 * 2)
+                    .map(|i| (i % 131) as f32 / 48.0 - 1.35)
+                    .collect();
+                let mut expected = actual.clone();
+                for start in (0..18_500).step_by(773) {
+                    mix_music(&music, &single, start, 2039, &mut actual);
+                    mix_music(&music, &multiple, start, 2039, &mut expected);
+                    assert_eq!(
+                        actual, expected,
+                        "{channels} channels, fade {fade}, start {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "timing probe"]
+    fn benchmark_music_blocks() {
+        use std::{hint::black_box, time::Instant};
+        let frames = 48_000 * 60;
+        let project = music_project(vec![music_track_segment("song.wav", 0.0, 60.0, 0.5, 0.5)]);
+        let timeline = project.timeline.as_ref().unwrap();
+        for channels in [1, 2] {
+            let samples = (0..frames * usize::from(channels))
+                .map(|i| (i % 97) as f32 / 60.0 - 0.8)
+                .collect();
+            let data = Arc::new(AudioData::from_raw_f32(samples, channels));
+            let music: MusicTracks = [("song.wav".into(), Arc::from([data]))]
+                .into_iter()
+                .collect();
+            for run in 0..11 {
+                let mut out = vec![0.25; frames * 2];
+                let start = Instant::now();
+                for (index, chunk) in out.chunks_mut(2048).enumerate() {
+                    mix_music(
+                        black_box(&music),
+                        black_box(timeline),
+                        index * 1024,
+                        chunk.len() / 2,
+                        chunk,
+                    );
+                }
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                let hash = out.iter().fold(0u32, |a, b| a.rotate_left(3) ^ b.to_bits());
+                if run >= 2 {
+                    println!("music_mix,{channels},{ms:.6},{hash}");
+                }
+            }
         }
     }
 
