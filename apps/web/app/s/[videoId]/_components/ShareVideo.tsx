@@ -42,8 +42,8 @@ import {
 import { formatChaptersAsVTT } from "./utils/transcript-utils";
 
 type CommentWithAuthor = typeof commentsSchema.$inferSelect & {
-	authorName: string | null;
-	authorImage: ImageUpload.ImageUrl | null;
+	authorName?: string | null;
+	authorImage?: ImageUpload.ImageUrl | null;
 };
 
 // Code-split the two players: a given share page only ever renders one of
@@ -197,7 +197,9 @@ export const ShareVideo = forwardRef<
 		};
 		const [subtitleUrl, setSubtitleUrl] = useState<string | null>(null);
 		const [chaptersUrl, setChaptersUrl] = useState<string | null>(null);
-		const [commentsData, setCommentsData] = useState<CommentWithAuthor[]>([]);
+		const [resolvedComments, setResolvedComments] = useState<
+			CommentWithAuthor[]
+		>([]);
 		const [userConfirmedStopped, setUserConfirmedStopped] =
 			useState(recordingStopped);
 		const handleSourceComplete = useCallback(
@@ -247,16 +249,18 @@ export const ShareVideo = forwardRef<
 		const liveVttContent =
 			liveTranscript?.kind === "ready" ? liveTranscript.content : null;
 
-		// Handle comments data
 		useEffect(() => {
-			if (comments) {
-				if (Array.isArray(comments)) {
-					setCommentsData(comments);
-				} else {
-					comments.then(setCommentsData);
-				}
-			}
+			if (!comments || Array.isArray(comments)) return;
+			let cancelled = false;
+			comments.then((resolved) => {
+				if (!cancelled) setResolvedComments(resolved);
+			});
+			return () => {
+				cancelled = true;
+			};
 		}, [comments]);
+
+		const commentsData = Array.isArray(comments) ? comments : resolvedComments;
 
 		// Media comments live on the timeline view, not as over-player stamps.
 		// Memoised so the player's comment markers keep a stable identity across
@@ -271,7 +275,7 @@ export const ShareVideo = forwardRef<
 									type: comment.type,
 									timestamp: comment.timestamp,
 									content: comment.content,
-									authorName: comment.authorName,
+									authorName: comment.authorName ?? null,
 									authorImage: comment.authorImage ?? undefined,
 								},
 							]
