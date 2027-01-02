@@ -52,6 +52,11 @@ struct Job {
     nv12: bool,
 }
 
+// SAFETY: bands share `&Job` only to read immutable fields and the
+// read-only source; destination rows are disjoint per band.
+#[cfg(any(target_arch = "x86_64", test))]
+unsafe impl Sync for Job {}
+
 #[cfg(any(target_arch = "x86_64", test))]
 fn luma(r: i32, g: i32, b: i32) -> u8 {
     let y = (Y_R * r + Y_G * g + Y_B * b + ROUND) >> 16;
@@ -159,6 +164,11 @@ struct BoxJob {
     dst_height: usize,
 }
 
+// SAFETY: bands share `&BoxJob` only to read immutable fields and the
+// read-only source; destination rows are disjoint per band.
+#[cfg(any(target_arch = "x86_64", test))]
+unsafe impl Sync for BoxJob {}
+
 /// `x0` and `y0` are even output coordinates. Each luma sample is the limited
 /// BT.709 conversion of one 2×2 source block (`n = 4`). Each chroma sample is
 /// that conversion of the 4×4 block behind a 2×2 luma quad (`n = 16`).
@@ -229,6 +239,64 @@ unsafe fn sample_box(job: &BoxJob, ox: usize, oy: usize) -> (i32, i32, i32) {
     }
 }
 
+// Even-aligned bands covering every row; the last band includes an odd
+// final row when `height` is odd. Bands write disjoint luma rows
+// (`y0..y1`) and chroma rows (`y0 / 2..y1 / 2`).
+#[cfg(any(target_arch = "x86_64", test))]
+pub(super) fn row_bands(
+    width: usize,
+    height: usize,
+    min_pixels: usize,
+) -> Option<Vec<(usize, usize)>> {
+    if width.saturating_mul(height) < min_pixels {
+        return None;
+    }
+    let threads = std::thread::available_parallelism().ok()?.get().min(8);
+    if threads <= 1 {
+        return None;
+    }
+    let even_height = height & !1;
+    let pairs = even_height / 2;
+    if pairs < 32 {
+        return None;
+    }
+    let bands = threads.min(pairs / 32);
+    if bands <= 1 {
+        return None;
+    }
+    let band_rows = pairs.div_ceil(bands) * 2;
+    let mut ranges = Vec::with_capacity(pairs.div_ceil(band_rows / 2));
+    let mut y0 = 0;
+    while y0 < even_height {
+        let end = y0 + band_rows;
+        let y1 = if end >= even_height { height } else { end };
+        ranges.push((y0, y1));
+        y0 = end;
+    }
+    if ranges.len() <= 1 {
+        None
+    } else {
+        Some(ranges)
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+pub(super) fn run_banded(bands: &[(usize, usize)], run: impl Fn(usize, usize) + Sync) {
+    let mut failed = Vec::new();
+    let run = &run;
+    std::thread::scope(|scope| {
+        for &(y0, y1) in bands {
+            let spawned = std::thread::Builder::new().spawn_scoped(scope, move || run(y0, y1));
+            if spawned.is_err() {
+                failed.push((y0, y1));
+            }
+        }
+    });
+    for &(y0, y1) in &failed {
+        run(y0, y1);
+    }
+}
+
 #[cfg(any(target_arch = "x86_64", test))]
 fn execute_box2(job: &BoxJob) {
     #[cfg(target_arch = "x86_64")]
@@ -240,7 +308,12 @@ fn execute_box2(job: &BoxJob) {
     }
     #[cfg(not(target_arch = "x86_64"))]
     unsafe {
-        convert_box2(job, 0, job.dst_width, 0, job.dst_height);
+        match row_bands(job.dst_width, job.dst_height, 1920 * 1080) {
+            Some(bands) => run_banded(&bands, |y0, y1| {
+                convert_box2(job, 0, job.dst_width, y0, y1);
+            }),
+            None => convert_box2(job, 0, job.dst_width, 0, job.dst_height),
+        }
     }
 }
 
@@ -443,7 +516,7 @@ pub(crate) fn convert_or_scale(
 mod avx2 {
     use std::arch::x86_64::*;
 
-    use super::{BoxJob, Job, ROUND, convert_box2, convert_range};
+    use super::{BoxJob, Job, ROUND, convert_box2, convert_range, row_bands, run_banded};
 
     struct Coeffs {
         y_r: __m256i,
@@ -503,10 +576,21 @@ mod avx2 {
     pub(super) unsafe fn execute(job: &Job) {
         unsafe {
             match (job.order, job.nv12) {
-                (super::ChannelOrder::Bgr, false) => convert::<true, false>(job),
-                (super::ChannelOrder::Bgr, true) => convert::<true, true>(job),
-                (super::ChannelOrder::Rgb, false) => convert::<false, false>(job),
-                (super::ChannelOrder::Rgb, true) => convert::<false, true>(job),
+                (super::ChannelOrder::Bgr, false) => run::<true, false>(job),
+                (super::ChannelOrder::Bgr, true) => run::<true, true>(job),
+                (super::ChannelOrder::Rgb, false) => run::<false, false>(job),
+                (super::ChannelOrder::Rgb, true) => run::<false, true>(job),
+            }
+        }
+    }
+
+    unsafe fn run<const BGR: bool, const NV12: bool>(job: &Job) {
+        unsafe {
+            match row_bands(job.width, job.height, 1920 * 1080) {
+                Some(bands) => run_banded(&bands, |y0, y1| {
+                    convert_rows::<BGR, NV12>(job, y0, y1);
+                }),
+                None => convert_rows::<BGR, NV12>(job, 0, job.height),
             }
         }
     }
@@ -514,21 +598,36 @@ mod avx2 {
     pub(super) unsafe fn execute_box(job: &BoxJob) {
         unsafe {
             match (job.order, job.nv12) {
-                (super::ChannelOrder::Bgr, false) => convert_box::<true, false>(job),
-                (super::ChannelOrder::Bgr, true) => convert_box::<true, true>(job),
-                (super::ChannelOrder::Rgb, false) => convert_box::<false, false>(job),
-                (super::ChannelOrder::Rgb, true) => convert_box::<false, true>(job),
+                (super::ChannelOrder::Bgr, false) => run_box::<true, false>(job),
+                (super::ChannelOrder::Bgr, true) => run_box::<true, true>(job),
+                (super::ChannelOrder::Rgb, false) => run_box::<false, false>(job),
+                (super::ChannelOrder::Rgb, true) => run_box::<false, true>(job),
+            }
+        }
+    }
+
+    unsafe fn run_box<const BGR: bool, const NV12: bool>(job: &BoxJob) {
+        unsafe {
+            match row_bands(job.dst_width, job.dst_height, 1920 * 1080) {
+                Some(bands) => run_banded(&bands, |y0, y1| {
+                    convert_box_rows::<BGR, NV12>(job, y0, y1);
+                }),
+                None => convert_box_rows::<BGR, NV12>(job, 0, job.dst_height),
             }
         }
     }
 
     #[target_feature(enable = "avx2")]
-    unsafe fn convert_box<const BGR: bool, const NV12: bool>(job: &BoxJob) {
+    unsafe fn convert_box_rows<const BGR: bool, const NV12: bool>(
+        job: &BoxJob,
+        y0: usize,
+        y1: usize,
+    ) {
         unsafe {
             debug_assert!(job.dst_width.is_multiple_of(2) && job.dst_height.is_multiple_of(2));
             let coeffs = Coeffs::new();
-            let mut y = 0;
-            while y + 1 < job.dst_height {
+            let mut y = y0;
+            while y + 1 < y1 {
                 let mut x = 0;
                 while x + 8 <= job.dst_width {
                     kernel_box8::<BGR, NV12>(job, &coeffs, x, y);
@@ -678,11 +777,15 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    unsafe fn convert<const BGR: bool, const NV12: bool>(job: &Job) {
+    pub(super) unsafe fn convert_rows<const BGR: bool, const NV12: bool>(
+        job: &Job,
+        y0: usize,
+        y1: usize,
+    ) {
         unsafe {
             let coeffs = Coeffs::new();
-            let mut y = 0;
-            while y + 1 < job.height {
+            let mut y = y0;
+            while y + 1 < y1 {
                 let mut x = 0;
                 while x + 8 <= job.width {
                     kernel8::<BGR, NV12>(job, &coeffs, x, y);
@@ -693,7 +796,7 @@ mod avx2 {
                 }
                 y += 2;
             }
-            if y < job.height {
+            if y < y1 {
                 convert_range(job, 0, job.width, y, y + 1);
             }
         }
@@ -1576,6 +1679,54 @@ mod tests {
     }
 
     #[test]
+    fn avx2_banded_matches_scalar_on_large_awkward_sizes() {
+        if !avx2_ready() {
+            return;
+        }
+        let rgb = |x: usize, y: usize| {
+            (
+                (x.wrapping_mul(17).wrapping_add(y.wrapping_mul(31))) as u8,
+                (x.wrapping_mul(13)
+                    .wrapping_add(y.wrapping_mul(7))
+                    .wrapping_add(40)) as u8,
+                (x.wrapping_mul(3)
+                    .wrapping_add(y.wrapping_mul(19))
+                    .wrapping_add(90)) as u8,
+            )
+        };
+        for (width, height) in [(1930usize, 1079usize), (1920, 1081)] {
+            for (order, nv12) in [
+                (ChannelOrder::Bgr, false),
+                (ChannelOrder::Bgr, true),
+                (ChannelOrder::Rgb, false),
+                (ChannelOrder::Rgb, true),
+            ] {
+                let scalar = run_kernel(Kernel::Scalar, order, nv12, width, height, 7, rgb);
+                let vector = run_kernel(Kernel::Avx2, order, nv12, width, height, 7, rgb);
+                assert_plane_eq(&vector.0, &scalar.0);
+                assert_plane_eq(&vector.1, &scalar.1);
+                assert_plane_eq(&vector.2, &scalar.2);
+                assert_plane_eq(&vector.3, &scalar.3);
+            }
+        }
+        for (width, height) in [(1918usize, 1082usize), (1920, 1082)] {
+            for (order, nv12) in [
+                (ChannelOrder::Bgr, false),
+                (ChannelOrder::Bgr, true),
+                (ChannelOrder::Rgb, false),
+                (ChannelOrder::Rgb, true),
+            ] {
+                let scalar = run_box(Kernel::Scalar, order, nv12, width, height, 7, rgb);
+                let vector = run_box(Kernel::Avx2, order, nv12, width, height, 7, rgb);
+                assert_plane_eq(&vector.0, &scalar.0);
+                assert_plane_eq(&vector.1, &scalar.1);
+                assert_plane_eq(&vector.2, &scalar.2);
+                assert_plane_eq(&vector.3, &scalar.3);
+            }
+        }
+    }
+
+    #[test]
     fn exact_2x_try_convert_matches_scalar_formula() {
         ffmpeg::init().unwrap();
         if !avx2_ready() {
@@ -2016,6 +2167,108 @@ mod tests {
             ms(spread.0),
             ms(spread.1),
             ms(spread.2)
+        );
+    }
+
+    #[test]
+    #[ignore = "release timing bench, run with --ignored --nocapture"]
+    fn bench_avx2_banded_vs_serial_1080p() {
+        #[cfg(target_arch = "x86_64")]
+        bench_banded_vs_serial_1080p_inner();
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn bench_banded_vs_serial_1080p_inner() {
+        if !avx2_ready() {
+            println!("1920x1080 avx2_banded_vs_serial skipped: no avx2");
+            return;
+        }
+        let (width, height, pad) = (1920usize, 1080usize, 0usize);
+        let mut src = plane(width * 4, pad, height);
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = swizzle(
+                    ChannelOrder::Bgr,
+                    (x.wrapping_mul(17).wrapping_add(y.wrapping_mul(31))) as u8,
+                    (x.wrapping_mul(13)
+                        .wrapping_add(y.wrapping_mul(7))
+                        .wrapping_add(40)) as u8,
+                    (x.wrapping_mul(3)
+                        .wrapping_add(y.wrapping_mul(19))
+                        .wrapping_add(90)) as u8,
+                );
+                let offset = y * src.stride + x * 4;
+                src.data[offset..offset + 4].copy_from_slice(&pixel);
+            }
+        }
+        let mut y_plane = plane(width, pad, height);
+        let mut u_plane = plane(width / 2, pad, height / 2);
+        let mut v_plane = plane(width / 2, pad, height / 2);
+        let mut uv_plane = plane(width, pad, height / 2);
+        let job = Job {
+            src: src.data.as_ptr(),
+            src_stride: src.stride,
+            width,
+            height,
+            order: ChannelOrder::Bgr,
+            y: y_plane.data.as_mut_ptr(),
+            y_stride: y_plane.stride,
+            u: u_plane.data.as_mut_ptr(),
+            u_stride: u_plane.stride,
+            v: v_plane.data.as_mut_ptr(),
+            v_stride: v_plane.stride,
+            uv: uv_plane.data.as_mut_ptr(),
+            uv_stride: uv_plane.stride,
+            nv12: false,
+        };
+        let serial = || unsafe { avx2::convert_rows::<true, false>(&job, 0, height) };
+        let banded = || unsafe { avx2::execute(&job) };
+        serial();
+        let expected = (
+            y_plane.data.clone(),
+            u_plane.data.clone(),
+            v_plane.data.clone(),
+        );
+        banded();
+        assert_eq!(y_plane.data, expected.0);
+        assert_eq!(u_plane.data, expected.1);
+        assert_eq!(v_plane.data, expected.2);
+        for _ in 0..5 {
+            serial();
+            banded();
+        }
+        let mut serial_samples = Vec::with_capacity(31);
+        let mut banded_samples = Vec::with_capacity(31);
+        for i in 0..31 {
+            if i % 2 == 0 {
+                let started = std::time::Instant::now();
+                serial();
+                serial_samples.push(started.elapsed().as_nanos());
+                std::hint::black_box(y_plane.data.as_ptr());
+                let started = std::time::Instant::now();
+                banded();
+                banded_samples.push(started.elapsed().as_nanos());
+                std::hint::black_box(y_plane.data.as_ptr());
+            } else {
+                let started = std::time::Instant::now();
+                banded();
+                banded_samples.push(started.elapsed().as_nanos());
+                std::hint::black_box(y_plane.data.as_ptr());
+                let started = std::time::Instant::now();
+                serial();
+                serial_samples.push(started.elapsed().as_nanos());
+                std::hint::black_box(y_plane.data.as_ptr());
+            }
+        }
+        serial_samples.sort_unstable();
+        banded_samples.sort_unstable();
+        let serial_ms = serial_samples[15] as f64 / 1_000_000.0;
+        let banded_ms = banded_samples[15] as f64 / 1_000_000.0;
+        println!("1920x1080 avx2_serial median {serial_ms:.3} ms n=31");
+        println!("1920x1080 avx2_banded median {banded_ms:.3} ms n=31");
+        println!(
+            "1920x1080 avx2_banded_vs_serial speedup {:.2}x",
+            serial_ms / banded_ms
         );
     }
 

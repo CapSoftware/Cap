@@ -25,6 +25,11 @@ struct Job {
     nv12: bool,
 }
 
+// SAFETY: bands share `&Job` only to read immutable fields and the
+// read-only source; destination rows are disjoint per band.
+#[cfg(target_arch = "x86_64")]
+unsafe impl Sync for Job {}
+
 #[cfg(target_arch = "x86_64")]
 fn positive_linesize(frame: &frame::Video, plane: usize) -> Option<usize> {
     if plane >= frame.planes() {
@@ -168,10 +173,40 @@ pub(crate) fn convert_or_scale(
 mod avx2 {
     use std::arch::x86_64::*;
 
+    use super::super::rgb_to_yuv::{row_bands, run_banded};
     use super::{Job, Packed422};
 
     #[target_feature(enable = "avx2")]
     pub(super) unsafe fn execute(job: &Job) {
+        unsafe {
+            if job.nv12 {
+                run::<true>(job);
+            } else {
+                run::<false>(job);
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn run<const NV12: bool>(job: &Job) {
+        unsafe {
+            match row_bands(job.width, job.height, 3840 * 2160) {
+                Some(bands) => run_banded(&bands, |y0, y1| {
+                    convert_frame_rows::<NV12>(job, y0, y1);
+                }),
+                None => convert_frame_rows::<NV12>(job, 0, job.height),
+            }
+        }
+    }
+
+    struct Masks {
+        y: __m256i,
+        u: __m256i,
+        v: __m256i,
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn convert_frame_rows<const NV12: bool>(job: &Job, y0: usize, y1: usize) {
         unsafe {
             let masks = match job.kind {
                 Packed422::Uyvy => Masks {
@@ -185,25 +220,8 @@ mod avx2 {
                     v: yuyv_v_mask(),
                 },
             };
-            if job.nv12 {
-                convert_frame::<true>(job, &masks);
-            } else {
-                convert_frame::<false>(job, &masks);
-            }
-        }
-    }
-
-    struct Masks {
-        y: __m256i,
-        u: __m256i,
-        v: __m256i,
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn convert_frame<const NV12: bool>(job: &Job, masks: &Masks) {
-        unsafe {
-            let mut top = 0;
-            while top < job.height {
+            let mut top = y0;
+            while top < y1 {
                 let row = Row16 {
                     src0: job.src.add(top * job.src_stride),
                     src1: job.src.add((top + 1) * job.src_stride),
@@ -213,12 +231,12 @@ mod avx2 {
                 };
                 let mut x = 0;
                 while x + 32 <= job.width {
-                    convert16::<NV12>(job, masks, &row, x);
-                    convert16::<NV12>(job, masks, &row, x + 16);
+                    convert16::<NV12>(job, &masks, &row, x);
+                    convert16::<NV12>(job, &masks, &row, x + 16);
                     x += 32;
                 }
                 while x + 16 <= job.width {
-                    convert16::<NV12>(job, masks, &row, x);
+                    convert16::<NV12>(job, &masks, &row, x);
                     x += 16;
                 }
                 if x < job.width {
@@ -650,6 +668,9 @@ mod tests {
             (64, 48),
             (66, 40),
             (320, 180),
+            (1918, 1082),
+            (1920, 1080),
+            (3840, 2160),
         ];
         for format in [Pixel::UYVY422, Pixel::YUYV422] {
             for (width, height) in sizes {
