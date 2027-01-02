@@ -5,11 +5,13 @@ use crate::{
         fitted_placement,
     },
 };
+use ::windows::Win32::Foundation::RECT;
 use ::windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Texture2D,
 };
 use ::windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use ::windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use anyhow::anyhow;
 use cap_media_info::{AudioInfo, VideoInfo};
 use cap_timestamp::{PerformanceCounterTimestamp, Timestamp};
@@ -425,16 +427,21 @@ impl output_pipeline::VideoFrame for VideoFrame {
 /// floored to even. WGC delivers the window's frames at the item's size, which
 /// differs from the window rect (invisible resize borders, odd dimensions), so
 /// sizing the output from the rect sends every frame through the CPU scaler.
+/// Windows Server 2022 still counts the borders in the item, but delivers its
+/// frames without them, so there the size of the visible part is used.
 /// The odd row or column is trimmed on the GPU (`Settings::even_dimensions`),
 /// which keeps the frames exactly this size.
 pub fn window_capture_size(window: &WindowId) -> Option<PhysicalSize> {
-    let size = Window::from_id_direct(window)?
-        .raw_handle()
-        .try_as_capture_item()
-        .ok()?
-        .Size()
-        .ok()?;
-    even_capture_size(size.Width, size.Height)
+    let window = Window::from_id_direct(window)?;
+    let window = window.raw_handle();
+    let item = window.try_as_capture_item().ok()?.Size().ok()?;
+    let mut rect = RECT::default();
+    let is_rect = unsafe { GetWindowRect(window.inner(), &mut rect) }.is_ok()
+        && (item.Width, item.Height) == (rect.right - rect.left, rect.bottom - rect.top);
+    match window.physical_size().filter(|_| is_rect) {
+        Some(visible) => even_capture_size(visible.width() as i32, visible.height() as i32),
+        None => even_capture_size(item.Width, item.Height),
+    }
 }
 
 // Windows Graphics Capture refuses any refresh that lands sooner than
@@ -2574,6 +2581,52 @@ mod capture_target_tests {
         assert_eq!((size.width(), size.height()), (786.0, 592.0));
         assert!(even_capture_size(1, 600).is_none());
         assert!(even_capture_size(-4, 600).is_none());
+    }
+
+    #[test]
+    fn a_window_recording_leaves_out_the_invisible_borders() {
+        use ::windows::{
+            Win32::UI::{
+                HiDpi::{PROCESS_PER_MONITOR_DPI_AWARE, SetProcessDpiAwareness},
+                WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, ShowWindow, WINDOW_EX_STYLE,
+                    WS_OVERLAPPEDWINDOW,
+                },
+            },
+            core::w,
+        };
+
+        let hwnd = unsafe {
+            let _ = SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Cap window size test"),
+                WS_OVERLAPPEDWINDOW,
+                100,
+                100,
+                801,
+                601,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create a window");
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        let window: WindowId = (hwnd.0 as usize).to_string().parse().unwrap();
+        let visible = Window::from_id_direct(&window)
+            .and_then(|window| window.raw_handle().physical_size())
+            .expect("the visible size");
+        let size = window_capture_size(&window).expect("size");
+        unsafe { DestroyWindow(hwnd) }.expect("close the window");
+
+        assert!(visible.width() < 801.0 && visible.height() < 601.0);
+        assert_eq!(
+            Some(size),
+            even_capture_size(visible.width() as i32, visible.height() as i32)
+        );
     }
 
     #[test]
