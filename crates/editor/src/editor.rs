@@ -6,7 +6,8 @@ use cap_project::{ClipTransitionType, CursorEvents, ProjectConfiguration};
 use cap_rendering::SurfaceFrame;
 use cap_rendering::{
     DecodedSegmentFrames, FrameLayout, FrameRenderStageTimings, FrameRenderer, Nv12RenderedFrame,
-    ProjectUniforms, RenderVideoConstants, RenderedFrame, RendererLayers, TransitionRenderInput,
+    OverlayPlan, ProjectUniforms, RenderVideoConstants, RenderedFrame, RendererLayers,
+    TransitionRenderInput,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -88,12 +89,14 @@ fn create_editor_layers(
     constants: &RenderVideoConstants,
     use_svg: bool,
     cursor_type: &cap_project::CursorType,
+    overlay_plan: OverlayPlan,
 ) -> RendererLayers {
     let mut layers = RendererLayers::new_for_editor(
         &constants.device,
         &constants.queue,
         constants.is_software_adapter,
         &constants._adapter.get_info(),
+        overlay_plan,
     );
     layers.prepare_for_video_dimensions(
         &constants.device,
@@ -114,16 +117,22 @@ pub fn start_renderer_layers_creation(
     let constants = render_constants.clone();
     let use_svg = project.cursor.use_svg;
     let cursor_type = project.cursor.cursor_type().clone();
+    let overlay_plan = OverlayPlan::for_editor(project);
     if let Err(error) = std::thread::Builder::new()
         .name("renderer-layers-init".into())
         .spawn(move || {
-            let layers = create_editor_layers(&constants, use_svg, &cursor_type);
+            let layers = create_editor_layers(&constants, use_svg, &cursor_type, overlay_plan);
             let _ = layers_tx.send(layers);
         })
     {
         tracing::warn!(%error, "renderer layer initialization thread unavailable; initializing inline");
         let layers = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            create_editor_layers(render_constants, use_svg, project.cursor.cursor_type())
+            create_editor_layers(
+                render_constants,
+                use_svg,
+                project.cursor.cursor_type(),
+                overlay_plan,
+            )
         }));
         return ready_layers(layers.ok());
     }
@@ -261,6 +270,7 @@ impl Renderer {
                     &render_constants,
                     project.cursor.use_svg,
                     project.cursor.cursor_type(),
+                    OverlayPlan::for_editor(&project),
                 )
             }
         };
