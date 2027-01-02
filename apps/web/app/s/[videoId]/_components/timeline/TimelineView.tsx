@@ -5,6 +5,7 @@ import { motion, useReducedMotion } from "motion/react";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CommentType } from "../../Share";
+import { groupRepliesByRoot } from "../comment-threads";
 import { usePlayback } from "../playback/PlaybackContext";
 import { filmstripTileCount } from "./filmstrip-math";
 import { TimelineActiveCue } from "./TimelineActiveCue";
@@ -339,15 +340,16 @@ function TimelineBand({
 		[comments, disableReactions],
 	);
 
-	const replyCounts = useMemo(() => {
-		const counts = new Map<string, number>();
-		for (const comment of comments) {
-			const parent = comment.parentCommentId;
-			if (!parent) continue;
-			counts.set(parent, (counts.get(parent) ?? 0) + 1);
-		}
-		return counts;
-	}, [comments]);
+	const replyCounts = useMemo(
+		() =>
+			new Map<string, number>(
+				Array.from(groupRepliesByRoot(comments), ([rootId, replies]) => [
+					rootId,
+					replies.length,
+				]),
+			),
+		[comments],
+	);
 
 	const branches = useMemo(
 		() =>
