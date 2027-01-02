@@ -3,7 +3,7 @@
 //! header and footer: they are left out of the matching and drawn once.
 //! Horizontal scrolling runs the same code on transposed frames.
 
-use std::cmp::Ordering;
+use std::{borrow::Borrow, cmp::Ordering, sync::Arc};
 
 use cap_gpui_kernels::scroll::{self, Profile, hash_line, push_rgb};
 
@@ -810,7 +810,7 @@ fn unpainted_lines(signature: &Signature, start: usize, end: usize) -> Vec<bool>
 
 #[derive(Clone)]
 struct Placed {
-    frame: std::sync::Arc<Frame>,
+    frame: Arc<Frame>,
     position: i64,
 }
 
@@ -927,7 +927,7 @@ pub struct Stitcher {
     fixed_sides: FixedSides,
     axis: Axis,
     max_bytes: usize,
-    prev: Option<(std::sync::Arc<Frame>, Signature)>,
+    prev: Option<(Arc<Frame>, Signature)>,
     position: i64,
     bands: Option<(usize, usize)>,
     moving_edges: MovingEdges,
@@ -1049,7 +1049,7 @@ impl Stitcher {
         self.push_oriented(frame)
     }
 
-    fn push_oriented(&mut self, frame: Frame) -> Step {
+    fn push_oriented(&mut self, frame: impl Borrow<Frame> + Into<Arc<Frame>>) -> Step {
         self.repainted = false;
         self.drew_blank = false;
         let step = self.place(frame, None);
@@ -1060,14 +1060,23 @@ impl Stitcher {
         step
     }
 
-    fn place(&mut self, frame: Frame, expected_max: Option<i32>) -> Step {
+    fn place(
+        &mut self,
+        frame: impl Borrow<Frame> + Into<Arc<Frame>>,
+        expected_max: Option<i32>,
+    ) -> Step {
         self.too_fast = false;
-        if !self.lost && self.prev.as_ref().is_some_and(|(prev, _)| **prev == frame) {
+        if !self.lost
+            && self
+                .prev
+                .as_ref()
+                .is_some_and(|(prev, _)| prev.as_ref() == frame.borrow())
+        {
             self.identical = self.identical.saturating_add(1);
             return Step::Still;
         }
+        let frame = frame.into();
         let signature = Signature::of(&frame);
-        let frame = std::sync::Arc::new(frame);
 
         let Some((prev, prev_signature)) = &self.prev else {
             self.latest = Some(signature.clone());
@@ -1321,7 +1330,7 @@ impl Stitcher {
 
     fn extend(
         &mut self,
-        frame: &std::sync::Arc<Frame>,
+        frame: &Arc<Frame>,
         signature: &Signature,
         blank: &[bool],
         start: usize,
@@ -1612,12 +1621,13 @@ impl AnyDirection {
         {
             return self.primary.push(frame);
         }
-        let along = self.primary.push(frame.clone());
+        let frame = Arc::new(frame);
+        let along = self.primary.push_oriented(Arc::clone(&frame));
         if matches!(along, Step::Moved { .. }) {
             self.horizontal = None;
             return along;
         }
-        let across = horizontal.push(frame);
+        let across = horizontal.push_oriented(frame.transposed());
         if matches!(across, Step::Moved { .. })
             && let Some(horizontal) = self.horizontal.take()
         {
@@ -2674,6 +2684,32 @@ mod tests {
             samples.sort_unstable();
             eprintln!("{axis:?} {steps} steps {} us", samples[5]);
         }
+    }
+
+    #[test]
+    fn first_vertical_movement_keeps_the_input_pixels() {
+        let page = Page::new(160, 800, 30);
+        let viewport = Viewport {
+            page: &page,
+            height: 500,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut capture = AnyDirection::new(LIMIT);
+        assert_eq!(capture.push(viewport.frame(0)), Step::Started);
+        let next = viewport.frame(110);
+        let pixels = next.rgba.as_ptr();
+        assert_eq!(
+            capture.push(next),
+            Step::Moved {
+                shift: 110,
+                added: 110
+            }
+        );
+        assert_eq!(capture.axis(), Some(Axis::Vertical));
+        let (placed, _) = capture.primary.prev.as_ref().unwrap();
+        assert_eq!(placed.rgba.as_ptr(), pixels);
+        assert_same(&capture.finish().unwrap(), &viewport.expected(0, 110));
     }
 
     #[test]
