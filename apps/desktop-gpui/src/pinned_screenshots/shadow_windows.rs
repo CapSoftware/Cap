@@ -295,8 +295,21 @@ fn shadow_pixels(
         (cx - (half.0 - radius)).ceil().max(0.) as usize,
         ((cx + (half.0 - radius)).floor().max(0.) as usize).min(width),
     );
+    let mut straight_row = None;
     for y in 0..height {
         let py = y as f64 + 0.5 - cy;
+        // Rows repeat only where both the pin and its offset shadow have straight sides.
+        if py.abs().max((py - offset).abs()) <= half.1 - radius {
+            let start = y * width * 4;
+            if let Some(source) = straight_row {
+                let left = inner.0.min(width) * 4;
+                let right = inner.1 * 4;
+                out.copy_within(source..source + left, start);
+                out.copy_within(source + right..source + width * 4, start + right);
+                continue;
+            }
+            straight_row = Some(start);
+        }
         let crosses = py.abs() < half.1;
         for x in 0..width {
             if crosses && x >= inner.0 && x < inner.1 {
@@ -435,6 +448,41 @@ mod tests {
                 .chunks_exact(4)
                 .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
         );
+    }
+
+    #[test]
+    fn shadow_rows_match_the_distance_field_through_both_corner_transitions() {
+        let (pin, margin) = ((97, 131), 35);
+        let size = (pin.0 + 2 * margin, pin.1 + 2 * margin);
+        for (scale, radius) in [(1., 0.), (0.875, 13.5), (1., 48.5)] {
+            let pixels = shadow_pixels(size, margin, pin, scale, radius, 1.25);
+            let half = (f64::from(pin.0) * scale / 2., f64::from(pin.1) * scale / 2.);
+            for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let x = (i % size.0 as usize) as f64 + 0.5 - f64::from(size.0) / 2.;
+                let y = (i / size.0 as usize) as f64 + 0.5 - f64::from(size.1) / 2.;
+                let expected = if rounded_distance(x, y, half, radius) <= 0. {
+                    0
+                } else {
+                    let d = rounded_distance(x, y - SHADOW_OFFSET_Y * 1.25, half, radius);
+                    (SHADOW_OPACITY * coverage(d, SHADOW_RADIUS / 2. * 1.25) * 255.).round() as u8
+                };
+                assert_eq!(pixel[3], expected, "at {x},{y} scale {scale}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual pin shadow benchmark"]
+    fn benchmark_pin_shadow() {
+        let mut times = [0; 21];
+        for time in &mut times {
+            let start = std::time::Instant::now();
+            let pixels = shadow_pixels((1030, 610), 35, (960, 540), 1., 12.5, 1.25);
+            *time = start.elapsed().as_micros();
+            std::hint::black_box(pixels);
+        }
+        times.sort_unstable();
+        eprintln!("pin shadow {} us", times[10]);
     }
 
     #[test]
