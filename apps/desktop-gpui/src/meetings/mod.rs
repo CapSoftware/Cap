@@ -1325,7 +1325,10 @@ impl Meetings {
             this.start_library_cleanup(cx);
             cx.background_executor()
                 .spawn(async {
-                    let removed = cap_diarize::nemotron::clear_stale_spools(persist::process_alive);
+                    let removed = cap_diarize::nemotron::clear_stale_spools(
+                        voices::spool_dir().as_deref(),
+                        persist::process_alive,
+                    );
                     if removed > 0 {
                         tracing::info!(removed, "deleted speech files a quit left behind");
                     }

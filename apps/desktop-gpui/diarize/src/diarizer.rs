@@ -390,11 +390,13 @@ impl MeetingDiarizer {
         model: Box<dyn crate::nemotron::NemoModel>,
         schedule: crate::nemotron::Schedule,
         lower_priority: fn(),
+        spool_dir: Option<crate::nemotron::SpoolDir>,
     ) {
         self.nemotron = Some(crate::nemotron::NemoRunner::start_with(
             model,
             schedule,
             lower_priority,
+            spool_dir,
         ));
     }
 
