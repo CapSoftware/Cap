@@ -393,10 +393,8 @@ impl PreviewStretcher {
 
         let coarse_len = len / COARSE;
         let coarse_count = span / COARSE + 1;
-        for (i, value) in self.coarse[..coarse_count + coarse_len - 1]
-            .iter_mut()
-            .enumerate()
-        {
+        let coarse = &mut self.coarse[..coarse_count + coarse_len - 1];
+        for (i, value) in coarse.iter_mut().enumerate() {
             *value = self.mono[i * COARSE..(i + 1) * COARSE].iter().sum::<f32>();
         }
         for (i, value) in self.coarse_template.iter_mut().enumerate() {
@@ -404,23 +402,18 @@ impl PreviewStretcher {
                 .iter()
                 .sum::<f32>();
         }
-        let mut energy: f64 = self.coarse[..coarse_len]
+        let mut energy: f64 = coarse[..coarse_len]
             .iter()
             .map(|v| f64::from(*v) * f64::from(*v))
             .sum();
         let mut best_coarse = (fallback - lo) / COARSE;
         let mut best_score = f64::NEG_INFINITY;
-        for k in 0..coarse_count {
+        for (k, dot) in coarse_correlations(coarse, &self.coarse_template).enumerate() {
             if k > 0 {
-                let leaving = f64::from(self.coarse[k - 1]);
-                let entering = f64::from(self.coarse[k + coarse_len - 1]);
+                let leaving = f64::from(coarse[k - 1]);
+                let entering = f64::from(coarse[k + coarse_len - 1]);
                 energy = (energy - leaving * leaving + entering * entering).max(0.0);
             }
-            let dot: f64 = self.coarse[k..k + coarse_len]
-                .iter()
-                .zip(self.coarse_template.iter())
-                .map(|(a, b)| f64::from(a * b))
-                .sum();
             let score = dot / energy.max(SILENT_ENERGY).sqrt();
             if score > best_score {
                 best_score = score;
@@ -450,6 +443,37 @@ impl PreviewStretcher {
         }
         best
     }
+}
+
+// Accumulate neighboring lags together so each dot product keeps its original
+// summation order. Even a small rounding change can select a different window.
+fn coarse_correlations(signal: &[f32], template: &[f32]) -> impl Iterator<Item = f64> {
+    const BATCH: usize = 8;
+    let count = signal.windows(template.len()).len();
+    let full = count / BATCH * BATCH;
+    let batches = (0..full).step_by(BATCH).flat_map(move |start| {
+        let mut dots = [0.0; BATCH];
+        // opt-level=s leaves a loop over the eight lanes scalar unless unrolled.
+        for (window, &weight) in signal[start..].windows(BATCH).zip(template) {
+            dots[0] += f64::from(window[0] * weight);
+            dots[1] += f64::from(window[1] * weight);
+            dots[2] += f64::from(window[2] * weight);
+            dots[3] += f64::from(window[3] * weight);
+            dots[4] += f64::from(window[4] * weight);
+            dots[5] += f64::from(window[5] * weight);
+            dots[6] += f64::from(window[6] * weight);
+            dots[7] += f64::from(window[7] * weight);
+        }
+        dots
+    });
+    let tail = signal[full..].windows(template.len()).map(move |window| {
+        window
+            .iter()
+            .zip(template)
+            .map(|(a, b)| f64::from(a * b))
+            .sum()
+    });
+    batches.chain(tail)
 }
 
 #[cfg(test)]
@@ -558,6 +582,24 @@ mod tests {
     }
 
     const SPEEDS: [f64; 7] = [0.5, 0.75, 1.25, 1.5, 1.75, 2.0, 3.0];
+
+    #[test]
+    fn coarse_correlations_match_scalar_sums_for_every_batch_remainder() {
+        let input = voice(0.01);
+        let template = &input[..360];
+        for count in 1..=24 {
+            let signal = &input[17..17 + template.len() + count - 1];
+            let expected = (0..count).map(|lag| {
+                (0..template.len())
+                    .map(|i| f64::from(signal[lag + i] * template[i]))
+                    .sum::<f64>()
+            });
+            assert!(
+                coarse_correlations(signal, template).eq(expected),
+                "{count} lags"
+            );
+        }
+    }
 
     #[test]
     fn initial_input_covers_every_read_in_the_first_output_block() {
