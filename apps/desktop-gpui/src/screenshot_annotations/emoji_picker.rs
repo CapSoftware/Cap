@@ -147,13 +147,12 @@ enum Row {
 /// Every word of the query starts a word of the emoji's name: "thumbs" finds
 /// thumbs up, "flag ger" finds Germany's flag.
 fn matches(name: &str, query: &[String]) -> bool {
-    let words: Vec<&str> = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    query
-        .iter()
-        .all(|part| words.iter().any(|word| word.starts_with(part.as_str())))
+    query.iter().all(|part| starts_word(name, part))
+}
+
+fn starts_word(name: &str, part: &str) -> bool {
+    name.split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.starts_with(part))
 }
 
 fn query_words(query: &str) -> Vec<String> {
@@ -187,13 +186,8 @@ fn local_names(locale: crate::i18n::Locale) -> Option<&'static str> {
 /// words (Japanese, Chinese) may sit anywhere in the names.
 fn matches_local(names: &str, query: &[String]) -> bool {
     let names = names.to_lowercase();
-    let words: Vec<&str> = names
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
     query.iter().all(|part| {
-        words.iter().any(|word| word.starts_with(part.as_str()))
-            || (!part.is_ascii() && names.contains(part.as_str()))
+        starts_word(&names, part) || (!part.is_ascii() && names.contains(part.as_str()))
     })
 }
 
@@ -624,6 +618,24 @@ fn render_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_emoji_search() {
+        let queries = ["f", "fl", "fla", "flag", "flag g", "flag ge", "flag ger"];
+        let expected = queries.map(|query| search_in(query, None));
+        assert!(expected[6].contains(&"🇩🇪"));
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result =
+                std::hint::black_box(queries.map(|query| search_in(std::hint::black_box(query), None)));
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("emoji_search {} us", samples[10]);
+    }
 
     #[test]
     fn search_matches_the_start_of_each_word() {
