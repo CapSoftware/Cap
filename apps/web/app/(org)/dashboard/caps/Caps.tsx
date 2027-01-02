@@ -271,8 +271,9 @@ export const Caps = ({
 			) {
 				const active = document.activeElement;
 				// Deleting is immediate and permanent, so the key only counts on the
-				// page itself: not inside an open dialog (Move, Share), not while a
-				// held key repeats, and not while the previous delete is running.
+				// page itself: not inside an open dialog (Move, Share) or menu (a
+				// card's "…" menu), not while a held key repeats, and not while the
+				// previous delete is running.
 				// The shortcut skips the confirmation dialog, so it only acts on
 				// Caps the viewer can see; "Select all" can reach thousands of
 				// Caps across pages, which must go through the confirmed button.
@@ -283,7 +284,9 @@ export const Caps = ({
 					selectedCaps.every((id) => pageIdSet.has(id)) &&
 					!["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName || "") &&
 					!(active instanceof HTMLElement && active.isContentEditable) &&
-					!active?.closest('[role="dialog"], [role="alertdialog"]')
+					!active?.closest(
+						'[role="dialog"], [role="alertdialog"], [role="menu"]',
+					)
 				) {
 					if (e.key === "Backspace") {
 						e.preventDefault();
