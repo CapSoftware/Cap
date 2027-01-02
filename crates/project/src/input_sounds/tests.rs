@@ -920,6 +920,43 @@ fn a_split_between_a_modifier_and_its_key_keeps_both_sounds() {
 }
 
 #[test]
+fn shortcuts_only_sort_takes_used_by_audible_clips() {
+    let mut project = project(
+        serde_json::json!({
+            "segments": [
+                { "start": 0.0, "end": 1.0, "timescale": 1.0, "recordingSegment": 1, "speedAudioMode": "mute" },
+                { "start": 0.0, "end": 1.0, "timescale": 1.0, "recordingSegment": 2 },
+                { "start": 0.0, "end": 1.0, "timescale": 1.0, "recordingSegment": 3 },
+                { "start": 0.0, "end": 1.0, "timescale": 1.0, "recordingSegment": 3 }
+            ],
+            "zoomSegments": []
+        }),
+        true,
+        false,
+    );
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![shown(2.0, 3.0)];
+    let keyboard = KeyboardEvents {
+        presses: vec![press("K", 550.0, false), press("K", 500.0, true)],
+    };
+    let mut takes = [InputSoundTake {
+        keyboard: &keyboard,
+        keyboard_offset_secs: 0.0,
+        clicks: &[],
+    }; 4];
+    takes[2].keyboard_offset_secs = f64::NAN;
+    let windows = clip_windows(project.timeline.as_ref().unwrap());
+    let mut ordered = vec![None; takes.len()];
+    let heard = ShownShortcuts::new(&project).heard(&windows, &takes, &mut ordered, &[]);
+    assert!(ordered[..3].iter().all(Option::is_none));
+    assert_eq!(ordered[3].as_ref().unwrap().len(), 2);
+    assert_eq!(heard[2], [true, false]);
+    assert_eq!(heard[3], [false, false]);
+    let events = input_sound_events(&project, &takes);
+    assert_eq!(key_times(&events, true), [2.5]);
+    assert_eq!(key_times(&events, false), [2.55]);
+}
+
+#[test]
 fn a_repeated_range_sounds_only_the_shortcut_each_place_shows() {
     let mut project = project(
         serde_json::json!({
