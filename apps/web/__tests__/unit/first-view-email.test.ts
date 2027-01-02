@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	query: vi.fn(),
 	sendEmail: vi.fn(),
+	sendSlack: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -17,10 +18,18 @@ vi.mock("@cap/env", () => ({
 vi.mock("@cap/database/emails/config", () => ({
 	sendEmail: mocks.sendEmail,
 }));
+vi.mock("@/lib/slack/first-view", () => ({
+	sendFirstViewSlackMessage: mocks.sendSlack,
+}));
 
 import { sendFirstViewEmail } from "@/lib/Notification";
+import { SLACK_RULE_CASES } from "../fixtures/slack-first-view-rule-cases";
 
-type Pauses = { pauseViews?: boolean; pauseAnonViews?: boolean };
+type Pauses = {
+	pauseViews?: boolean;
+	pauseAnonViews?: boolean;
+	pauseSlackFirstView?: boolean;
+};
 
 function storeVideo(pauses: Pauses) {
 	let firstViewEmailSentAt: Date | null = null;
@@ -42,6 +51,7 @@ function storeVideo(pauses: Pauses) {
 					[
 						firstViewEmailSentAt,
 						"Demo",
+						"org",
 						"owner",
 						"owner@example.com",
 						preferences,
@@ -78,6 +88,8 @@ const signedInView = () =>
 beforeEach(() => {
 	mocks.query.mockReset();
 	mocks.sendEmail.mockReset();
+	mocks.sendSlack.mockReset();
+	mocks.sendSlack.mockResolvedValue(undefined);
 });
 
 describe("first view email", () => {
@@ -119,6 +131,7 @@ describe("first view email", () => {
 			await laterView();
 
 			expect(mocks.sendEmail).not.toHaveBeenCalled();
+			expect(mocks.sendSlack).not.toHaveBeenCalled();
 		},
 	);
 
@@ -145,5 +158,101 @@ describe("first view email", () => {
 
 		expect(video.firstViewRecorded()).toBe(false);
 		expect(mocks.sendEmail).not.toHaveBeenCalled();
+		expect(mocks.sendSlack).not.toHaveBeenCalled();
+	});
+});
+
+describe("first view Slack message", () => {
+	it("messages the owner in Slack once, however many views follow", async () => {
+		storeVideo({});
+
+		await signedInView();
+		await anonymousView();
+		await signedInView();
+
+		expect(mocks.sendSlack).toHaveBeenCalledExactlyOnceWith({
+			organizationId: "org",
+			ownerEmail: "owner@example.com",
+			videoName: "Demo",
+			videoUrl: "https://cap.test/s/video",
+			viewerName: "Teammate",
+		});
+		expect(mocks.sendEmail).toHaveBeenCalledOnce();
+	});
+
+	it("skips Slack when the owner turned it off, and still emails", async () => {
+		const video = storeVideo({ pauseSlackFirstView: true });
+
+		await anonymousView();
+
+		expect(video.firstViewRecorded()).toBe(true);
+		expect(mocks.sendSlack).not.toHaveBeenCalled();
+		expect(mocks.sendEmail).toHaveBeenCalledOnce();
+	});
+
+	it("sends nothing when both the email and Slack are off", async () => {
+		storeVideo({ pauseAnonViews: true, pauseSlackFirstView: true });
+
+		await anonymousView();
+
+		expect(mocks.sendSlack).not.toHaveBeenCalled();
+		expect(mocks.sendEmail).not.toHaveBeenCalled();
+	});
+
+	it.each(
+		SLACK_RULE_CASES.flatMap((rule) => [
+			{
+				...rule,
+				viewer: "anonymous",
+				view: anonymousView,
+				emailOn: !rule.pauseAnonViews,
+			},
+			{
+				...rule,
+				viewer: "signed-in",
+				view: signedInView,
+				emailOn: !rule.pauseViews,
+			},
+		]),
+	)(
+		"Slack $slackOn, email $emailOn for a $viewer first view with slack=$pauseSlackFirstView views=$pauseViews anon=$pauseAnonViews",
+		async ({
+			pauseSlackFirstView,
+			pauseViews,
+			pauseAnonViews,
+			slackOn,
+			emailOn,
+			view,
+		}) => {
+			storeVideo({ pauseSlackFirstView, pauseViews, pauseAnonViews });
+
+			await view();
+
+			expect(mocks.sendSlack).toHaveBeenCalledTimes(slackOn ? 1 : 0);
+			expect(mocks.sendEmail).toHaveBeenCalledTimes(emailOn ? 1 : 0);
+		},
+	);
+
+	it("still messages in Slack when the owner turned it on but paused the email", async () => {
+		storeVideo({
+			pauseViews: true,
+			pauseAnonViews: true,
+			pauseSlackFirstView: false,
+		});
+
+		await anonymousView();
+
+		expect(mocks.sendSlack).toHaveBeenCalledOnce();
+		expect(mocks.sendEmail).not.toHaveBeenCalled();
+	});
+
+	it("still emails when the Slack message fails", async () => {
+		storeVideo({});
+		mocks.sendSlack.mockRejectedValue(new Error("Slack down"));
+		vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await anonymousView();
+
+		expect(mocks.sendEmail).toHaveBeenCalledOnce();
 	});
 });

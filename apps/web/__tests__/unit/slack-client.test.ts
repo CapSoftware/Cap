@@ -1,8 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const env = vi.hoisted(() => ({ SLACK_MESSAGES_ENABLED: false }));
+vi.mock("@cap/env", () => ({ serverEnv: () => env }));
+
 import {
 	buildSlackInstallUrl,
 	exchangeSlackOAuthCode,
-	SLACK_BOT_SCOPES,
+	findSlackUserIdByEmail,
+	postSlackMessage,
+	SLACK_MESSAGE_SCOPES,
+	SLACK_UNFURL_SCOPES,
 	type SlackUnfurlError,
 	sendSlackUnfurl,
 } from "@/lib/slack/client";
@@ -14,7 +21,13 @@ const config = {
 	redirectUrl: "https://cap.so/api/integrations/slack/callback",
 };
 
-const slackResponse = (scope = SLACK_BOT_SCOPES.join(",")) =>
+const ALL_SCOPES = [...SLACK_UNFURL_SCOPES, ...SLACK_MESSAGE_SCOPES].join(",");
+
+afterEach(() => {
+	env.SLACK_MESSAGES_ENABLED = false;
+});
+
+const slackResponse = (scope = ALL_SCOPES) =>
 	new Response(
 		JSON.stringify({
 			ok: true,
@@ -42,7 +55,9 @@ describe("Slack API client", () => {
 		expect(url.origin).toBe("https://slack.com");
 		expect(url.pathname).toBe("/oauth/v2/authorize");
 		expect(url.searchParams.get("client_id")).toBe("client-id");
-		expect(url.searchParams.get("scope")).toBe(SLACK_BOT_SCOPES.join(","));
+		expect(url.searchParams.get("scope")).toBe(
+			"links:read,links:write,links.embed:write",
+		);
 		expect(url.searchParams.get("redirect_uri")).toBe(config.redirectUrl);
 		expect(url.searchParams.get("state")).toBe("signed-state");
 	});
@@ -57,7 +72,7 @@ describe("Slack API client", () => {
 
 		expect(result).toEqual({
 			accessToken: "xoxb-token",
-			scope: SLACK_BOT_SCOPES.join(","),
+			scope: ALL_SCOPES,
 			botUserId: "B123",
 			teamId: "T123",
 			teamName: "Cap",
@@ -186,5 +201,117 @@ describe("Slack API client", () => {
 			retryable: false,
 		} satisfies Partial<SlackUnfurlError>);
 		expect(fetchImpl).toHaveBeenCalledOnce();
+	});
+});
+
+describe("Slack messages", () => {
+	const message = {
+		token: "xoxb-token",
+		channel: "U123",
+		text: "hi",
+		blocks: [],
+	};
+	const json = (body: unknown, status = 200, headers = {}) =>
+		new Response(JSON.stringify(body), {
+			status,
+			headers: { "Content-Type": "application/json", ...headers },
+		});
+
+	it("asks for the message scopes only once they are enabled", () => {
+		env.SLACK_MESSAGES_ENABLED = true;
+		const url = new URL(
+			buildSlackInstallUrl({ config, state: "signed-state" }),
+		);
+
+		expect(url.searchParams.get("scope")).toBe(
+			"links:read,links:write,links.embed:write,chat:write,users:read,users:read.email",
+		);
+	});
+
+	it("keeps installs working when Slack grants only the unfurl scopes", async () => {
+		const fetchImpl = vi.fn(async () =>
+			slackResponse(SLACK_UNFURL_SCOPES.join(",")),
+		);
+
+		await expect(
+			exchangeSlackOAuthCode({
+				code: "oauth-code",
+				config,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+			}),
+		).resolves.toMatchObject({ teamId: "T123" });
+	});
+
+	it("does not resend a message after a failure that may already have posted", async () => {
+		const fetchImpl = vi.fn(async () =>
+			json({ ok: false, error: "internal_error" }, 500),
+		);
+
+		await expect(
+			postSlackMessage({
+				...message,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				sleepImpl: async () => undefined,
+			}),
+		).rejects.toThrow("Slack message failed: internal_error");
+		expect(fetchImpl).toHaveBeenCalledOnce();
+	});
+
+	it("retries once when Slack rate limits the message", async () => {
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(
+				json({ ok: false, error: "ratelimited" }, 429, { "Retry-After": "1" }),
+			)
+			.mockResolvedValueOnce(json({ ok: true }));
+		const sleepImpl = vi.fn(async () => undefined);
+
+		await postSlackMessage({
+			...message,
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+			sleepImpl,
+		});
+
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+		expect(sleepImpl).toHaveBeenCalledExactlyOnceWith(1000);
+	});
+
+	it("gives up rather than retrying before Slack's rate limit clears", async () => {
+		const fetchImpl = vi.fn(async () =>
+			json({ ok: false, error: "ratelimited" }, 429, { "Retry-After": "30" }),
+		);
+		const sleepImpl = vi.fn(async () => undefined);
+
+		await expect(
+			postSlackMessage({
+				...message,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				sleepImpl,
+			}),
+		).rejects.toThrow("Slack message failed: ratelimited");
+		expect(fetchImpl).toHaveBeenCalledOnce();
+		expect(sleepImpl).not.toHaveBeenCalled();
+	});
+
+	it("finds the Slack user for an email, or nobody", async () => {
+		const found = vi.fn(async () => json({ ok: true, user: { id: "U123" } }));
+		await expect(
+			findSlackUserIdByEmail({
+				token: "xoxb-token",
+				email: "owner@example.com",
+				fetchImpl: found as unknown as typeof fetch,
+			}),
+		).resolves.toBe("U123");
+
+		const missing = vi.fn(async () =>
+			json({ ok: false, error: "users_not_found" }),
+		);
+		await expect(
+			findSlackUserIdByEmail({
+				token: "xoxb-token",
+				email: "owner@example.com",
+				fetchImpl: missing as unknown as typeof fetch,
+			}),
+		).resolves.toBeNull();
 	});
 });

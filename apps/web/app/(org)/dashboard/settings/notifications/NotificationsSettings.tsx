@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { updatePreferences } from "@/actions/notifications/update-preferences";
+import { isSlackFirstViewPaused } from "@/lib/notification-preferences";
 import { useDashboardContext } from "../../Contexts";
 import {
 	SettingsCard,
@@ -19,6 +20,7 @@ type NotificationPreferences = {
 	pauseViews: boolean;
 	pauseReactions: boolean;
 	pauseAnonViews: boolean;
+	pauseSlackFirstView?: boolean;
 };
 
 const DEFAULT_PREFERENCES: NotificationPreferences = {
@@ -56,13 +58,23 @@ const NOTIFICATION_TYPES: {
 		description: "Alert when an anonymous viewer watches one of your Caps.",
 	},
 	{
+		key: "pauseSlackFirstView",
+		title: "First view in Slack",
+		description:
+			"Slack message when one of your Caps gets its first view. Off while a view alert is paused, until you change it.",
+	},
+	{
 		key: "pauseReactions",
 		title: "Reactions",
 		description: "In-app alert when someone reacts to one of your Caps.",
 	},
 ];
 
-export const NotificationsSettings = () => {
+export const NotificationsSettings = ({
+	slackMessagesEnabled,
+}: {
+	slackMessagesEnabled: boolean;
+}) => {
 	const router = useRouter();
 	const { userPreferences } = useDashboardContext();
 	const [preferences, setPreferences] = useState<NotificationPreferences>(
@@ -79,25 +91,34 @@ export const NotificationsSettings = () => {
 		onError: () => toast.error("Failed to update notification preferences"),
 	});
 
+	const isPaused = (key: keyof NotificationPreferences) =>
+		key === "pauseSlackFirstView"
+			? isSlackFirstViewPaused(preferences)
+			: preferences[key] === true;
+
 	const toggle = (key: keyof NotificationPreferences) => {
 		const previous = preferences;
-		const next = { ...preferences, [key]: !preferences[key] };
+		const next = { ...preferences, [key]: !isPaused(key) };
 		setPreferences(next);
 		mutate(next, { onError: () => setPreferences(previous) });
 	};
+
+	const notificationTypes = slackMessagesEnabled
+		? NOTIFICATION_TYPES
+		: NOTIFICATION_TYPES.filter(({ key }) => key !== "pauseSlackFirstView");
 
 	return (
 		<div className="mx-auto w-full max-w-4xl">
 			<SettingsSection title="Notify me about">
 				<SettingsCard>
-					{NOTIFICATION_TYPES.map(({ key, title, description }) => (
+					{notificationTypes.map(({ key, title, description }) => (
 						<SettingsRow
 							key={key}
 							title={title}
 							description={description}
 							control={
 								<Switch
-									checked={!preferences[key]}
+									checked={!isPaused(key)}
 									onCheckedChange={() => toggle(key)}
 									aria-label={`${title} notifications`}
 								/>

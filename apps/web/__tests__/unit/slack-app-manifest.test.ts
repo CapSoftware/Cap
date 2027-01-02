@@ -8,6 +8,7 @@ type SlackAppManifest = {
 		background_color: string;
 	};
 	features: {
+		app_home: Record<string, boolean>;
 		unfurl_domains: string[];
 	};
 	oauth_config: {
@@ -35,10 +36,16 @@ describe("Slack app manifest", () => {
 			background_color: "#1e60e6",
 		});
 		expect(manifest.features.unfurl_domains).toEqual(["cap.so", "cap.link"]);
+		expect(manifest.features.app_home).toMatchObject({
+			messages_tab_enabled: true,
+		});
 		expect(manifest.oauth_config.scopes.bot).toEqual([
 			"links:read",
 			"links:write",
 			"links.embed:write",
+			"chat:write",
+			"users:read",
+			"users:read.email",
 		]);
 		expect(manifest.oauth_config.redirect_urls).toEqual([
 			"https://cap.so/api/integrations/slack/callback",

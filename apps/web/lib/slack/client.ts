@@ -1,10 +1,21 @@
 import { serverEnv } from "@cap/env";
 
-export const SLACK_BOT_SCOPES = [
+export const SLACK_UNFURL_SCOPES = [
 	"links:read",
 	"links:write",
 	"links.embed:write",
 ] as const;
+
+export const SLACK_MESSAGE_SCOPES = [
+	"chat:write",
+	"users:read",
+	"users:read.email",
+] as const;
+
+export const slackBotScopes = (): readonly string[] =>
+	serverEnv().SLACK_MESSAGES_ENABLED
+		? [...SLACK_UNFURL_SCOPES, ...SLACK_MESSAGE_SCOPES]
+		: SLACK_UNFURL_SCOPES;
 
 type SlackConfig = {
 	clientId: string;
@@ -87,7 +98,7 @@ export const buildSlackInstallUrl = ({
 }) => {
 	const url = new URL("https://slack.com/oauth/v2/authorize");
 	url.searchParams.set("client_id", config.clientId);
-	url.searchParams.set("scope", SLACK_BOT_SCOPES.join(","));
+	url.searchParams.set("scope", slackBotScopes().join(","));
 	url.searchParams.set("redirect_uri", config.redirectUrl);
 	url.searchParams.set("state", state);
 	return url.toString();
@@ -141,7 +152,7 @@ export const exchangeSlackOAuthCode = async ({
 	) {
 		throw new Error("Slack OAuth response is missing workspace credentials");
 	}
-	if (!SLACK_BOT_SCOPES.every((scope) => grantedScopes.includes(scope))) {
+	if (!SLACK_UNFURL_SCOPES.every((scope) => grantedScopes.includes(scope))) {
 		throw new Error("Slack OAuth response is missing required unfurl scopes");
 	}
 
@@ -218,5 +229,96 @@ export const sendSlackUnfurl = async ({
 			}
 			await sleepImpl(attempt * 250);
 		}
+	}
+};
+
+export const findSlackUserIdByEmail = async ({
+	token,
+	email,
+	fetchImpl = fetch,
+}: {
+	token: string;
+	email: string;
+	fetchImpl?: typeof fetch;
+}) => {
+	const response = await fetchImpl(
+		"https://slack.com/api/users.lookupByEmail",
+		{
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/x-www-form-urlencoded",
+			},
+			body: new URLSearchParams({ email }),
+			signal: AbortSignal.timeout(10_000),
+		},
+	);
+	const body = await parseSlackResponse(response);
+	if (body.ok === true) {
+		const user = body.user;
+		return user &&
+			typeof user === "object" &&
+			typeof (user as { id?: unknown }).id === "string"
+			? (user as { id: string }).id
+			: null;
+	}
+	if (body.error === "users_not_found") return null;
+	throw new Error(
+		`Slack user lookup failed: ${typeof body.error === "string" ? body.error : response.status}`,
+	);
+};
+
+const MAX_MESSAGE_RETRY_WAIT_MS = 10_000;
+
+// chat.postMessage has no idempotency key, so only a rate-limited request,
+// which Slack did not process, is retried. Any other failure may already
+// have posted, and retrying it could send the message twice.
+export const postSlackMessage = async ({
+	token,
+	channel,
+	text,
+	blocks,
+	fetchImpl = fetch,
+	sleepImpl = sleep,
+}: {
+	token: string;
+	channel: string;
+	text: string;
+	blocks: unknown[];
+	fetchImpl?: typeof fetch;
+	sleepImpl?: (durationMs: number) => Promise<void>;
+}) => {
+	for (let attempt = 1; ; attempt++) {
+		const response = await fetchImpl("https://slack.com/api/chat.postMessage", {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json; charset=utf-8",
+			},
+			body: JSON.stringify({
+				channel,
+				text,
+				blocks,
+				unfurl_links: false,
+				unfurl_media: false,
+			}),
+			signal: AbortSignal.timeout(10_000),
+		});
+		if (response.status === 429 && attempt < 2) {
+			const retryAfterSeconds = Number(response.headers.get("Retry-After"));
+			const retryAfterMs =
+				Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+					? retryAfterSeconds * 1000
+					: 1000;
+			if (retryAfterMs <= MAX_MESSAGE_RETRY_WAIT_MS) {
+				await sleepImpl(retryAfterMs);
+				continue;
+			}
+		}
+		const body = await parseSlackResponse(response);
+		if (response.ok && body.ok === true) return;
+		throw new Error(
+			`Slack message failed: ${typeof body.error === "string" ? body.error : response.status}`,
+		);
 	}
 };

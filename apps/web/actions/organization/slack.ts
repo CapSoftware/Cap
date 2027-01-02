@@ -1,6 +1,7 @@
 "use server";
 
 import { getCurrentUser } from "@cap/database/auth/session";
+import { serverEnv } from "@cap/env";
 import type { Organisation } from "@cap/web-domain";
 import { revalidatePath } from "next/cache";
 import { isSlackIntegrationConfigured } from "@/lib/slack/client";
@@ -27,6 +28,7 @@ export const getOrganizationSlackSettings = async (
 	await requireSlackSettingsManager(organizationId);
 	return {
 		configured: isSlackIntegrationConfigured(),
+		messagesEnabled: serverEnv().SLACK_MESSAGES_ENABLED,
 		installations: await listSlackInstallations(organizationId),
 	};
 };
