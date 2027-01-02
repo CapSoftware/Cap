@@ -287,6 +287,7 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "users.svg",
     "cloud.svg",
     "file-text.svg",
+    "file-video.svg",
     // The documents window (`meetings_ui/documents`). Lucide 24x24 originals.
     "panel-left.svg",
     "square-pen.svg",

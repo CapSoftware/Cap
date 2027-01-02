@@ -2900,6 +2900,8 @@ file = "文件"
 link = "分享链接"
 
 [editor.export.done]
+show_in_folder = "在文件夹中显示"
+file_unavailable = "无法访问导出的文件。"
 copy_file = "复制到剪贴板"
 copy_link = "复制链接"
 file_copied = "已复制"
