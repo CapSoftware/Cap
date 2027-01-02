@@ -252,38 +252,39 @@ export function mapOutputRangeToSourceRanges(
 	outputRange: VideoEditRange,
 	editSpec: VideoEditSpec,
 ) {
-	return mapOutputRangeToNormalizedSourceRanges(
-		outputRange,
+	return mapOutputRangesToSource(
+		[outputRange],
 		normalizeKeepRanges(editSpec.keepRanges, editSpec.sourceDuration),
-	);
+	).keepRanges;
 }
 
-function mapOutputRangeToNormalizedSourceRanges(
-	outputRange: VideoEditRange,
+function mapOutputRangesToSource(
+	outputRanges: VideoEditRange[],
 	normalized: VideoEditSpec,
 ) {
 	const sourceRanges: VideoEditRange[] = [];
-	let outputCursor = 0;
-
+	let outputStart = 0;
+	let index = 0;
 	for (const sourceRange of normalized.keepRanges) {
-		const sourceRangeDuration = sourceRange.end - sourceRange.start;
-		const outputStart = outputCursor;
-		const outputEnd = outputCursor + sourceRangeDuration;
-		const overlapStart = Math.max(outputRange.start, outputStart);
-		const overlapEnd = Math.min(outputRange.end, outputEnd);
-
-		if (hasMinRangeDuration(overlapStart, overlapEnd)) {
-			sourceRanges.push({
-				start: roundEditTime(sourceRange.start + overlapStart - outputStart),
-				end: roundEditTime(sourceRange.start + overlapEnd - outputStart),
-			});
+		const outputEnd = outputStart + (sourceRange.end - sourceRange.start);
+		while (index < outputRanges.length) {
+			const range = outputRanges[index];
+			if (!range || range.start >= outputEnd) break;
+			const start = Math.max(range.start, outputStart);
+			const end = Math.min(range.end, outputEnd);
+			if (hasMinRangeDuration(start, end)) {
+				sourceRanges.push({
+					start: roundEditTime(sourceRange.start + start - outputStart),
+					end: roundEditTime(sourceRange.start + end - outputStart),
+				});
+			}
+			if (range.end > outputEnd) break;
+			index++;
 		}
-
-		outputCursor = outputEnd;
+		if (index === outputRanges.length) break;
+		outputStart = outputEnd;
 	}
-
-	return normalizeKeepRanges(sourceRanges, normalized.sourceDuration)
-		.keepRanges;
+	return normalizeKeepRanges(sourceRanges, normalized.sourceDuration);
 }
 
 export function composeEditSpecs(
@@ -299,11 +300,7 @@ export function composeEditSpecs(
 		nextOutputSpec.keepRanges,
 		previousOutputDuration,
 	);
-	const sourceRanges = next.keepRanges.flatMap((range) =>
-		mapOutputRangeToNormalizedSourceRanges(range, previous),
-	);
-
-	return normalizeKeepRanges(sourceRanges, previous.sourceDuration);
+	return mapOutputRangesToSource(next.keepRanges, previous);
 }
 
 export function remapCurrentOutputTimeThroughEdit(
