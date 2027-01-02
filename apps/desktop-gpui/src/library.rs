@@ -417,7 +417,7 @@ fn recording_item(path: PathBuf, meta: RecordingMeta, sort_time_millis: f64) -> 
 /// Recordings only: `list_screenshots` is a separate command behind a separate
 /// settings page.
 pub fn list_recordings_in(dirs: &[PathBuf]) -> Vec<RecordingItem> {
-    recording_items_in(dirs).collect()
+    scanned_parallel_in(dirs, |recording| Some(recording.into_item()))
 }
 
 fn recording_items_in(dirs: &[PathBuf]) -> impl Iterator<Item = RecordingItem> {
@@ -451,7 +451,7 @@ impl ScannedRecording {
     }
 }
 
-fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecording> {
+fn scanned_paths_in(dirs: &[PathBuf]) -> Vec<(PathBuf, f64)> {
     let mut paths = Vec::new();
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -459,22 +459,128 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_dir() || is_fresh_blank(&path) {
-                continue;
+            match entry.file_type() {
+                Ok(file_type) if file_type.is_dir() => {
+                    if is_fresh_blank(&path) {
+                        continue;
+                    }
+                    let sort_time_millis = entry
+                        .metadata()
+                        .map_or(0.0, |metadata| metadata_sort_time_millis(&metadata));
+                    paths.push((path, sort_time_millis));
+                }
+                Ok(file_type) if file_type.is_symlink() => {
+                    let Ok(metadata) = path.metadata() else {
+                        continue;
+                    };
+                    if !metadata.is_dir() || is_fresh_blank(&path) {
+                        continue;
+                    }
+                    paths.push((path, metadata_sort_time_millis(&metadata)));
+                }
+                Ok(_) => continue,
+                Err(_) => {
+                    if !path.is_dir() || is_fresh_blank(&path) {
+                        continue;
+                    }
+                    let sort_time_millis = media_sort_time_millis(&path);
+                    paths.push((path, sort_time_millis));
+                }
             }
-            let sort_time_millis = media_sort_time_millis(&path);
-            paths.push((path, sort_time_millis));
         }
     }
     paths.sort_by(|(_, a), (_, b)| b.total_cmp(a));
-    paths.into_iter().filter_map(|(path, sort_time_millis)| {
-        let meta = RecordingMeta::load_for_project(&path).ok()?;
-        Some(ScannedRecording {
-            path,
-            meta,
-            sort_time_millis,
+    paths
+}
+
+fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecording> {
+    scanned_paths_in(dirs)
+        .into_iter()
+        .filter_map(|(path, sort_time_millis)| {
+            let meta = RecordingMeta::load_for_project(&path).ok()?;
+            Some(ScannedRecording {
+                path,
+                meta,
+                sort_time_millis,
+            })
         })
-    })
+}
+
+fn scanned_recordings_full_in(
+    dirs: &[PathBuf],
+    keep: &(dyn Fn(&ScannedRecording) -> bool + Sync),
+) -> Vec<ScannedRecording> {
+    scanned_parallel_in(dirs, |recording| keep(&recording).then_some(recording))
+}
+
+fn scanned_parallel_in<T>(
+    dirs: &[PathBuf],
+    map: impl Fn(ScannedRecording) -> Option<T> + Sync,
+) -> Vec<T>
+where
+    T: Send,
+{
+    let paths = scanned_paths_in(dirs);
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|parallelism| parallelism.get())
+        .unwrap_or(4)
+        .min(paths.len());
+    if threads <= 1 {
+        return paths
+            .into_iter()
+            .filter_map(|(path, sort_time_millis)| {
+                let meta = RecordingMeta::load_for_project(&path).ok()?;
+                map(ScannedRecording {
+                    path,
+                    meta,
+                    sort_time_millis,
+                })
+            })
+            .collect();
+    }
+    let load_chunk = |chunk: &[(PathBuf, f64)]| {
+        chunk
+            .iter()
+            .filter_map(|(path, sort_time_millis)| {
+                let meta = RecordingMeta::load_for_project(path).ok()?;
+                map(ScannedRecording {
+                    path: path.clone(),
+                    meta,
+                    sort_time_millis: *sort_time_millis,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let chunk_size = paths.len().div_ceil(threads);
+    let mut chunks: Vec<Vec<T>> = (0..paths.len().div_ceil(chunk_size))
+        .map(|_| Vec::new())
+        .collect();
+    let mut failed: Vec<usize> = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (index, chunk) in paths.chunks(chunk_size).enumerate() {
+            let spawned = std::thread::Builder::new().spawn_scoped(scope, || load_chunk(chunk));
+            match spawned {
+                Ok(handle) => handles.push((index, handle)),
+                Err(_) => failed.push(index),
+            }
+        }
+        for (index, handle) in handles {
+            match handle.join() {
+                Ok(loaded) => chunks[index] = loaded,
+                Err(_) => failed.push(index),
+            }
+        }
+    });
+    for index in failed {
+        let start = index * chunk_size;
+        let end = (start + chunk_size).min(paths.len());
+        chunks[index] = load_chunk(&paths[start..end]);
+    }
+    chunks.into_iter().flatten().collect()
 }
 
 pub fn recording_at(path: &Path) -> Option<RecordingItem> {
@@ -501,58 +607,62 @@ pub fn find_incomplete_recordings_in(
     dirs: &[PathBuf],
     active_recording: Option<&Path>,
 ) -> Vec<IncompleteRecordingItem> {
-    scanned_recordings_in(dirs)
-        .filter(|recording| {
-            let status = recording.status();
-            (matches!(
-                status,
-                RecordingStatus::InProgress | RecordingStatus::NeedsRemux
-            ) || (matches!(status, RecordingStatus::Failed { .. })
-                && (recording_mode(&recording.meta) == RecordingMode::Studio
-                    || (Loss::salvage_reason(&recording.meta).is_some()
-                        && recording
-                            .path
-                            .join("content/output.mp4")
-                            .symlink_metadata()
-                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)))))
-                && active_recording != Some(recording.path.as_path())
-                && is_recording_after_recovery_cutoff(
-                    &recording.meta.pretty_name,
-                    recording.sort_time_millis,
-                )
-                && !cap_recording::recovery::is_recording_elsewhere(&recording.path)
-        })
-        .filter_map(|recording| {
-            let ScannedRecording { path, meta, .. } = recording;
-            if recording_mode(&meta) == RecordingMode::Instant {
-                cap_recording::instant_video::ensure_finished(&path.join("content")).ok()?;
-                let display = path.join("content/display");
-                if !display.join("init.mp4").is_file() {
-                    return None;
-                }
-                let segment_count = std::fs::read_dir(display)
-                    .ok()?
-                    .filter_map(Result::ok)
-                    .filter(|entry| RecoveryManager::is_m4s_complete(&entry.path()))
-                    .count();
-                return (segment_count > 0).then_some(IncompleteRecordingItem {
-                    loss: Loss::for_recovery(&path, &meta),
-                    project_path: path,
-                    pretty_name: meta.pretty_name,
-                    segment_count,
-                    estimated_duration_secs: 0.0,
-                });
+    let keep_lock = std::sync::Mutex::new(());
+    scanned_recordings_full_in(dirs, &|recording| {
+        let _guard = keep_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let status = recording.status();
+        (matches!(
+            status,
+            RecordingStatus::InProgress | RecordingStatus::NeedsRemux
+        ) || (matches!(status, RecordingStatus::Failed { .. })
+            && (recording_mode(&recording.meta) == RecordingMode::Studio
+                || (Loss::salvage_reason(&recording.meta).is_some()
+                    && recording
+                        .path
+                        .join("content/output.mp4")
+                        .symlink_metadata()
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)))))
+            && active_recording != Some(recording.path.as_path())
+            && is_recording_after_recovery_cutoff(
+                &recording.meta.pretty_name,
+                recording.sort_time_millis,
+            )
+            && !cap_recording::recovery::is_recording_elsewhere(&recording.path)
+    })
+    .into_iter()
+    .filter_map(|recording| {
+        let ScannedRecording { path, meta, .. } = recording;
+        if recording_mode(&meta) == RecordingMode::Instant {
+            cap_recording::instant_video::ensure_finished(&path.join("content")).ok()?;
+            let display = path.join("content/display");
+            if !display.join("init.mp4").is_file() {
+                return None;
             }
-            let incomplete = RecoveryManager::inspect_recording(&path)?;
-            (!incomplete.recoverable_segments.is_empty()).then_some(IncompleteRecordingItem {
-                loss: None,
+            let segment_count = std::fs::read_dir(display)
+                .ok()?
+                .filter_map(Result::ok)
+                .filter(|entry| RecoveryManager::is_m4s_complete(&entry.path()))
+                .count();
+            return (segment_count > 0).then_some(IncompleteRecordingItem {
+                loss: Loss::for_recovery(&path, &meta),
                 project_path: path,
                 pretty_name: meta.pretty_name,
-                segment_count: incomplete.recoverable_segments.len(),
-                estimated_duration_secs: incomplete.estimated_duration.as_secs_f64(),
-            })
+                segment_count,
+                estimated_duration_secs: 0.0,
+            });
+        }
+        let incomplete = RecoveryManager::inspect_recording(&path)?;
+        (!incomplete.recoverable_segments.is_empty()).then_some(IncompleteRecordingItem {
+            loss: None,
+            project_path: path,
+            pretty_name: meta.pretty_name,
+            segment_count: incomplete.recoverable_segments.len(),
+            estimated_duration_secs: incomplete.estimated_duration.as_secs_f64(),
         })
-        .collect()
+    })
+    .collect()
 }
 
 pub fn find_incomplete_recordings() -> Vec<IncompleteRecordingItem> {
@@ -4066,7 +4176,8 @@ mod tests {
         dirs: &[PathBuf],
         active_recording: Option<&Path>,
     ) -> Vec<IncompleteRecordingItem> {
-        list_recordings_in(dirs)
+        recording_items_in(dirs)
+            .collect::<Vec<_>>()
             .into_iter()
             .filter(|item| {
                 matches!(
@@ -4111,6 +4222,63 @@ mod tests {
 
     fn recording_item_builds() -> usize {
         RECORDING_ITEM_BUILDS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn full_scan_retains_only_predicate_matches() {
+        let root = temp_dir("full-scan-predicate");
+        let recordings = root.join("recordings");
+        std::fs::create_dir_all(&recordings).unwrap();
+        write_incomplete_bundle(
+            &recordings,
+            "complete",
+            "Cap 2026-01-02 at 10.00.00",
+            "Complete",
+            true,
+        );
+        next_timestamp();
+        let incomplete = write_incomplete_bundle(
+            &recordings,
+            "in-progress",
+            "Cap 2026-01-03 at 10.00.00",
+            "InProgress",
+            true,
+        );
+        next_timestamp();
+        write_bundle(&recordings, "corrupt-meta", "{ not json ");
+
+        let dirs = std::slice::from_ref(&recordings);
+        let kept = scanned_recordings_full_in(dirs, &|recording| {
+            recording.status() == RecordingStatus::InProgress
+        });
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, incomplete);
+        assert_eq!(kept[0].meta.pretty_name, "Cap 2026-01-03 at 10.00.00");
+
+        let all = scanned_recordings_full_in(dirs, &|_| true);
+        assert_eq!(all.len(), 2);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn full_listing_matches_serial_listing() {
+        let root = temp_dir("full-listing-parity");
+        let recordings = root.join("recordings");
+        std::fs::create_dir_all(&recordings).unwrap();
+        write_studio_bundle(&recordings, "older", 1);
+        next_timestamp();
+        write_studio_bundle(&recordings, "newer", 2);
+        next_timestamp();
+        write_bundle(&recordings, "corrupt-meta", "{ not json ");
+
+        let dirs = std::slice::from_ref(&recordings);
+        let parallel = list_recordings_in(dirs);
+        let serial: Vec<_> = recording_items_in(dirs).collect();
+        assert_eq!(parallel, serial);
+        assert_eq!(parallel.len(), 2);
+
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
