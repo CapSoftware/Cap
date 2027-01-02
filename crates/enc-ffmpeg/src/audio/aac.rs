@@ -28,7 +28,7 @@ pub enum AACEncoderError {
 #[derive(Clone, Copy)]
 enum Priming {
     Keep,
-    TrimToFfmpegAac,
+    MatchFfmpegAac,
 }
 
 pub struct AACEncoder {
@@ -65,35 +65,48 @@ impl AACEncoder {
         input_config: AudioInfo,
         output: &mut format::context::Output,
     ) -> Result<Self, AACEncoderError> {
-        let prefer_audiotoolbox = cfg!(target_os = "macos")
+        let prefer_platform_encoder = Self::PLATFORM_RECORDING_CODEC.is_some()
             && std::env::var_os("CAP_RECORDING_FFMPEG_AAC").is_none_or(|value| value.is_empty());
-        Self::init_for_recording_with(prefer_audiotoolbox, input_config, output)
+        Self::init_for_recording_with(prefer_platform_encoder, input_config, output)
     }
 
+    /// The OS AAC encoder recordings prefer: it costs a tenth to an eighth of
+    /// the CPU of FFmpeg's `aac`.
+    pub const PLATFORM_RECORDING_CODEC: Option<&'static str> = if cfg!(target_os = "macos") {
+        Some("aac_at")
+    } else if cfg!(windows) {
+        Some("aac_mf")
+    } else {
+        None
+    };
+
     pub(crate) fn init_for_recording_with(
-        prefer_audiotoolbox: bool,
+        prefer_platform_encoder: bool,
         input_config: AudioInfo,
         output: &mut format::context::Output,
     ) -> Result<Self, AACEncoderError> {
-        if prefer_audiotoolbox {
+        if prefer_platform_encoder && let Some(name) = Self::PLATFORM_RECORDING_CODEC {
             let mut options = ffmpeg::Dictionary::new();
-            options.set("aac_at_mode", "abr");
+            if name == "aac_at" {
+                options.set("aac_at_mode", "abr");
+            }
+            // Media Foundation encodes at a constant bitrate, up to 192 kbps for mono.
             let bit_rate = if input_config.channels == 1 {
                 192_000
             } else {
                 256_000
             };
             match Self::init_with_codec(
-                "aac_at",
+                name,
                 options,
                 bit_rate,
-                Priming::TrimToFfmpegAac,
+                Priming::MatchFfmpegAac,
                 input_config,
                 output,
             ) {
                 Ok(encoder) => return Ok(encoder),
                 Err(error) => {
-                    tracing::warn!(%error, "AudioToolbox AAC encoder unavailable, using FFmpeg's");
+                    tracing::warn!(%error, name, "Platform AAC encoder unavailable, using FFmpeg's");
                 }
             }
         }
@@ -149,11 +162,16 @@ impl AACEncoder {
         let mut encoder = encoder_ctx.encoder().audio()?;
 
         let rate = {
-            let mut rates = audio_codec
-                .rates()
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>();
+            let mut rates = if name == "aac_mf" {
+                // Media Foundation's encoder takes only these, but does not list them.
+                vec![44_100, 48_000]
+            } else {
+                audio_codec
+                    .rates()
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+            };
             rates.sort();
 
             if rates.is_empty() {
@@ -198,15 +216,19 @@ impl AACEncoder {
 
         let encoder = encoder.open_with(options)?;
 
-        // Fragmented outputs keep encoder priming in the decoded timeline;
-        // dropping the priming a codec adds beyond FFmpeg's aac (e.g. 2112 vs
-        // 1024 samples for aac_at) keeps every content sample where the native
-        // encoder put it.
-        let leading_trim = match priming {
-            Priming::TrimToFfmpegAac => unsafe { (*encoder.as_ptr()).initial_padding }
-                .saturating_sub(Self::FFMPEG_AAC_PRIMING)
-                .max(0) as usize,
-            Priming::Keep => 0,
+        // Fragmented outputs keep encoder priming in the decoded timeline.
+        // Dropping the priming a codec adds beyond FFmpeg's aac (2112 vs 1024
+        // samples for aac_at), or adding the silence it lacks (aac_mf primes
+        // none), keeps every content sample where the native encoder put it.
+        let (leading_trim, leading_silence) = match priming {
+            Priming::MatchFfmpegAac => {
+                let padding = unsafe { (*encoder.as_ptr()).initial_padding };
+                (
+                    padding.saturating_sub(Self::FFMPEG_AAC_PRIMING).max(0) as usize,
+                    Self::FFMPEG_AAC_PRIMING.saturating_sub(padding).max(0) as usize,
+                )
+            }
+            Priming::Keep => (0, 0),
         };
 
         let mut output_stream = output.add_stream(codec)?;
@@ -216,7 +238,8 @@ impl AACEncoder {
         let stream_index = output_stream.index();
         Ok(Self {
             base: AudioEncoderBase::new(encoder, resampler, stream_index)
-                .with_leading_trim(leading_trim),
+                .with_leading_trim(leading_trim)
+                .with_leading_silence(leading_silence),
             stream_index,
         })
     }
