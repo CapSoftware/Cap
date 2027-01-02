@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -83,6 +84,67 @@ impl EncodedPacketStats {
     }
 }
 
+/// H.264 reorders no deeper, so a frame overtaken by this many is lost.
+const MAX_REORDER: u8 = 16;
+
+struct OpenFrame {
+    pts: i64,
+    overtaken: u8,
+    refused: bool,
+    /// The caller was told that this frame failed and counts it.
+    reported: bool,
+}
+
+#[derive(Default)]
+struct OpenFrames {
+    frames: VecDeque<OpenFrame>,
+    newest_back: Option<i64>,
+    /// What the encoder adds to every pts, known from its first packet.
+    shift: Option<i64>,
+    lost: u64,
+    uncounted: bool,
+}
+
+impl OpenFrames {
+    fn add(&mut self, pts: i64) {
+        self.frames.push_back(OpenFrame {
+            pts,
+            overtaken: 0,
+            refused: false,
+            reported: self.uncounted,
+        });
+    }
+
+    fn packet(&mut self, pts: i64) {
+        let position = |found: &dyn Fn(&OpenFrame) -> bool| self.frames.iter().position(found);
+        let index = match self.shift {
+            // Some encoders round the pts.
+            Some(shift) => (0..self.frames.len())
+                .min_by_key(|index| self.frames[*index].pts.abs_diff(pts - shift)),
+            // An encoder gives back the first frame it took first.
+            None => position(&|frame| frame.pts == pts)
+                .or_else(|| position(&|frame| !frame.refused))
+                .or(Some(0)),
+        };
+        let Some((index, frame)) =
+            index.and_then(|index| Some((index, self.frames.remove(index)?)))
+        else {
+            return;
+        };
+        self.shift.get_or_insert(pts - frame.pts);
+        self.newest_back = self.newest_back.max(Some(frame.pts));
+        for older in self.frames.range_mut(..index) {
+            older.overtaken = older.overtaken.saturating_add(1);
+        }
+        if let Some(older) = self.frames.front()
+            && older.overtaken >= MAX_REORDER
+        {
+            self.lost += u64::from(!older.reported);
+            self.frames.pop_front();
+        }
+    }
+}
+
 pub struct EncoderBase {
     packet: ffmpeg::Packet,
     packet_stats: Option<Arc<EncodedPacketStats>>,
@@ -100,6 +162,7 @@ pub struct EncoderBase {
     held_packet: Option<(Packet, bool)>,
     frames_sent: u64,
     packets_received: u64,
+    open_frames: Option<OpenFrames>,
     #[cfg(test)]
     leave_packets_in_codec: bool,
 }
@@ -116,6 +179,7 @@ impl EncoderBase {
             held_packet: None,
             frames_sent: 0,
             packets_received: 0,
+            open_frames: None,
             #[cfg(test)]
             leave_packets_in_codec: false,
         }
@@ -131,6 +195,91 @@ impl EncoderBase {
         let rate = time_base.denominator() as f64 / time_base.numerator() as f64;
         let pts = (timestamp.as_secs_f64() * rate).round() as i64;
         normalize_input_pts(pts - self.first_pts.unwrap_or(pts), self.last_frame_pts)
+    }
+
+    pub(crate) fn track_frames(&mut self) {
+        self.open_frames = Some(OpenFrames::default());
+    }
+
+    pub(crate) fn count_losses(&mut self, count: bool) {
+        if let Some(open) = &mut self.open_frames {
+            open.uncounted = !count;
+        }
+    }
+
+    fn frame_stamped(&mut self, pts: i64) {
+        self.last_frame_pts = Some(pts);
+        if let Some(open) = &mut self.open_frames {
+            open.add(pts);
+        }
+    }
+
+    pub(crate) fn stamp_failed_frame(&mut self, timestamp: Duration, time_base: Rational) {
+        let pts = self.next_pts(timestamp, time_base);
+        self.first_pts.get_or_insert_with(|| {
+            let rate = time_base.denominator() as f64 / time_base.numerator() as f64;
+            (timestamp.as_secs_f64() * rate).round() as i64
+        });
+        self.frame_stamped(pts);
+    }
+
+    pub(crate) fn last_frame_pts(&self) -> Option<i64> {
+        self.last_frame_pts
+    }
+
+    pub(crate) fn newest_frame_back(&self) -> Option<i64> {
+        self.open_frames.as_ref().and_then(|open| open.newest_back)
+    }
+
+    pub(crate) fn newest_frame_is_open(&mut self) -> bool {
+        self.newest_open_frame().is_some()
+    }
+
+    fn newest_open_frame(&mut self) -> Option<&mut OpenFrame> {
+        let newest = self.last_frame_pts;
+        let frame = self.open_frames.as_mut()?.frames.back_mut()?;
+        (Some(frame.pts) == newest).then_some(frame)
+    }
+
+    pub(crate) fn newest_frame_refused(&mut self) {
+        if let Some(frame) = self.newest_open_frame() {
+            frame.refused = true;
+        }
+    }
+
+    pub(crate) fn newest_frame_reported(&mut self) {
+        if let Some(frame) = self.newest_open_frame() {
+            frame.reported = true;
+        }
+    }
+
+    pub(crate) fn frames_overtaken(&self) -> u64 {
+        self.open_frames.as_ref().map_or(0, |open| open.lost)
+    }
+
+    /// Lets go of an encoder and returns how many frames are lost with it.
+    /// With `resend`, the pts of a frame and of the one before it, the next
+    /// encoder gets that frame and all after it.
+    pub(crate) fn abandon_codec(&mut self, resend: Option<(i64, Option<i64>)>) -> u64 {
+        self.frames_sent = 0;
+        self.packets_received = 0;
+        #[cfg(test)]
+        {
+            self.leave_packets_in_codec = false;
+        }
+        if let Some((_, before)) = resend {
+            self.last_frame_pts = before;
+        }
+        let Some(open) = &mut self.open_frames else {
+            return 0;
+        };
+        open.newest_back = None;
+        open.shift = None;
+        let lost = open
+            .frames
+            .drain(..)
+            .filter(|frame| !frame.reported && resend.is_none_or(|(first, _)| frame.pts < first));
+        lost.count() as u64
     }
 
     pub fn set_packet_stats(&mut self, stats: Arc<EncodedPacketStats>) {
@@ -151,7 +300,7 @@ impl EncoderBase {
             let first_pts = self.first_pts.get_or_insert(pts);
 
             let pts = normalize_input_pts(pts - *first_pts, self.last_frame_pts);
-            self.last_frame_pts = Some(pts);
+            self.frame_stamped(pts);
             frame.set_pts(Some(pts));
         } else {
             let Some(pts) = frame.pts() else {
@@ -162,7 +311,7 @@ impl EncoderBase {
             let first_pts = self.first_pts.get_or_insert(pts);
 
             let pts = normalize_input_pts(pts - *first_pts, self.last_frame_pts);
-            self.last_frame_pts = Some(pts);
+            self.frame_stamped(pts);
             frame.set_pts(Some(pts));
         }
     }
@@ -260,8 +409,18 @@ impl EncoderBase {
     /// Discards the packets of the frames sent from now on, so they never
     /// come back from the codec, like frames a hardware encoder still holds.
     #[cfg(test)]
-    pub(crate) fn leave_packets_in_codec(&mut self) {
-        self.leave_packets_in_codec = true;
+    pub(crate) fn leave_packets_in_codec(&mut self, leave: bool) {
+        self.leave_packets_in_codec = leave;
+    }
+
+    pub(crate) fn write_held<S: PacketSink + ?Sized>(
+        &mut self,
+        output: &mut S,
+    ) -> Result<(), ffmpeg::Error> {
+        match self.held_packet.take() {
+            Some((packet, _)) => output.write_packet(packet),
+            None => Ok(()),
+        }
     }
 
     fn process_packets<S: PacketSink + ?Sized>(
@@ -275,6 +434,11 @@ impl EncoderBase {
                 continue;
             }
             self.packets_received += 1;
+            if let Some(open) = &mut self.open_frames
+                && let Some(pts) = self.packet.pts().or(self.packet.dts())
+            {
+                open.packet(pts);
+            }
             self.packet.set_stream(self.stream_index);
             self.packet.rescale_ts(
                 encoder.time_base(),
@@ -341,15 +505,10 @@ impl EncoderBase {
         output: &mut S,
         encoder: &mut encoder::encoder::Encoder,
     ) -> Result<(), ffmpeg::Error> {
-        encoder.send_eof()?;
-
-        self.process_packets(output, encoder)?;
-
-        if let Some((previous, _)) = self.held_packet.take() {
-            output.write_packet(previous)?;
-        }
-
-        Ok(())
+        let result = encoder
+            .send_eof()
+            .and_then(|()| self.process_packets(output, encoder));
+        result.and(self.write_held(output))
     }
 }
 
@@ -433,6 +592,84 @@ mod tests {
             seen.push(frame.pts());
         }
         assert_eq!(seen, [Some(0), Some(2_970), Some(6_030), Some(9_000)]);
+    }
+
+    #[test]
+    fn a_frame_that_failed_without_a_time_keeps_its_place() {
+        let clock = Rational(1, 1_000_000);
+        let mut base = EncoderBase::new(0);
+        base.track_frames();
+        base.stamp_failed_frame(Duration::from_millis(500), clock);
+        assert_eq!(base.last_frame_pts(), Some(0));
+        base.stamp_failed_frame(Duration::from_millis(540), clock);
+        assert_eq!(base.last_frame_pts(), Some(40_000));
+        assert_eq!(base.next_pts(Duration::from_millis(600), clock), 100_000);
+        assert!(base.newest_frame_is_open());
+        assert_eq!(base.abandon_codec(None), 2);
+    }
+
+    #[test]
+    fn the_first_packet_is_not_of_a_refused_frame() {
+        for shift in [-40_000, 0, 20_000] {
+            let mut open = open_frames(0..4);
+            open.frames[0].refused = true;
+            open.packet(16_667 + shift);
+            assert_eq!(open.newest_back, Some(16_667), "{shift}");
+            open.packet(2 * 16_667 + shift);
+            assert_eq!(open.newest_back, Some(2 * 16_667), "{shift}");
+        }
+        let mut open = open_frames(0..4);
+        open.packet(16_667);
+        assert_eq!(open.newest_back, Some(16_667));
+    }
+
+    #[test]
+    fn a_long_silence_ends_well() {
+        let mut open = open_frames(0..900);
+        for i in 300..900 {
+            open.packet(i * 16_667);
+        }
+        for i in 900..1_300 {
+            open.add(i * 16_667);
+            open.packet(i * 16_667);
+        }
+        assert_eq!((open.lost, open.frames.len()), (300, 0));
+    }
+
+    fn open_frames(numbers: std::ops::Range<i64>) -> OpenFrames {
+        let mut open = OpenFrames::default();
+        numbers.for_each(|i| open.add(i * 16_667));
+        open
+    }
+
+    #[test]
+    fn packets_find_their_frames_when_an_encoder_shifts_or_rounds_the_time() {
+        for shift in [0, -40_000, 40_000, -7] {
+            for delay in [0, 1, 4] {
+                let mut open = open_frames(0..delay);
+                for i in 0..60 {
+                    open.add((i + delay) * 16_667);
+                    open.packet(i * 16_667 + shift + i % 3 - 1);
+                    assert_eq!(open.newest_back, Some(i * 16_667), "{shift} {delay}");
+                    assert_eq!(open.frames.len() as i64, delay);
+                }
+                assert_eq!(open.lost, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_is_lost_once_no_reordering_can_bring_it_back() {
+        let mut open = open_frames(0..40);
+        for i in (0..40).filter(|i| ![20, 21].contains(i)) {
+            open.packet(i * 16_667);
+            assert_eq!(
+                open.lost,
+                if i < 37 { 0 } else { (i as u64 - 36).min(2) },
+                "{i}"
+            );
+        }
+        assert!(open.frames.is_empty());
     }
 
     #[test]
