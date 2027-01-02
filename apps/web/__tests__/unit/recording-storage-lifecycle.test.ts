@@ -177,13 +177,16 @@ function databaseFixture(video = recording(), password?: string | null) {
 		if (typeof id !== "string") throw new Error("Missing database video id");
 		return id;
 	};
+	const edits = new Map<string, Record<string, unknown>>();
 	const read = (table: unknown, condition: SQL) => {
 		const source =
 			table === Db.videos
 				? rows
 				: table === Db.videoProcessingJobs
 					? jobs
-					: null;
+					: table === Db.videoEdits
+						? edits
+						: null;
 		if (!source) throw new Error("Unexpected table read");
 		const row = source.get(idFrom(condition));
 		return row ? [structuredClone(row)] : [];
@@ -319,6 +322,7 @@ function databaseFixture(video = recording(), password?: string | null) {
 	return {
 		rows,
 		jobs,
+		edits,
 		uploads,
 		shares,
 		mutations,
@@ -997,12 +1001,46 @@ describe("recording storage lifecycle", () => {
 		expect(storage.objects.get(`${prefix}result.mp4`)).toBe("original");
 	});
 
-	it("preserves password and strips customCreatedAt without copying original createdAt or updatedAt", async () => {
+	it.each([
+		["a saved edit", "edit"],
+		["a replaced film", "job"],
+		["only the kept original", undefined],
+	])("duplicates an older edited recording with %s", async (_name, sign) => {
+		const database = databaseFixture(recording({ type: "desktopMP4" }));
+		if (sign === "edit") database.edits.set(videoId, { videoId });
+		if (sign === "job")
+			database.jobs.set(videoId, {
+				videoId,
+				errorCode: "output-replaced",
+				updatedAt: new Date(),
+			});
+		const recordingFiles = [
+			"segments/video/segment_001.m4s",
+			"raw-upload.mp4",
+			"enhanced-audio.mp3",
+			"source/original.mp4",
+		];
+		const storage = await storageFixture([
+			[`${prefix}result.mp4`, "shown film"],
+			...recordingFiles.map((name) => [`${prefix}${name}`, "before"] as const),
+		]);
+		const result = await runVideoOperation("duplicate");
+		expect(Exit.isSuccess(result)).toBe(true);
+		expect(storage.objects.get(`${newPrefix}result.mp4`)).toBe("shown film");
+		expect(
+			recordingFiles.filter((name) =>
+				storage.objects.has(`${newPrefix}${name}`),
+			),
+		).toEqual(sign ? [] : recordingFiles);
+	});
+
+	it("preserves password and strips customCreatedAt and a running edit without copying original createdAt or updatedAt", async () => {
 		const videoWithCustomDate = Video.Video.make({
 			...recording(),
 			metadata: Option.some({
 				sourceName: "Dated recording",
 				customCreatedAt: "2020-01-01T00:00:00.000Z",
+				editProcessing: { token: "running-edit" },
 			}),
 		});
 		const database = databaseFixture(videoWithCustomDate, "secret-pass-123");
@@ -1018,6 +1056,7 @@ describe("recording storage lifecycle", () => {
 		expect(duplicated).not.toHaveProperty("createdAt");
 		expect(duplicated).not.toHaveProperty("updatedAt");
 		expect(duplicated?.metadata).not.toHaveProperty("customCreatedAt");
+		expect(duplicated?.metadata).not.toHaveProperty("editProcessing");
 		expect(duplicated).toMatchObject({
 			password: "secret-pass-123",
 		});

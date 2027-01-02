@@ -1,7 +1,10 @@
 import { db } from "@cap/database";
 import { videoEdits, videoProcessingJobs } from "@cap/database/schema";
-import { getCustomThumbnailKey } from "@cap/web-backend/src/Storage/custom-thumbnail";
-import { Video } from "@cap/web-domain";
+import {
+	hasReplacementKey,
+	isPublishedVideoFile,
+} from "@cap/web-backend/src/Storage/published-files";
+import type { Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { hasCurrentCaptions } from "@/lib/current-captions";
@@ -16,17 +19,6 @@ type StoredVideo = Pick<
 	Video.Video,
 	"id" | "ownerId" | "source" | "metadata" | "transcriptionStatus"
 >;
-
-// Storage resolves these names to the current film, thumbnail and preview.
-const PUBLISHED_NAMES = new Set([
-	"result.mp4",
-	"screenshot/screen-capture.jpg",
-	"preview/animated-preview.gif",
-	"transcription.vtt",
-]);
-
-const TRANSLATED_CAPTIONS =
-	/^transcription\.[a-z]{2,3}(-[a-z0-9]{2,8})?\.vtt$/i;
 
 type HeadObject<E, R> = (
 	key: string,
@@ -54,16 +46,6 @@ const isReplacedOrDeleting = async (videoId: Video.VideoId) => {
 	);
 };
 
-// Edits and new uploads of the film name themselves in its key.
-const hasReplacementKey = ({
-	id,
-	ownerId,
-	source: { outputKey },
-}: Pick<StoredVideo, "id" | "ownerId" | "source">) =>
-	["edit-", "reupload-"].some((name) =>
-		outputKey?.startsWith(`${ownerId}/${id}/.recording/outputs/${name}`),
-	);
-
 // Older edits wrote result.mp4 and only have a row in video_edits. Every other
 // replacement of the film is noted on the recording's processing job. A
 // duplicate has neither, but it has no output key and brings along the original
@@ -88,41 +70,11 @@ export const isEditedVideo = <E, R>(
 		return yield* Effect.tryPromise(() => isReplacedOrDeleting(video.id));
 	});
 
-function isPublishedVideoFile(video: StoredVideo, key: string) {
-	const prefix = `${video.ownerId}/${video.id}/`;
-	if (!key.startsWith(prefix)) return false;
-	const name = key.slice(prefix.length);
-	if (name.split("/").some((part) => ["", ".", ".."].includes(part)))
-		return false;
-	if (
-		PUBLISHED_NAMES.has(name) ||
-		TRANSLATED_CAPTIONS.test(name) ||
-		name.startsWith("comments/")
-	)
-		return true;
-	if (name.startsWith("thumbnail/"))
-		return (
-			key ===
-			getCustomThumbnailKey({
-				id: video.id,
-				ownerId: video.ownerId,
-				metadata: Option.getOrNull(video.metadata),
-			})
-		);
-	const { outputKey, thumbnailKey, previewKey } = video.source;
-	return [
-		outputKey,
-		thumbnailKey,
-		previewKey,
-		Video.getAudioLevelOutputKey(video),
-	].includes(key);
-}
-
 export const canViewerReadVideoFile = <E, R>(
 	video: StoredVideo,
 	key: string,
 	headObject: HeadObject<E, R>,
 ) =>
-	isPublishedVideoFile(video, key)
+	isPublishedVideoFile(video, () => Option.getOrNull(video.metadata), key)
 		? hasCurrentCaptions(video, key, headObject)
 		: isEditedVideo(video, headObject).pipe(Effect.map((edited) => !edited));

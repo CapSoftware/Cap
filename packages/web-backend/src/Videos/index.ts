@@ -25,7 +25,11 @@ import { getCustomThumbnailKey } from "../Storage/custom-thumbnail.ts";
 import { Storage as StorageService } from "../Storage/index.ts";
 import { getPublishedRecordingThumbnailKey } from "../Storage/recording-output.ts";
 import { Tinybird } from "../Tinybird/index.ts";
-import { getDuplicateVideoMetadata, planVideoDuplicate } from "./duplicate.ts";
+import {
+	getDuplicateVideoMetadata,
+	getDuplicateVideoSource,
+	planVideoDuplicate,
+} from "./duplicate.ts";
 import { VideosPolicy } from "./VideosPolicy.ts";
 import type { CreateVideoInput as RepoCreateVideoInput } from "./VideosRepo.ts";
 import { VideosRepo } from "./VideosRepo.ts";
@@ -475,10 +479,30 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 						.where(Dz.eq(Db.videos.id, videoId)),
 				);
 				if (!row) return yield* Effect.fail(new Video.NotFoundError());
+				const [savedEdit] = yield* db.use((db) =>
+					db
+						.select({ videoId: Db.videoEdits.videoId })
+						.from(Db.videoEdits)
+						.where(Dz.eq(Db.videoEdits.videoId, videoId)),
+				);
+				const [job] = yield* db.use((db) =>
+					db
+						.select({
+							errorCode: Db.videoProcessingJobs.errorCode,
+							updatedAt: Db.videoProcessingJobs.updatedAt,
+						})
+						.from(Db.videoProcessingJobs)
+						.where(Dz.eq(Db.videoProcessingJobs.videoId, videoId)),
+				);
 
 				const [bucket] = yield* storage.getAccessForVideo(video);
 
-				const plan = planVideoDuplicate(video);
+				const plan = planVideoDuplicate(video, {
+					hasSavedEdit: savedEdit !== undefined,
+					job,
+					metadata: Option.getOrNull(video.metadata),
+					transcriptionStatus: Option.getOrNull(video.transcriptionStatus),
+				});
 				const newVideoId = Video.VideoId.make(nanoId());
 				if (Option.isSome(yield* repo.getById(newVideoId))) {
 					return yield* Effect.fail(
@@ -523,7 +547,9 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 									}),
 								);
 							}
-							if (plan.copiesListedKey(key)) yield* copyObject(key);
+							const writtenAt =
+								bucket.provider === "s3" ? object.LastModified : undefined;
+							if (plan.copiesListedKey(key, writtenAt)) yield* copyObject(key);
 						}
 					} while (continuationToken);
 					publicationAttempted = true;
@@ -534,7 +560,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 							orgId: video.orgId,
 							name: video.name,
 							public: video.public,
-							source: plan.source,
+							source: getDuplicateVideoSource(video),
 							metadata: Option.map(video.metadata, getDuplicateVideoMetadata),
 							bucketId: video.bucketId,
 							storageIntegrationId: video.storageIntegrationId,

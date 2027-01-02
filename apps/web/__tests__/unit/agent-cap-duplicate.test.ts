@@ -122,6 +122,7 @@ beforeEach(() => {
 							sourceName: "Display",
 							customCreatedAt: "2020-01-01T00:00:00.000Z",
 							desktopRecordingUpload: { version: 1 },
+							editProcessing: { token: "running-edit" },
 						},
 						public: true,
 						settings: null,
@@ -139,6 +140,8 @@ beforeEach(() => {
 				},
 			},
 		],
+		[],
+		[],
 		[],
 		[{ password: "secret-pass" }],
 	);
@@ -181,8 +184,59 @@ describe("agent duplicate_cap workflow", () => {
 		).toEqual([]);
 	});
 
+	it("copies only the published files of an edited recording", async () => {
+		for (const name of [
+			"segments/video/segment_001.m4s",
+			"raw-upload.mp4",
+			"enhanced-audio.mp3",
+			"source/original.mp4",
+		])
+			objects.set(`${sourcePrefix}${name}`, "before the edit");
+		selectResults[1] = [{ videoId: "source" }];
+
+		await agentCapOperationWorkflow({ operationId: "operation" });
+
+		expect(
+			[...objects.keys()]
+				.filter((key) => key.startsWith(destinationPrefix))
+				.map((key) => key.slice(destinationPrefix.length))
+				.sort(),
+		).toEqual([
+			"preview/animated-preview.gif",
+			"result.mp4",
+			"screenshot/screen-capture.jpg",
+			"transcription.vtt",
+		]);
+	});
+
+	it("copies only the published files of a recording with a replaced film", async () => {
+		objects.set(`${sourcePrefix}raw-upload.mp4`, "earlier film");
+		objects.set(`${sourcePrefix}source/original.mp4`, "earlier film");
+		selectResults[2] = [
+			{ errorCode: "output-replaced", updatedAt: new Date() },
+		];
+
+		await agentCapOperationWorkflow({ operationId: "operation" });
+
+		expect(objects.has(`${destinationPrefix}result.mp4`)).toBe(true);
+		expect(objects.has(`${destinationPrefix}raw-upload.mp4`)).toBe(false);
+		expect(objects.has(`${destinationPrefix}source/original.mp4`)).toBe(false);
+	});
+
+	it("takes the kept original of a video without a saved edit along", async () => {
+		objects.set(`${sourcePrefix}raw-upload.mp4`, "recording");
+		objects.set(`${sourcePrefix}source/original.mp4`, "kept original");
+
+		await agentCapOperationWorkflow({ operationId: "operation" });
+
+		expect(objects.get(`${destinationPrefix}raw-upload.mp4`)).toBe("recording");
+		expect(objects.get(`${destinationPrefix}source/original.mp4`)).toBe(
+			"kept original",
+		);
+	});
+
 	it("removes the copied files when the original is deleted before the copy is saved", async () => {
-		selectResults[2] = [];
+		selectResults[4] = [];
 		const sourceKeys = [...objects.keys()];
 
 		await expect(
