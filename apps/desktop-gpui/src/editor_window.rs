@@ -18132,10 +18132,10 @@ mod tests {
             include_bytes!("../../media-server/src/__tests__/fixtures/test-no-audio.mp4");
         for (name, bytes) in [
             ("noise.wav", &noise[..]),
-            ("noise.m4a", &noise),
-            ("noise.flac", &noise),
-            ("noise.ogg", &noise),
-            ("film.m4a", silent_film),
+            ("noise.m4a", &noise[..]),
+            ("noise.flac", &noise[..]),
+            ("noise.ogg", &noise[..]),
+            ("film.m4a", &silent_film[..]),
         ] {
             let source = root.path().join(name);
             std::fs::write(&source, bytes).unwrap();
