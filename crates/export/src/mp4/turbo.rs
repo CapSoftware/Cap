@@ -374,11 +374,18 @@ fn read_spooled_packets(
         }
         let field = |range: Range<usize>| i64::from_le_bytes(header[range].try_into().unwrap());
         let length = u32::from_le_bytes(header[25..29].try_into().unwrap()) as usize;
-        let mut data = vec![0u8; length];
-        reader
-            .read_exact(&mut data)
-            .map_err(|error| error.to_string())?;
-        let mut spooled = ffmpeg::Packet::copy(&data);
+        if length > i32::MAX as usize {
+            return Err("Spooled packet exceeds maximum FFmpeg packet size"
+                .to_string()
+                .into());
+        }
+        let mut spooled = ffmpeg::Packet::new(length);
+        if length > 0 {
+            let data = spooled
+                .data_mut()
+                .ok_or_else(|| "Failed to allocate spooled packet".to_string())?;
+            reader.read_exact(data).map_err(|error| error.to_string())?;
+        }
         spooled.set_pts(Some(field(0..8)));
         spooled.set_dts(Some(field(8..16)));
         spooled.set_duration(field(16..24));
@@ -1161,5 +1168,66 @@ mod tests {
         assert!(!same_parameter_sets(Some(&first), Some(&changed)));
         assert!(!same_parameter_sets(Some(&first), None));
         assert!(!same_parameter_sets(Some(&[0x65, 1]), Some(&[0x65, 1])));
+    }
+
+    #[test]
+    fn read_spooled_packets_round_trips_empty_key_and_large_packets() {
+        let mut spool = Spool::new(ffmpeg::Rational(1, 30)).unwrap();
+        let payloads: [(i64, i64, i64, bool, Vec<u8>); 3] = [
+            (0, 0, 1, false, Vec::new()),
+            (1, 1, 1, true, vec![0x65; 1024]),
+            (
+                2,
+                2,
+                2,
+                false,
+                (0..(1 << 20) + 1234).map(|i| (i & 255) as u8).collect(),
+            ),
+        ];
+        for (pts, dts, dur, is_key, bytes) in &payloads {
+            let mut pkt = ffmpeg::Packet::copy(bytes);
+            pkt.set_pts(Some(*pts));
+            pkt.set_dts(Some(*dts));
+            pkt.set_duration(*dur);
+            if *is_key {
+                pkt.set_flags(ffmpeg::packet::Flags::KEY);
+            }
+            spool.write(&pkt).unwrap();
+        }
+        let chunk = spool.finish().unwrap();
+        let mut read_back = Vec::new();
+        read_spooled_packets(&chunk, |pkt| {
+            read_back.push((
+                pkt.pts(),
+                pkt.dts(),
+                pkt.duration(),
+                pkt.is_key(),
+                pkt.data().unwrap_or_default().to_vec(),
+            ));
+            Ok(())
+        })
+        .ok()
+        .unwrap();
+        assert_eq!(read_back.len(), payloads.len());
+        for (actual, (pts, dts, dur, is_key, bytes)) in read_back.iter().zip(&payloads) {
+            assert_eq!(actual.0, Some(*pts));
+            assert_eq!(actual.1, Some(*dts));
+            assert_eq!(actual.2, *dur);
+            assert_eq!(actual.3, *is_key);
+            assert_eq!(&actual.4, bytes);
+        }
+
+        let bad_file = tempfile::Builder::new().tempfile().unwrap();
+        let mut bad_header = [0u8; 29];
+        bad_header[25..29].copy_from_slice(&(i32::MAX as u32 + 1).to_le_bytes());
+        std::fs::write(bad_file.path(), bad_header).unwrap();
+        let bad_chunk = SpooledChunk {
+            path: bad_file.into_temp_path(),
+            first_packet: None,
+        };
+        assert!(matches!(
+            read_spooled_packets(&bad_chunk, |_| Ok(())),
+            Err(TurboError::Failed(_))
+        ));
     }
 }
