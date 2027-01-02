@@ -1,11 +1,13 @@
-use crate::{AudioRenderer, InputSounds, SegmentMedia};
+use crate::{AudioLoader, AudioRenderer, InputSounds, SegmentMedia};
 use cap_audio::{
     AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, ChunkRead,
     StereoMode, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES, VOICE_TONE_LOOKAHEAD_SAMPLES,
     VOICE_TONE_LOOKBEHIND_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio, VoiceEnhancer,
     VoiceProfile, VoiceSource, VoiceTone, VoiceToneSettings,
 };
-use cap_project::{ClipOffsets, ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
+use cap_project::{
+    AudioMeta, ClipOffsets, ProjectConfiguration, RecordingMeta, StudioRecordingMeta,
+};
 use std::{
     collections::HashMap,
     fmt,
@@ -204,6 +206,38 @@ impl ExportAudioPreparation {
         }
     }
 
+    fn recorded_tracks(
+        meta: &StudioRecordingMeta,
+    ) -> impl Iterator<Item = (Option<&AudioMeta>, Option<&AudioMeta>)> {
+        (0..Self::segment_count(meta)).map(move |index| match meta {
+            StudioRecordingMeta::SingleSegment { segment } => (segment.audio.as_ref(), None),
+            StudioRecordingMeta::MultipleSegments { inner, .. } => {
+                let segment = &inner.segments[index];
+                (segment.mic.as_ref(), segment.usable_system_audio())
+            }
+        })
+    }
+
+    pub fn start_audio_loaders(
+        recording: &RecordingMeta,
+        meta: &StudioRecordingMeta,
+    ) -> Vec<(AudioLoader, AudioLoader)> {
+        Self::recorded_tracks(meta)
+            .enumerate()
+            .map(|(index, (mic, system))| {
+                let load = |track: Option<&AudioMeta>, label| {
+                    track.map_or_else(AudioLoader::none, |track| {
+                        AudioLoader::spawn(
+                            recording.path(&track.path),
+                            format!("Segment {index} {label}"),
+                        )
+                    })
+                };
+                (load(mic, "microphone"), load(system, "system audio"))
+            })
+            .collect()
+    }
+
     pub fn open(
         recording: &RecordingMeta,
         meta: &StudioRecordingMeta,
@@ -211,21 +245,12 @@ impl ExportAudioPreparation {
         abort: Arc<AtomicBool>,
     ) -> Result<Self, ExportAudioError> {
         let mut inputs = Vec::new();
-        match meta {
-            StudioRecordingMeta::SingleSegment { segment } => {
-                if let Some(audio) = &segment.audio {
-                    inputs.push((0, recording.path(&audio.path), true));
-                }
+        for (index, (mic, system)) in Self::recorded_tracks(meta).enumerate() {
+            if let Some(audio) = mic {
+                inputs.push((index, recording.path(&audio.path), true));
             }
-            StudioRecordingMeta::MultipleSegments { inner, .. } => {
-                for (index, segment) in inner.segments.iter().enumerate() {
-                    if let Some(audio) = &segment.mic {
-                        inputs.push((index, recording.path(&audio.path), true));
-                    }
-                    if let Some(audio) = segment.usable_system_audio() {
-                        inputs.push((index, recording.path(&audio.path), false));
-                    }
-                }
+            if let Some(audio) = system {
+                inputs.push((index, recording.path(&audio.path), false));
             }
         }
         let mut inputs = inputs.into_iter().enumerate().collect::<Vec<_>>();
@@ -996,6 +1021,30 @@ mod tests {
         )
         .unwrap();
         RecordingMeta::load_for_project(directory).unwrap()
+    }
+
+    #[tokio::test]
+    async fn audio_loaders_preserve_silent_clips_and_track_order_without_video() {
+        let directory = tempfile::tempdir().unwrap();
+        let recording = preparation_recording(directory.path());
+        for (name, channels) in [("mic.wav", 1), ("system.wav", 2), ("incoming.wav", 2)] {
+            write_wav(&directory.path().join(name), 17_003, channels);
+        }
+        let loaders = ExportAudioPreparation::start_audio_loaders(
+            &recording,
+            recording.studio_meta().unwrap(),
+        );
+        let mut channels = Vec::new();
+        for (mic, system) in loaders {
+            channels.push((
+                mic.get().await.unwrap().map(|audio| audio.channels()),
+                system.get().await.unwrap().map(|audio| audio.channels()),
+            ));
+        }
+        assert_eq!(
+            channels,
+            [(Some(1), Some(2)), (None, None), (Some(2), None)]
+        );
     }
 
     #[test]

@@ -182,27 +182,26 @@ pub async fn export_audio(
                 .with_input_sounds(InputSounds::for_segments(&project, &segments)),
         ))
     } else {
-        let segments =
-            cap_editor::create_segments(&recording_meta, studio_meta, force_ffmpeg_decoder)
-                .await
-                .map_err(TrackExportError::Failed)?;
-        let mut audio_segments = Vec::with_capacity(segments.len());
-        for segment in &segments {
-            let mic = segment
-                .audio
+        let loaders = ExportAudioPreparation::start_audio_loaders(&recording_meta, studio_meta);
+        let (repairs, input_sounds) = run_blocking(|| {
+            let log =
+                std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log"))
+                    .ok();
+            let repairs = cap_editor::segment_audio_timing_repairs(studio_meta, log.as_deref());
+            let sounds = InputSounds::load(&project, &recording_meta, studio_meta);
+            (repairs, sounds)
+        });
+        let mut audio_segments = Vec::with_capacity(loaders.len());
+        for ((mic, system), repair) in loaders.into_iter().zip(repairs) {
+            let mic = mic
                 .get()
                 .await
                 .map_err(|error| format!("Could not read the microphone audio: {error}"))?;
-            let system = segment
-                .system_audio
+            let system = system
                 .get()
                 .await
                 .map_err(|error| format!("Could not read the system audio: {error}"))?;
-            audio_segments.push(audio_segment_from_decoded(
-                mic,
-                system,
-                segment.audio_timing_repair,
-            ));
+            audio_segments.push(audio_segment_from_decoded(mic, system, repair));
         }
         let music = cap_editor::load_music_tracks_uncached(&project, &recording_meta.project_path);
         if music.is_empty() && !has_recorded_or_input_audio(&recordings, &project) {
@@ -212,7 +211,7 @@ pub async fn export_audio(
         }
         let mut renderer = AudioRenderer::new(audio_segments)
             .with_music(music)
-            .with_input_sounds(InputSounds::for_segments(&project, &segments));
+            .with_input_sounds(input_sounds);
         renderer.set_playhead(0.0, &project);
         AudioSource::Renderer(Box::new(renderer))
     };
