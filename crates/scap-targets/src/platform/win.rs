@@ -85,6 +85,7 @@ static IGNORED_EXES: &[&str] = &[
     "msedgewebview2",
     // Just make sure, lol
     "cap",
+    "cap-gpui",
 ];
 
 #[derive(Clone, Copy)]
@@ -1376,15 +1377,9 @@ fn is_window_valid_for_topmost_selection(
         }
 
         if let Ok(exe_path) = pid_to_exe_path(process_id)
-            && let Some(exe_name) = exe_path.file_name().and_then(|n| n.to_str())
+            && is_ignored_executable(&exe_path)
         {
-            let exe_name_lower = exe_name.to_lowercase();
-            if exe_name_lower.contains("webview2")
-                || exe_name_lower.contains("msedgewebview2")
-                || exe_name_lower.contains("cap")
-            {
-                return false;
-            }
+            return false;
         }
 
         // Check if point is actually in this window
@@ -1538,7 +1533,13 @@ mod tests {
 
     #[test]
     fn ignored_executables_match_stems_without_excluding_other_apps() {
-        for name in ["cap.exe", "CAP.EXE", "WebView2.exe", "msedgewebview2.exe"] {
+        for name in [
+            "cap.exe",
+            "CAP.EXE",
+            "Cap-GPUI.exe",
+            "WebView2.exe",
+            "msedgewebview2.exe",
+        ] {
             assert!(is_ignored_executable(&Path::new(r"C:\Apps").join(name)));
         }
         for name in ["camoufox.exe", "firefox.exe", "inkscape.exe", "capture.exe"] {
