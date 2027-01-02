@@ -233,6 +233,9 @@ pub fn ensure_unique_filename_with_attempts(
 ///
 /// Pattern matching is case-sensitive and processes longer patterns first to avoid
 /// conflicts (e.g., `MMMM` is matched before `MM`).
+///
+/// Letters inside a word such as `at` stay as typed. A word made up only of token
+/// letters, such as `am`, is still converted.
 pub fn moment_format_to_chrono(template_format: &str) -> Cow<'_, str> {
     static AC: LazyLock<aho_corasick::AhoCorasick> = LazyLock::new(|| {
         AhoCorasickBuilder::new()
@@ -260,11 +263,48 @@ pub fn moment_format_to_chrono(template_format: &str) -> Cow<'_, str> {
         "%p", "%P", // AM/PM
     ];
 
-    let replaced = AC
-        .try_replace_all(template_format, &replacements)
-        .expect("AhoCorasick replace should never fail with default configuration");
+    let mut replaced = String::with_capacity(template_format.len());
+    AC.replace_all_with(template_format, &mut replaced, |found, token, output| {
+        output.push_str(if is_part_of_word(template_format, found.range()) {
+            token
+        } else {
+            replacements[found.pattern().as_usize()]
+        });
+        true
+    });
 
     Cow::Owned(replaced)
+}
+
+fn is_part_of_word(format: &str, token: std::ops::Range<usize>) -> bool {
+    let is_mark = |c: char| matches!(c, '\u{300}'..='\u{36f}');
+    let in_run = |c: char| c.is_alphabetic() || is_mark(c) || matches!(c, '\'' | '’');
+    let is_word_letter =
+        |c: char| is_mark(c) || (c.is_lowercase() && !matches!(c, 'h' | 'm' | 's' | 'a'));
+
+    let before = &format[..token.start];
+    let after = &format[token.end..];
+    let start = before.trim_end_matches(in_run).len();
+    let end = format.len() - after.trim_start_matches(in_run).len();
+    let run = &format[start..end];
+
+    if !run.contains(is_word_letter) {
+        return false;
+    }
+
+    let is_compact = ["YY", "MM", "DD", "HH", "hhmm", "mmss"]
+        .iter()
+        .any(|t| run.contains(t))
+        || ["hh", "mm", "ss"].iter().any(|t| run.starts_with(t));
+    if !is_compact {
+        return true;
+    }
+
+    let is_single_lowercase = matches!(&format[token.clone()], "h" | "m" | "s" | "a");
+    let next = after.chars().next().filter(|c| in_run(*c));
+    let follows_word_letter = before.chars().next_back().is_some_and(is_word_letter);
+
+    is_single_lowercase && next.map_or(follows_word_letter, is_word_letter)
 }
 
 #[cfg(test)]
@@ -327,6 +367,42 @@ mod tests {
         assert_eq!(moment_format_to_chrono("D"), "%-d");
         assert_eq!(moment_format_to_chrono("M"), "%-m");
         assert_eq!(moment_format_to_chrono("H"), "%-H");
+    }
+
+    #[test]
+    fn moment_format_keeps_words_as_typed() {
+        assert_eq!(
+            moment_format_to_chrono("DDDD, MMMM DD at h:mm A"),
+            "%A, %B %d at %-I:%M %p"
+        );
+        assert_eq!(
+            moment_format_to_chrono("Monday session YYYY"),
+            "Monday session %Y"
+        );
+        assert_eq!(moment_format_to_chrono("mañana D"), "mañana %-d");
+        assert_eq!(
+            moment_format_to_chrono("sa\u{301}bado D"),
+            "sa\u{301}bado %-d"
+        );
+        assert_eq!(moment_format_to_chrono("YYYY day's"), "%Y day's");
+        assert_eq!(moment_format_to_chrono("YYYY day’s"), "%Y day’s");
+    }
+
+    #[test]
+    fn moment_format_converts_tokens_joined_to_other_letters() {
+        assert_eq!(moment_format_to_chrono("YYYYMMDDTHHmmss"), "%Y%m%dT%H%M%S");
+        assert_eq!(moment_format_to_chrono("YYYYMMDDvHHmm"), "%Y%m%dv%H%M");
+        assert_eq!(moment_format_to_chrono("DDth MMMM"), "%dth %B");
+        assert_eq!(
+            moment_format_to_chrono("YYYYMMDDtHHmmssa"),
+            "%Y%m%dt%H%M%S%P"
+        );
+        assert_eq!(moment_format_to_chrono("YYYYMMDDvhmm"), "%Y%m%dv%-I%M");
+        assert_eq!(moment_format_to_chrono("YYYYMMDDatHHmm"), "%Y%m%dat%H%M");
+        assert_eq!(moment_format_to_chrono("hhmmssz"), "%I%M%Sz");
+        assert_eq!(moment_format_to_chrono("HH:mm:ssz"), "%H:%M:%Sz");
+        assert_eq!(moment_format_to_chrono("YYYY年M月D日"), "%Y年%-m月%-d日");
+        assert_eq!(moment_format_to_chrono("h:mma"), "%-I:%M%P");
     }
 
     #[test]

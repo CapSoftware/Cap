@@ -4589,6 +4589,25 @@ mod tests {
     }
 
     #[test]
+    fn recording_project_names_keep_words_in_a_custom_format() {
+        let timestamp = chrono::Local
+            .with_ymd_and_hms(2026, 8, 25, 14, 7, 9)
+            .single()
+            .unwrap();
+
+        assert_eq!(
+            format_recording_project_name(
+                Some("{target_name} {moment:YYYY-MM-DD at HH.mm}"),
+                "Example Window",
+                "Window",
+                RecordingMode::Studio,
+                timestamp,
+            ),
+            "Example Window 2026-08-25 at 14.07"
+        );
+    }
+
+    #[test]
     fn recording_project_names_keep_a_custom_format_chrono_cannot_render() {
         let timestamp = chrono::Local
             .with_ymd_and_hms(2026, 8, 25, 9, 15, 0)
