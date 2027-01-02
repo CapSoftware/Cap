@@ -592,7 +592,21 @@ impl BlurProcessor {
     /// or copy. Only used for the very next frame.
     #[cfg(target_os = "macos")]
     pub fn set_segmentation_source(&mut self, buffer: cidre::arc::R<cidre::cv::PixelBuf>) {
-        self.segmentation_source = Some(vision::SharedPixelBuffer(buffer));
+        self.segmentation_source = Some(vision::SharedPixelBuffer {
+            pixels: buffer,
+            immutable: false,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_immutable_segmentation_source(
+        &mut self,
+        buffer: cidre::arc::R<cidre::cv::PixelBuf>,
+    ) {
+        self.segmentation_source = Some(vision::SharedPixelBuffer {
+            pixels: buffer,
+            immutable: true,
+        });
     }
 
     /// Call between outputs after submitting prior work; discard queued output readbacks too.
@@ -942,9 +956,9 @@ impl BlurProcessor {
 
         let failure_revision = self.mask_status.failure_revision;
         let dimensions = (input_texture.width(), input_texture.height());
-        let submitted = if let Some(source) = source
-            .filter(|source| (source.0.width() as u32, source.0.height() as u32) == dimensions)
-        {
+        let submitted = if let Some(source) = source.filter(|source| {
+            (source.pixels.width() as u32, source.pixels.height() as u32) == dimensions
+        }) {
             let Segmenter::Vision(segmenter) = &mut self.segmenter else {
                 return updated;
             };
