@@ -53,12 +53,51 @@ pub fn append_transcription_audio(
     take: &TranscriptionAudioTake,
     sample_rate: u32,
 ) -> Result<(), String> {
+    let start = output.len();
+    mix_take(
+        output,
+        start,
+        take.display_duration_secs,
+        &take.sources,
+        sample_rate,
+    )
+}
+
+impl TranscriptionAudioTake {
+    pub fn append_to(mut self, output: &mut Vec<f32>, sample_rate: u32) -> Result<(), String> {
+        if output.is_empty()
+            && let [first, rest @ ..] = self.sources.as_mut_slice()
+            && first.channels == 1
+            && first.offset_secs == 0.0
+        {
+            mix_take(
+                &mut first.samples,
+                0,
+                self.display_duration_secs,
+                rest,
+                sample_rate,
+            )?;
+            *output = std::mem::take(&mut first.samples);
+            Ok(())
+        } else {
+            append_transcription_audio(output, &self, sample_rate)
+        }
+    }
+}
+
+fn mix_take(
+    output: &mut Vec<f32>,
+    start: usize,
+    duration: f64,
+    sources: &[TranscriptionAudioSource],
+    sample_rate: u32,
+) -> Result<(), String> {
     if sample_rate == 0 {
         return Err("Audio sample rate must be positive".to_string());
     }
 
-    let frames = sample_count(take.display_duration_secs, sample_rate, "Display duration")?;
-    for source in &take.sources {
+    let frames = sample_count(duration, sample_rate, "Display duration")?;
+    for source in sources {
         if source.channels == 0 {
             return Err("Audio source must have at least one channel".to_string());
         }
@@ -68,18 +107,25 @@ pub fn append_transcription_audio(
         offset_samples(source.offset_secs, sample_rate)?;
     }
 
+    let first_source_frames = (output.len() - start).min(frames);
     output
-        .try_reserve_exact(frames)
+        .try_reserve_exact(frames - first_source_frames)
         .map_err(|_| "Transcription audio is too large".to_string())?;
     let mut boundaries = Vec::new();
     boundaries
-        .try_reserve_exact(take.sources.len() * 2)
+        .try_reserve_exact((sources.len() + usize::from(first_source_frames > 0)) * 2)
         .map_err(|_| "Transcription audio is too large".to_string())?;
-    let start = output.len();
     output.resize(start + frames, 0.0);
     let sums = &mut output[start..];
+    if first_source_frames > 0 {
+        boundaries.push((0, true));
+        boundaries.push((first_source_frames, false));
+        for sample in &mut sums[..first_source_frames] {
+            *sample += 0.0;
+        }
+    }
 
-    for source in &take.sources {
+    for source in sources {
         let offset = offset_samples(source.offset_secs, sample_rate)?;
         let source_frames = source.samples.len() / source.channels;
         let first = (-(offset as i128)).clamp(0, frames as i128) as usize;
@@ -282,6 +328,43 @@ mod tests {
 
     fn bits(samples: &[f32]) -> Vec<u32> {
         samples.iter().map(|sample| sample.to_bits()).collect()
+    }
+
+    #[test]
+    fn owned_takes_match_the_mix_across_offsets_padding_and_previous_takes() {
+        for first_frames in [0, 3, 8, 11] {
+            for offset in [-0.25, 0.0, 0.125] {
+                let first = [-0.0, 0.25, -0.5]
+                    .into_iter()
+                    .cycle()
+                    .take(first_frames)
+                    .collect();
+                let take = take(
+                    1.0,
+                    vec![
+                        source(first, 1, 0.0),
+                        source([0.75, -0.25].repeat(6), 2, offset),
+                    ],
+                );
+                let expected = reference(&take, 8);
+                let mut actual = Vec::new();
+                take.clone().append_to(&mut actual, 8).unwrap();
+                assert_eq!(bits(&actual), bits(&expected));
+                take.append_to(&mut actual, 8).unwrap();
+                assert_eq!(bits(&actual), bits(&expected.repeat(2)));
+            }
+        }
+    }
+
+    #[test]
+    fn owned_take_rejects_an_invalid_companion_without_publishing_samples() {
+        let mut output = Vec::new();
+        let take = take(
+            1.0,
+            vec![source(vec![1.0; 8], 1, 0.0), source(vec![0.5], 2, 0.0)],
+        );
+        assert!(take.append_to(&mut output, 8).is_err());
+        assert!(output.is_empty());
     }
 
     #[test]

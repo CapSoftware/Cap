@@ -30,13 +30,19 @@ pub struct AudioData {
     covered_source_end_sample: usize,
 }
 
+#[derive(Clone, Copy)]
+enum RangeChannels {
+    Preserve,
+    Mono,
+}
+
 impl AudioData {
     pub const SAMPLE_FORMAT: avformat::Sample =
         avformat::Sample::F32(avformat::sample::Type::Packed);
     pub const SAMPLE_RATE: u32 = 48_000;
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {
-        AudioFileDecoder::open(path.as_ref())?.decode(None, false)
+        AudioFileDecoder::open(path.as_ref())?.decode(None, RangeChannels::Preserve, false)
     }
 
     pub fn from_file_range(
@@ -45,6 +51,18 @@ impl AudioData {
         source_end_sample: usize,
     ) -> Result<Self, String> {
         AudioFileDecoder::open(path.as_ref())?.decode_range(source_start_sample..source_end_sample)
+    }
+
+    pub fn from_file_range_mono(
+        path: impl AsRef<Path>,
+        source_start_sample: usize,
+        source_end_sample: usize,
+    ) -> Result<Self, String> {
+        AudioFileDecoder::open(path.as_ref())?.decode(
+            Some(source_start_sample..source_end_sample.max(source_start_sample)),
+            RangeChannels::Mono,
+            true,
+        )
     }
 }
 
@@ -131,17 +149,26 @@ impl<'a> AudioFileDecoder<'a> {
     }
 
     pub fn decode_range(&mut self, range: Range<usize>) -> Result<AudioData, String> {
-        self.decode(Some(range.start..range.end.max(range.start)), true)
+        self.decode(
+            Some(range.start..range.end.max(range.start)),
+            RangeChannels::Preserve,
+            true,
+        )
     }
 
-    fn decode_from_start(&mut self, range: Option<Range<usize>>) -> Result<AudioData, String> {
+    fn decode_from_start(
+        &mut self,
+        range: Option<Range<usize>>,
+        channels: RangeChannels,
+    ) -> Result<AudioData, String> {
         *self = Self::open(self.path)?;
-        self.decode(range, false)
+        self.decode(range, channels, false)
     }
 
     fn decode(
         &mut self,
         range: Option<Range<usize>>,
+        channels: RangeChannels,
         allow_seek: bool,
     ) -> Result<AudioData, String> {
         let source_start_sample = range.as_ref().map_or(0, |window| window.start);
@@ -162,7 +189,7 @@ impl<'a> AudioFileDecoder<'a> {
                 .seek(seek_timestamp, ..seek_timestamp)
                 .is_err()
             {
-                return self.decode_from_start(range);
+                return self.decode_from_start(range, channels);
             }
         }
         if self.used {
@@ -182,13 +209,17 @@ impl<'a> AudioFileDecoder<'a> {
         let decoder = &mut self.decoder;
         let resampler = &mut self.resampler;
         let target_channels = self.target_channels;
+        let stored_channels = match channels {
+            RangeChannels::Preserve => target_channels,
+            RangeChannels::Mono => 1,
+        };
         let mut decoded_frame = ffmpeg::frame::Audio::empty();
         let mut resampler_output = ResamplerOutput::new();
         let mut samples = Vec::new();
         let _ = samples.try_reserve(decoded_sample_capacity(
             self.stream_duration,
             self.stream_time_base,
-            target_channels,
+            stored_channels,
             range.as_ref(),
             self.compressed_bytes,
         ));
@@ -222,13 +253,13 @@ impl<'a> AudioFileDecoder<'a> {
                 if next_source_sample.is_none() {
                     let Some(timestamp) = decoded_frame.timestamp().or_else(|| decoded_frame.pts())
                     else {
-                        return self.decode_from_start(range);
+                        return self.decode_from_start(range, channels);
                     };
                     let elapsed = timestamp.saturating_sub(self.stream_start_time).max(0) as f64
                         * self.stream_time_base;
                     let position = align_resampler_after_seek(resampler, elapsed)?;
                     if position > source_start_sample {
-                        return self.decode_from_start(range);
+                        return self.decode_from_start(range, channels);
                     }
                     next_source_sample = Some(position);
                 }
@@ -245,6 +276,7 @@ impl<'a> AudioFileDecoder<'a> {
                     &resampled_samples,
                     &mut next_source_sample,
                     target_channels,
+                    stored_channels,
                     source_start_sample,
                     covered_source_end_sample,
                 );
@@ -280,6 +312,7 @@ impl<'a> AudioFileDecoder<'a> {
                     &resampled_samples,
                     &mut next_source_sample,
                     target_channels,
+                    stored_channels,
                     source_start_sample,
                     covered_source_end_sample,
                 );
@@ -297,6 +330,7 @@ impl<'a> AudioFileDecoder<'a> {
                         &resampled_samples,
                         &mut next_source_sample,
                         target_channels,
+                        stored_channels,
                         source_start_sample,
                         covered_source_end_sample,
                     );
@@ -308,7 +342,7 @@ impl<'a> AudioFileDecoder<'a> {
 
         Ok(AudioData {
             samples,
-            channels: target_channels,
+            channels: stored_channels,
             source_start_sample,
             covered_source_end_sample,
         })
@@ -388,9 +422,11 @@ fn append_sample_window(
     resampled: &[f32],
     next_source_sample: &mut Option<usize>,
     channels: u16,
+    stored_channels: u16,
     source_start_sample: usize,
     covered_source_end_sample: usize,
 ) -> bool {
+    let downmix = channels != stored_channels;
     let channels = channels as usize;
     let frame_start = next_source_sample.unwrap_or(0);
     let frame_end = frame_start.saturating_add(resampled.len() / channels);
@@ -400,7 +436,16 @@ fn append_sample_window(
     if overlap_start < overlap_end {
         let start = (overlap_start - frame_start) * channels;
         let end = (overlap_end - frame_start) * channels;
-        samples.extend_from_slice(&resampled[start..end]);
+        let window = &resampled[start..end];
+        if downmix {
+            samples.extend(
+                window
+                    .chunks_exact(2)
+                    .map(|frame| (frame[0] + frame[1]) / 2.0),
+            );
+        } else {
+            samples.extend_from_slice(window);
+        }
     }
 
     *next_source_sample = Some(frame_end);
@@ -1261,6 +1306,58 @@ mod tests {
         let end = start + 48_000;
         let range = AudioData::from_file_range(&path, start, end).unwrap();
         assert_eq!(range.samples(), &full.samples()[start..end]);
+    }
+
+    #[test]
+    fn restarting_a_range_from_the_beginning_keeps_mono_output() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stereo.wav");
+        write_pcm_wav(&path, 48_000, 192_000, &[8000, -2500]);
+        let mut decoder = AudioFileDecoder::open(&path).unwrap();
+        let _late = decoder.decode_range(150_000..151_024).unwrap();
+        let mono = decoder
+            .decode_from_start(Some(241..1265), RangeChannels::Mono)
+            .unwrap();
+        let stereo = AudioData::from_file(&path).unwrap();
+        assert_eq!(mono.channels(), 1);
+        assert_eq!(mono.sample_count(), 1024);
+        for (sample, pair) in mono
+            .samples()
+            .iter()
+            .zip(stereo.samples().chunks_exact(2).skip(241))
+        {
+            assert_eq!(sample.to_bits(), ((pair[0] + pair[1]) / 2.0).to_bits());
+        }
+    }
+
+    #[test]
+    fn mono_ranges_match_the_caption_average_after_seeking_and_resampling() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (rate, amplitudes) in [
+            (16_000, &[3000][..]),
+            (44_100, &[8000, -2500]),
+            (48_000, &[0, 0, 8000, 8000]),
+        ] {
+            let path = dir.path().join(format!("{rate}.wav"));
+            write_pcm_wav(&path, rate, rate as usize * 4, amplitudes);
+            for (start, end) in [(0, 2113), (130_013, 220_011), (241, 241)] {
+                let original = AudioData::from_file_range(&path, start, end).unwrap();
+                let mono = AudioData::from_file_range_mono(&path, start, end).unwrap();
+                assert_eq!(mono.channels(), 1);
+                assert_eq!(mono.source_start_sample(), start);
+                assert_eq!(mono.sample_count(), original.sample_count());
+                for (sample, frame) in mono.samples().iter().zip(
+                    original
+                        .samples()
+                        .chunks_exact(usize::from(original.channels())),
+                ) {
+                    let expected = frame.iter().copied().sum::<f32>() / frame.len() as f32;
+                    assert_eq!(sample.to_bits(), expected.to_bits());
+                }
+            }
+        }
     }
 
     #[test]

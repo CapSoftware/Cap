@@ -35,7 +35,7 @@ use std::{
     time::Duration,
 };
 
-use cap_editor::{TranscriptionAudioSource, TranscriptionAudioTake, append_transcription_audio};
+use cap_editor::{TranscriptionAudioSource, TranscriptionAudioTake};
 use cap_project::{
     CaptionSegment, CaptionSettings, CaptionTrackSegment, CaptionWord, CaptionsData,
     ProjectConfiguration, RecordingMeta, StudioRecordingMeta, TimelineConfiguration,
@@ -1536,7 +1536,7 @@ fn decode_transcription_source(
     let offset = (offset_secs * rate).round() as i64;
     let source_start = (start + offset).max(0) as usize;
     let source_end = (end + offset).max(0) as usize;
-    let decoded = cap_audio::AudioData::from_file_range(path, source_start, source_end)?;
+    let decoded = cap_audio::AudioData::from_file_range_mono(path, source_start, source_end)?;
     Ok(TranscriptionAudioSource {
         channels: usize::from(decoded.channels()),
         samples: decoded.into_samples(),
@@ -1642,7 +1642,7 @@ fn extract_project_audio(
             display_duration_secs: end - start,
             sources,
         };
-        append_transcription_audio(final_samples, &take, DECODE_SAMPLE_RATE)
+        take.append_to(final_samples, DECODE_SAMPLE_RATE)
             .map_err(|error| format!("Failed to assemble transcription audio: {error}"))?;
     }
     if !any_audio {
