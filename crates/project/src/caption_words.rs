@@ -18,8 +18,7 @@ pub const MIN_FINAL_CAPTION_WORDS: usize = 3;
 fn caption_char_attaches_to_previous(value: char) -> bool {
     matches!(
         value,
-        ',' | '.'
-            | '!'
+        ',' | '!'
             | '?'
             | ';'
             | ':'
@@ -27,8 +26,6 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
             | ')'
             | ']'
             | '}'
-            | '\''
-            | '’'
             | '、'
             | '。'
             | '！'
@@ -39,11 +36,32 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
     )
 }
 
-fn caption_token_attaches_to_previous(text: &str) -> bool {
-    text.trim()
-        .chars()
-        .next()
-        .is_some_and(caption_char_attaches_to_previous)
+const WORDS_WITH_LEADING_APOSTROPHE: [&str; 7] = ["em", "til", "cause", "bout", "tis", "twas", "n"];
+
+/// Punctuation and endings like "'s" join the word before them. Words written
+/// with a leading mark (".NET", "'em", "'90s") stand on their own.
+pub fn caption_token_attaches_to_previous(previous: &str, text: &str) -> bool {
+    let mut rest = text.trim().chars();
+    match rest.next() {
+        Some('.') => match rest.next() {
+            Some(next) if next.is_numeric() => previous
+                .trim_end()
+                .ends_with(|c: char| c.is_numeric() || "$€£¥₹-−+".contains(c)),
+            Some(next) => !next.is_alphabetic(),
+            None => true,
+        },
+        Some('\'' | '’') => {
+            let word = rest
+                .as_str()
+                .trim_end_matches(|c: char| !c.is_alphanumeric());
+            !word.starts_with(|c: char| c.is_ascii_digit())
+                && !WORDS_WITH_LEADING_APOSTROPHE
+                    .iter()
+                    .any(|standalone| standalone.eq_ignore_ascii_case(word))
+        }
+        Some(first) => caption_char_attaches_to_previous(first),
+        None => false,
+    }
 }
 
 /// A caption segment should not end on a one letter word or a short connector
@@ -84,7 +102,7 @@ pub fn normalize_caption_words(mut words: Vec<CaptionWord>) -> Vec<CaptionWord> 
         true
     });
     words.dedup_by(|word, previous| {
-        if caption_token_attaches_to_previous(&word.text) {
+        if caption_token_attaches_to_previous(&previous.text, &word.text) {
             previous.text.push_str(&word.text);
             previous.end = word.end;
             true
@@ -109,7 +127,7 @@ pub fn caption_text_from_words<'a>(words: impl IntoIterator<Item = &'a CaptionWo
             continue;
         }
 
-        if !text.is_empty() && !caption_token_attaches_to_previous(word_text) {
+        if !text.is_empty() && !caption_token_attaches_to_previous(&text, word_text) {
             text.push(' ');
         }
         text.push_str(word_text);
@@ -315,6 +333,51 @@ mod tests {
 
         assert_eq!(caption_text_from_words(&words), "test, test.");
         assert_eq!(words.len(), 2);
+    }
+
+    #[test]
+    fn words_starting_with_a_dot_or_apostrophe_keep_their_space() {
+        for (spoken, expected) in [
+            ("Open the .env file", "Open the .env file"),
+            ("Built with .NET and React .", "Built with .NET and React."),
+            ("pi is 3 .14", "pi is 3.14"),
+            ("pi is ３ .14", "pi is ３.14"),
+            ("only $ .99", "only $.99"),
+            ("down to − .5", "down to −.5"),
+            ("five o 'clock", "five o'clock"),
+            ("d ’accord", "d’accord"),
+            ("Give 'em the ’90s", "Give 'em the ’90s"),
+            ("that 's it , we ’re done ...", "that's it, we’re done..."),
+            ("the dogs ' bowl", "the dogs' bowl"),
+        ] {
+            let words: Vec<_> = spoken
+                .split(' ')
+                .enumerate()
+                .map(|(index, text)| word(text, index))
+                .collect();
+            assert_eq!(caption_text_from_words(&words), expected);
+            let words = normalize_caption_words(words);
+            let texts: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
+            assert_eq!(texts.join(" "), expected);
+        }
+    }
+
+    #[test]
+    fn a_leading_decimal_keeps_its_word_and_timing_after_rebuilding() {
+        let words = vec![
+            word("That's", 0),
+            word("'bout", 1),
+            word(".5", 2),
+            word("inches", 3),
+        ];
+        let rebuilt = normalize_caption_words(normalize_caption_words(words.clone()));
+        assert_eq!(rebuilt.len(), words.len());
+        for (actual, expected) in rebuilt.iter().zip(&words) {
+            assert_eq!(actual.text, expected.text);
+            assert_eq!(actual.start, expected.start);
+            assert_eq!(actual.end, expected.end);
+        }
+        assert_eq!(caption_text_from_words(&rebuilt), "That's 'bout .5 inches");
     }
 
     #[test]

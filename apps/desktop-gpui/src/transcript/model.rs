@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use cap_project::caption_words::caption_token_attaches_to_previous;
 use cap_project::disfluency::{Disfluency, DisfluencyToken, detect_disfluencies};
 use cap_project::{CaptionsData, TimelineConfiguration};
 use gpui::SharedString;
@@ -57,32 +58,6 @@ pub struct TranscriptDoc {
 }
 
 pub const NO_FILLER: u32 = u32::MAX;
-
-fn attaches_to_previous(text: &str) -> bool {
-    text.chars().next().is_some_and(|first| {
-        matches!(
-            first,
-            ',' | '.'
-                | '!'
-                | '?'
-                | ';'
-                | ':'
-                | '%'
-                | ')'
-                | ']'
-                | '}'
-                | '\''
-                | '’'
-                | '、'
-                | '。'
-                | '！'
-                | '？'
-                | '；'
-                | '：'
-                | '，'
-        )
-    })
-}
 
 fn ends_sentence(text: &str) -> bool {
     let trimmed = text.trim_end_matches(['"', '\'', '”', '’', ')']);
@@ -154,7 +129,9 @@ fn flatten(
     for (text, start, end, source) in raw {
         let spoken = !cap_project::disfluency::normalize_word(text).is_empty();
         match words.last_mut() {
-            Some(previous) if !spoken || attaches_to_previous(text) => {
+            Some(previous)
+                if !spoken || caption_token_attaches_to_previous(&previous.text, text) =>
+            {
                 previous.text.push_str(text);
                 if spoken {
                     previous.end = previous.end.max(end);

@@ -588,6 +588,49 @@ fn explicit_caption_words_round_trip_punctuation_spacing_and_legacy_bounds() {
 }
 
 #[test]
+fn retiming_a_caption_accepts_the_spacing_it_was_saved_with() {
+    let mut segment = json!({
+        "id":"spoken","start":1,"end":3,"text":"built with .NET",
+        "words":[
+            {"start":1,"end":1.5,"text":"built"},
+            {"start":1.5,"end":2,"text":"with"},
+            {"start":2,"end":3,"text":".NET"}
+        ]
+    });
+    let mut original = change(&config(), json!({"append":{"captionSegments":[segment]}}));
+    original.captions.as_mut().unwrap().segments[0].text = "built with.NET".into();
+    segment["text"] = json!("built with.NET");
+    segment["start"] = json!(1.25);
+    segment["words"][0]["start"] = json!(1.25);
+    let retimed = change(
+        &original,
+        json!({"update":{"captionSegments":[{"index":0,"set":segment}]}}),
+    );
+    assert_eq!(retimed.captions.unwrap().segments[0].start, 1.25);
+
+    let respaced = change(
+        &original,
+        json!({"update":{"captionSegments":[{"index":0,"set":{"text":"built with .NET"}}]}}),
+    );
+    let before = &original.captions.as_ref().unwrap().segments[0];
+    let after = &respaced.captions.unwrap().segments[0];
+    assert_eq!(after.text, "built with .NET");
+    assert_eq!(json!(after.words), json!(before.words));
+
+    let mut legacy_bounds = original;
+    legacy_bounds.captions.as_mut().unwrap().segments[0].end = 3.125;
+    let respaced_legacy = change(
+        &legacy_bounds,
+        json!({"update":{"captionSegments":[{"index":0,"set":{"text":"built with .NET"}}]}}),
+    );
+    let legacy_before = &legacy_bounds.captions.as_ref().unwrap().segments[0];
+    let legacy_after = &respaced_legacy.captions.unwrap().segments[0];
+    assert_eq!(legacy_after.text, "built with .NET");
+    assert_eq!(legacy_after.end, 3.125);
+    assert_eq!(json!(legacy_after.words), json!(legacy_before.words));
+}
+
+#[test]
 fn sparse_changes_preserve_other_settings_and_untouched_track_items() {
     let before = change(
         &config(),

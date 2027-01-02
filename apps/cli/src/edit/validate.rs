@@ -117,7 +117,10 @@ fn reconcile_caption_words(
     timeline: &TimelineConfiguration,
     display_durations: &[f64],
 ) -> Result<(), String> {
-    if previous.words.is_empty() || !same_caption_text(&previous.text, &caption.text) {
+    if previous.words.is_empty()
+        || !(same_caption_text(&previous.text, &caption.text)
+            || same_caption_text(&caption_text_from_words(&previous.words), &caption.text))
+    {
         return Ok(());
     }
     if !supplied_words {
@@ -204,21 +207,28 @@ fn caption_words(
     let (Some(first), Some(last)) = (caption.words.first(), caption.words.last()) else {
         return Ok(());
     };
-    if previous.is_some_and(|old| {
-        old.text == caption.text
-            && old.start == caption.start
-            && old.end == caption.end
+    let rendered_text = caption_text_from_words(&caption.words);
+    let same_wording = previous.filter(|old| {
+        (old.text == caption.text || same_caption_text(&caption.text, &rendered_text))
             && old.words.len() == caption.words.len()
             && old
                 .words
                 .iter()
                 .zip(&caption.words)
-                .all(|(a, b)| a.text == b.text && a.start == b.start && a.end == b.end)
+                .all(|(a, b)| a.text == b.text)
+    });
+    if same_wording.is_some_and(|old| {
+        old.start == caption.start
+            && old.end == caption.end
+            && old
+                .words
+                .iter()
+                .zip(&caption.words)
+                .all(|(a, b)| a.start == b.start && a.end == b.end)
     }) {
         return Ok(());
     }
-    let rendered_text = caption_text_from_words(&caption.words);
-    if !same_caption_text(&caption.text, &rendered_text) {
+    if same_wording.is_none() && !same_caption_text(&caption.text, &rendered_text) {
         return Err(format!(
             "captions.segments[{index}].words would override the supplied text. Supply matching words or omit them"
         ));
