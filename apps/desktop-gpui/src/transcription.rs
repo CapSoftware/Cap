@@ -3636,10 +3636,13 @@ fn replace_caption_piece_words(
         .iter()
         .filter_map(|index| source.words.get(*index).cloned())
         .collect();
-    // Edit-start words a refinement moved out of this piece no longer fit in
-    // it; the words it shows now still do.
+    // Edit-start words a refinement moved out of this piece (or renumbered
+    // the pieces past) no longer fit in it; the words it shows now still do.
+    let in_piece = |word: &CaptionWord| {
+        f64::from(word.start) < piece.source_end && f64::from(word.end) > piece.source_start
+    };
     let from_base = base_words
-        .filter(|words| words.len() == tokens)
+        .filter(|words| words.len() == tokens && words.iter().all(in_piece))
         .and_then(|words| span(words).map(|range| (words.to_vec(), range)));
     let Some((old, (start, end))) =
         from_base.or_else(|| span(&current).map(|range| (current, range)))
