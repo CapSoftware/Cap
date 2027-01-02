@@ -1456,10 +1456,7 @@ impl EditorWindow {
         let mut changed = false;
         self.edit_timeline_project(
             |project| {
-                changed = project
-                    .captions
-                    .as_mut()
-                    .is_some_and(|captions| word_edit::replace_word(captions, word, &text));
+                changed = word_edit::replace_word(project, word, &text);
                 changed
             },
             window,

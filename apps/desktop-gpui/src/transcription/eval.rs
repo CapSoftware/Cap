@@ -742,6 +742,7 @@ mod run {
                 stop: &stop,
             };
             let refined = refine::refine_groups(&pass, first.clone(), recover, || aligner)
+                .map(|groups| groups.words)
                 .unwrap_or_else(|| first.clone());
             Ok(Transcribed {
                 raw,
@@ -869,7 +870,7 @@ mod run {
         let total_seconds = started.elapsed().as_secs_f64();
         println!(
             "pipeline config={config} words={} first_rtf={:.4} first_min_per_hour={:.2} first_peak_rss={first_rss} MiB total_rtf={:.4} total_min_per_hour={:.2} peak_rss={} MiB",
-            refined.iter().map(Vec::len).sum::<usize>(),
+            refined.words.iter().map(Vec::len).sum::<usize>(),
             first_seconds / audio,
             first_seconds / audio * 60.0,
             total_seconds / audio,

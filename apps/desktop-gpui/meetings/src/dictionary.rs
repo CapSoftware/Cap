@@ -381,12 +381,24 @@ impl Corrector {
         make: impl Fn(&W, String, u64, u64) -> W,
         span: impl Fn(&W) -> (u64, u64),
     ) -> usize {
+        self.apply_timed_with(words, text, make, span, |_| {})
+    }
+
+    pub fn apply_timed_with<W>(
+        &self,
+        words: &mut Vec<W>,
+        text: impl Fn(&W) -> &str,
+        make: impl Fn(&W, String, u64, u64) -> W,
+        span: impl Fn(&W) -> (u64, u64),
+        mut on_fix: impl FnMut(&Fix),
+    ) -> usize {
         let fixes = {
             let texts: Vec<&str> = words.iter().map(&text).collect();
             self.fixes(&texts)
         };
         let count = fixes.len();
         for fix in fixes.into_iter().rev() {
+            on_fix(&fix);
             let run = &words[fix.start..fix.start + fix.len];
             let (start, _) = span(&run[0]);
             let (_, end) = span(&run[run.len() - 1]);

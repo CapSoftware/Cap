@@ -3308,6 +3308,9 @@ mod gpu_tests {
                 if let Some(timeline) = project.timeline.as_mut() {
                     timeline.caption_segments = vec![cap_project::CaptionTrackSegment {
                         id: caption.id.clone(),
+                        projected_clip: None,
+                        piece_clip: None,
+                        piece_edits: Vec::new(),
                         start: 0.0,
                         end: 3.0,
                         text: caption.text.clone(),

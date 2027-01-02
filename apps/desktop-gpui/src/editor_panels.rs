@@ -2960,7 +2960,15 @@ impl EditorWindow {
         self.push_text_subscription(cx.subscribe_in(
             &input,
             window,
-            move |this: &mut Self, _input, event: &ui::TextInputEvent, window, cx| {
+            move |this: &mut Self, input, event: &ui::TextInputEvent, window, cx| {
+                let mut key = key;
+                if matches!(key, FieldKey::CaptionText(_)) && this.field(key) != Some(input) {
+                    let Some((&current, _)) = this.fields.iter().find(|(_, field)| *field == input)
+                    else {
+                        return;
+                    };
+                    key = current;
+                }
                 this.on_field_event(key, event, window, cx)
             },
         ));
