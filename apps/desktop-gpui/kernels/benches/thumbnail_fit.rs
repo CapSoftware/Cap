@@ -20,6 +20,7 @@ fn main() {
         ("fitted-wide", 320, 134, false),
         ("fitted-square", 180, 180, false),
         ("fitted-near-full", 320, 175, false),
+        ("fitted-rounded", 218, 180, false),
         ("fitted-alpha", 218, 180, true),
         ("exact-target", 320, 180, false),
         ("upscale", 160, 90, false),
@@ -31,7 +32,7 @@ fn main() {
         ("display-4k", 3840, 2160, false),
         ("display-4k-alpha", 3840, 2160, true),
     ] {
-        let rgba = RgbaImage::from_fn(width, height, |x, y| {
+        let mut rgba = RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([
                 (x * 17 + y) as u8,
                 (x + y * 11) as u8,
@@ -39,6 +40,17 @@ fn main() {
                 if mixed_alpha { (x + y * 7) as u8 } else { 255 },
             ])
         });
+        if name == "fitted-rounded" {
+            for (x, y, pixel) in rgba.enumerate_pixels_mut() {
+                let dx = 8u32.saturating_sub(x.min(width - 1 - x));
+                let dy = 8u32.saturating_sub(y.min(height - 1 - y));
+                pixel[3] = match dx * dx + dy * dy {
+                    0..=49 => 255,
+                    50..=64 => 128,
+                    _ => 0,
+                };
+            }
+        }
         assert_eq!(
             baseline(&rgba, 320, 180),
             fit_centered(&rgba, 320, 180),
