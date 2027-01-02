@@ -3,13 +3,14 @@ use crate::editor;
 use crate::playback::{self, PlaybackHandle, PlaybackStartError};
 use cap_project::StudioRecordingMeta;
 use cap_project::{
-    CursorEvents, ProjectConfiguration, RecordingMeta, RecordingMetaInner, TimelineConfiguration,
-    TimelineFrameMapping, TimelineSegment, XY,
+    ClipOffsets, CursorEvents, ProjectConfiguration, RecordingMeta, RecordingMetaInner,
+    TimelineConfiguration, TimelineFrameMapping, TimelineSegment, XY,
 };
 use cap_rendering::{
-    CursorEventOrder, HoverChanges, PrecomputedCursorTimeline, ProjectRecordingsMeta,
-    ProjectUniforms, RecordingSegmentDecoders, RenderQuality, RenderVideoConstants, RendererLayers,
-    SegmentVideoPaths, SharedWgpuDevice, Video, ZoomTransformTimeline, get_duration,
+    CursorEventOrder, DecodedSegmentFrames, HoverChanges, PrecomputedCursorTimeline,
+    ProjectRecordingsMeta, ProjectUniforms, RecordingSegmentDecoders, RenderQuality,
+    RenderVideoConstants, RendererLayers, SegmentVideoPaths, SharedWgpuDevice, Video,
+    ZoomTransformTimeline, decoder::ScrubCutoff, get_duration,
     spring_mass_damper::SpringMassDamperSimulationConfig,
 };
 use std::{
@@ -56,6 +57,40 @@ async fn preview_superseded_while_fresh(
 ) {
     if probe.changed().await.is_err() || preview_frame_overdue(last_presented) {
         std::future::pending::<()>().await;
+    }
+}
+
+fn source_secs_moved((frame, fps): (u32, u32), frame_time: f64, timescale: f64) -> f32 {
+    ((f64::from(frame) / f64::from(fps) - frame_time) * timescale) as f32
+}
+
+/// The request that cuts a decode short stays queued, so the playhead still
+/// settles on the exact frame. `cut_short` is set when the frame may be an
+/// earlier one.
+#[allow(clippy::too_many_arguments)]
+async fn scrub_frames(
+    decoders: &RecordingSegmentDecoders,
+    segment_time: f32,
+    needs_camera: bool,
+    offsets: ClipOffsets,
+    frame_time: f64,
+    timescale: f64,
+    mut preview_rx: watch::Receiver<PreviewRequest>,
+    cut_short: &mut bool,
+) -> Option<DecodedSegmentFrames> {
+    let cutoff = ScrubCutoff::default();
+    tokio::select! {
+        frames = decoders.get_frames_scrub(segment_time, needs_camera, true, offsets, &cutoff) => frames,
+        _ = async {
+            while preview_rx.changed().await.is_ok() {
+                if let Some((frame, fps, _)) = *preview_rx.borrow_and_update() {
+                    let moved_secs = source_secs_moved((frame, fps), frame_time, timescale);
+                    cutoff.raise(moved_secs);
+                    *cut_short |= moved_secs != 0.0;
+                }
+            }
+            std::future::pending::<()>().await;
+        } => None,
     }
 }
 
@@ -1429,6 +1464,7 @@ impl EditorInstance {
         tokio::spawn(async move {
             let mut prefetch_cancel_token: Option<CancellationToken> = None;
             let mut last_presented: Option<Instant> = None;
+            let mut shown_cut_short = false;
             let mut cursor_cache = PreviewCursorCache::default();
             let mut project_rx = self.project_config.1.clone();
             let mut project = Arc::new(project_rx.borrow_and_update().clone());
@@ -1581,6 +1617,7 @@ impl EditorInstance {
 
                     let new_cancel_token = CancellationToken::new();
                     prefetch_cancel_token = Some(new_cancel_token.clone());
+                    let mut cut_short = false;
 
                     tokio::select! {
                         biased;
@@ -1612,11 +1649,17 @@ impl EditorInstance {
                                     clip_offsets,
                                 ).await
                             } else {
-                                segment_medias.decoders.get_frames_initial(
+                                scrub_frames(
+                                    &segment_medias.decoders,
                                     segment_time as f32,
                                     project.requires_camera(),
-                                    true,
                                     clip_offsets,
+                                    frame_time,
+                                    project
+                                        .get_segment_time(frame_time)
+                                        .map_or(1.0, |(_, segment)| segment.timescale),
+                                    preview_rx.clone(),
+                                    &mut cut_short,
                                 ).await
                             }
                         } => {
@@ -1708,12 +1751,15 @@ impl EditorInstance {
                                                 )
                                                 .await
                                         } else {
-                                            decoders
-                                                .get_frames_initial(
+                                            scrub_frames(
+                                                    decoders,
                                                     outgoing.source_time as f32,
                                                     project.requires_camera(),
-                                                    true,
                                                     outgoing_offsets,
+                                                    frame_time,
+                                                    outgoing.segment.timescale,
+                                                    preview_rx.clone(),
+                                                    &mut cut_short,
                                                 )
                                                 .await
                                         }
@@ -1850,7 +1896,9 @@ impl EditorInstance {
                                 }
                                 .with_quality(RenderQuality::PausedPreview);
 
-                                if still_now {
+                                // The renderer skips a picture it already has for this
+                                // time, which may have been an earlier frame.
+                                if still_now || shown_cut_short {
                                     self.renderer.forget_last_frame().await;
                                 }
                                 let render_confirmed = if let Some((
@@ -1889,6 +1937,7 @@ impl EditorInstance {
                                 if render_confirmed {
                                     rendered = true;
                                     last_presented = Some(Instant::now());
+                                    shown_cut_short = cut_short;
                                     break;
                                 }
 
@@ -2553,6 +2602,19 @@ mod tests {
         assert!(preview_frame_overdue(None));
         assert!(!preview_frame_overdue(Some(Instant::now())));
         assert!(preview_frame_overdue(overdue_frame()));
+    }
+
+    #[test]
+    fn scrub_movement_follows_the_clip_speed() {
+        for (frame, timescale, moved) in [
+            (96, 1.0, -0.4),
+            (96, 0.25, -0.1),
+            (96, 2.0, -0.8),
+            (150, 2.0, 1.0),
+        ] {
+            let actual = source_secs_moved((frame, 60), 2.0, timescale);
+            assert!((actual - moved).abs() < 1e-6, "{timescale}x: {actual}");
+        }
     }
 
     #[test]
