@@ -43,6 +43,9 @@ alias cap-demo='node <skilldir>/cap-demo.mjs'
 - The **`cap` CLI** on PATH (Cap Desktop, https://cap.so) with macOS
   **screen-recording permission** granted to it. Both stages otherwise resolve
   the binary from `CAP_BIN`; if neither is set they error clearly.
+  The shoot checks that `cap record start` supports `--no-automations` and
+  `--no-keyboard` before touching any windows. If either option is missing,
+  update Cap or point `CAP_BIN` at a compatible CLI.
 
 ## One-liner
 
@@ -75,6 +78,8 @@ this skill; the orchestrator just chains them.
 node <skilldir>/lib/scout-shoot.mjs <url> <outDir> <slug> [--story click|scroll]
 ```
 
+- The shoot disables keyboard capture and Studio recording-finished automations
+  for this recording. It does not change your Cap settings.
 - Writes the recording to `<outDir>/<slug>.cap` and the beat log to
   `<outDir>/<slug>.timeline.json`.
 - Prints a final JSON line: `{"slug","story","scout":{title,hero,accent,pageBg,ctaText}}`.

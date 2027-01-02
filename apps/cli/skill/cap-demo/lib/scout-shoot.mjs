@@ -12,6 +12,10 @@ import { execFileSync, execSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import {
+	demoRecordingArgs,
+	requireDemoRecordingSupport,
+} from "./recording.mjs";
 
 // --- CLI ----------------------------------------------------------------------
 const argv = process.argv.slice(2);
@@ -51,6 +55,7 @@ function resolveCap() {
 	);
 }
 const CAP = resolveCap();
+requireDemoRecordingSupport(CAP);
 
 // Chromium: newest cached ms-playwright chromium-*; fall back to the pinned build.
 function resolveChromium() {
@@ -311,23 +316,7 @@ if (!win)
 		`window not found (title="${pageTitle}", ${chromeWins.length} chrome windows: ${chromeWins.map((w) => w.name).join(" | ")})`,
 	);
 
-execFileSync(
-	CAP,
-	[
-		"record",
-		"start",
-		"--detach",
-		"--window",
-		String(win.id),
-		"--fps",
-		"60",
-		"--path",
-		PROJECT,
-	],
-	{
-		encoding: "utf8",
-	},
-);
+execFileSync(CAP, demoRecordingArgs(win.id, PROJECT), { encoding: "utf8" });
 t0 = Date.now();
 const mark = (n, extra = {}) => {
 	events.push({ name: n, t: now(), ...extra });
