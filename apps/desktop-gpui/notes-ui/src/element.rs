@@ -667,6 +667,15 @@ impl Element for NotesElement {
                 _ => {}
             }
 
+            let multiple_matches = find_matches.is_some_and(|(matches, _)| {
+                while match_cursor < matches.len() && matches[match_cursor].block < index {
+                    match_cursor += 1;
+                }
+                matches
+                    .get(match_cursor + 1)
+                    .is_some_and(|m| m.block == index)
+            });
+            let mut highlights = layout.ranges(multiple_matches || layout.decor.len() > 1);
             for (range, kind) in &layout.decor {
                 let (color, radius, pad) = match kind {
                     Decor::Highlight => (theme.highlight, theme.highlight_radius, 1.),
@@ -677,7 +686,7 @@ impl Element for NotesElement {
                     ),
                     Decor::Mention => (theme.accent_alpha(0.12), px(4.), 2.),
                 };
-                for (x0, y0, x1, _) in layout.range_rects(range.clone()) {
+                for (x0, y0, x1, _) in highlights.rects(range.clone()) {
                     under.push(quad(
                         rect(
                             text_left + x0 - pad,
@@ -695,9 +704,6 @@ impl Element for NotesElement {
             }
 
             if let Some((matches, current)) = find_matches {
-                while match_cursor < matches.len() && matches[match_cursor].block < index {
-                    match_cursor += 1;
-                }
                 let mut cursor = match_cursor;
                 while cursor < matches.len() && matches[cursor].block == index {
                     let found = &matches[cursor];
@@ -708,7 +714,7 @@ impl Element for NotesElement {
                     };
                     let range =
                         layout.to_virtual(found.range.start)..layout.to_virtual(found.range.end);
-                    for (x0, y0, x1, _) in layout.range_rects(range) {
+                    for (x0, y0, x1, _) in highlights.rects(range) {
                         under.push(quad(
                             rect(
                                 text_left + x0 - 1.,

@@ -336,38 +336,93 @@ impl BlockLayout {
     }
 
     pub fn range_rects(&self, range: Range<usize>) -> Vec<(f32, f32, f32, f32)> {
+        self.ranges(false).rects(range)
+    }
+
+    pub fn ranges(&self, repeated: bool) -> RangeGeometry<'_> {
+        RangeGeometry {
+            layout: self,
+            ordered: if repeated && self.text.len() >= 64 {
+                vec![None; self.lines.len()]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+/// Share the order check across ranges in one paint pass. Only inspect lines
+/// touched by a range, and keep one-off selections on the linear path.
+pub(crate) struct RangeGeometry<'a> {
+    layout: &'a BlockLayout,
+    ordered: Vec<Option<bool>>,
+}
+
+impl RangeGeometry<'_> {
+    pub fn rects(&mut self, range: Range<usize>) -> Vec<(f32, f32, f32, f32)> {
+        let layout = self.layout;
         let mut out = Vec::new();
         let mut cursor = 0usize;
-        while cursor < self.rows.len() {
-            let line_index = self.rows[cursor].line;
-            let group_start = cursor;
-            while cursor < self.rows.len() && self.rows[cursor].line == line_index {
-                cursor += 1;
+        while cursor < layout.rows.len() {
+            let line_index = layout.rows[cursor].line;
+            let rest = &layout.rows[cursor..];
+            let count = if rest.get(1).is_some_and(|row| row.line == line_index) {
+                rest.partition_point(|row| row.line == line_index)
+            } else {
+                1
+            };
+            cursor += count;
+            let mut group = &rest[..count];
+            let Some(line) = layout.lines.get(line_index) else {
+                continue;
+            };
+            let base = layout.line_starts[line_index];
+            if range.end <= base || range.start >= base + line.len() {
+                continue;
             }
-            let group = &self.rows[group_start..cursor];
-            let mut active: Vec<usize> = Vec::new();
-            for (local_row, row) in group.iter().enumerate() {
-                if range.start.max(row.start) < range.end.min(row.end) {
-                    active.push(local_row);
+            let ordered = self.ordered.get_mut(line_index).is_some_and(|cached| {
+                *cached.get_or_insert_with(|| {
+                    let [run] = line.runs() else { return false };
+                    run.glyphs.is_sorted_by_key(|g| g.index)
+                })
+            });
+            if ordered && group.len() > 1 {
+                // Wrap boundaries follow glyph order. Keep the overlap test
+                // below for empty ranges and zero-length rows.
+                let first = group.partition_point(|row| row.end <= range.start);
+                group = &group[first..];
+                group = &group[..group.partition_point(|row| row.start < range.end)];
+            }
+            let overlaps = |row: &Row| range.start.max(row.start) < range.end.min(row.end);
+            let active_rows: Vec<usize>;
+            let active: &[usize] = if let [row] = group {
+                if !overlaps(row) {
+                    continue;
                 }
-            }
+                &[0]
+            } else {
+                active_rows = group
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| overlaps(row).then_some(i))
+                    .collect();
+                &active_rows
+            };
             if active.is_empty() {
                 continue;
             }
-            let Some(line) = self.lines.get(line_index) else {
-                continue;
-            };
             let per_row = line_range_spans(
                 &line.unwrapped_layout,
-                self.line_starts[line_index],
+                base,
                 group,
-                &active,
+                active,
                 range.clone(),
+                ordered,
             );
             for (slot, spans) in per_row.into_iter().enumerate() {
                 let row = &group[active[slot]];
                 for (x0, x1) in spans {
-                    out.push((x0, row.top, x1, row.top + self.metrics.line_height));
+                    out.push((x0, row.top, x1, row.top + layout.metrics.line_height));
                 }
             }
         }
@@ -413,20 +468,11 @@ fn line_range_spans(
     group: &[Row],
     active: &[usize],
     range: Range<usize>,
+    ordered: bool,
 ) -> Vec<Vec<(f32, f32)>> {
     let width = f32::from(line.width);
     let mut per_row: Vec<Vec<(f32, f32)>> = vec![Vec::new(); active.len()];
-    let mut glyphs = line
-        .runs
-        .iter()
-        .flat_map(|run| run.glyphs.iter())
-        .map(|glyph| (glyph.index + base, f32::from(glyph.position.x)))
-        .peekable();
-    while let Some((index, x)) = glyphs.next() {
-        let right = glyphs.peek().map_or(width, |next| next.1);
-        if index < range.start || index >= range.end {
-            continue;
-        }
+    let mut add = |index: usize, x: f32, right: f32| {
         let pos = active.partition_point(|&r| {
             let row = &group[r];
             x >= row.x0 + row.width - 0.01
@@ -445,6 +491,32 @@ fn line_range_spans(
             match spans.last_mut() {
                 Some(last) if (last.1 - x0).abs() < 0.5 => last.1 = x1,
                 _ => spans.push((x0, x1)),
+            }
+        }
+    };
+    if ordered {
+        let glyphs = &line.runs[0].glyphs;
+        let start = glyphs.partition_point(|g| g.index + base < range.start);
+        for (i, glyph) in glyphs.iter().enumerate().skip(start) {
+            let index = glyph.index + base;
+            if index >= range.end {
+                break;
+            }
+            // The next glyph sets the right edge even when outside the match.
+            let right = glyphs.get(i + 1).map_or(width, |g| f32::from(g.position.x));
+            add(index, glyph.position.x.into(), right);
+        }
+    } else {
+        let mut glyphs = line
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .map(|glyph| (glyph.index + base, f32::from(glyph.position.x)))
+            .peekable();
+        while let Some((index, x)) = glyphs.next() {
+            let right = glyphs.peek().map_or(width, |next| next.1);
+            if range.contains(&index) {
+                add(index, x, right);
             }
         }
     }
@@ -903,6 +975,7 @@ pub(crate) fn estimate_height(block: &Block, theme: &NotesTheme, wrap_width: f32
 
 #[cfg(test)]
 mod tests {
+    mod geometry;
     use super::*;
     use gpui::{FontId, GlyphId, ShapedGlyph, ShapedRun, point};
 
@@ -1040,7 +1113,8 @@ mod tests {
                     .filter(|(_, row)| range.start.max(row.start) < range.end.min(row.end))
                     .map(|(ix, _)| ix)
                     .collect();
-                let per_row = line_range_spans(&unwrapped, 10, &rows, &active, range.clone());
+                let per_row =
+                    line_range_spans(&unwrapped, 10, &rows, &active, range.clone(), false);
                 let mut got = Vec::new();
                 for (slot, spans) in per_row.into_iter().enumerate() {
                     let row = &rows[active[slot]];
