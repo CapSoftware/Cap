@@ -10666,6 +10666,7 @@ impl RendererLayers {
         let render_display = render_display && !uniforms.timeline_tail;
         if !uniforms.black_background {
             let background = self.background.background_for(
+                &constants.recording_meta.project_path,
                 &uniforms.project.background.source,
                 constants.options.preserve_screen_alpha,
             );
@@ -10875,6 +10876,7 @@ impl RendererLayers {
         let render_display = render_display && !uniforms.timeline_tail;
         if !uniforms.black_background {
             let background = self.background.background_for(
+                &constants.recording_meta.project_path,
                 &uniforms.project.background.source,
                 constants.options.preserve_screen_alpha,
             );

@@ -339,11 +339,12 @@ impl Background {
 /// The last image source path and what it resolved to on disk, so the path
 /// is only cleaned and checked again when the source changes.
 #[derive(Default)]
-struct ResolvedImagePath(Option<(String, Option<String>)>);
+struct ResolvedImagePath(Option<(std::path::PathBuf, String, Option<String>)>);
 
 impl ResolvedImagePath {
     fn background(
         &mut self,
+        project: &std::path::Path,
         source: &BackgroundSource,
         transparent_when_empty: bool,
     ) -> Background {
@@ -357,10 +358,11 @@ impl ResolvedImagePath {
         }
 
         let resolved = match &self.0 {
-            Some((cached, resolved)) if cached == path => resolved.clone(),
+            Some((root, cached, resolved)) if root == project && cached == path => resolved.clone(),
             _ => {
-                let resolved = clean_background_path(path);
-                self.0 = Some((path.clone(), resolved.clone()));
+                let resolved = clean_background_path(path)
+                    .or_else(|| source.bundled_wallpaper_fallback(project));
+                self.0 = Some((project.to_path_buf(), path.clone(), resolved.clone()));
                 resolved
             }
         };
@@ -407,11 +409,12 @@ impl BackgroundLayer {
 
     pub fn background_for(
         &mut self,
+        project: &std::path::Path,
         source: &BackgroundSource,
         transparent_when_empty: bool,
     ) -> Background {
         self.resolved_image_path
-            .background(source, transparent_when_empty)
+            .background(project, source, transparent_when_empty)
     }
 
     pub async fn prepare(
@@ -907,29 +910,61 @@ mod tests {
 
         let mut resolved = ResolvedImagePath::default();
         assert!(is_image(
-            resolved.background(&source(&first), false),
+            resolved.background(directory.path(), &source(&first), false),
             &first
         ));
 
         std::fs::remove_file(&first).unwrap();
         for _ in 0..3 {
             assert!(is_image(
-                resolved.background(&source(&first), false),
+                resolved.background(directory.path(), &source(&first), false),
                 &first
             ));
         }
 
         assert!(is_image(
-            resolved.background(&source(&second), false),
+            resolved.background(directory.path(), &source(&second), false),
             &second
         ));
         assert!(matches!(
-            resolved.background(&source(&first), false),
+            resolved.background(directory.path(), &source(&first), false),
             Background::Color([1.0, 1.0, 1.0, 1.0])
         ));
         assert!(matches!(
-            resolved.background(&BackgroundSource::Wallpaper { path: None }, true),
+            resolved.background(
+                directory.path(),
+                &BackgroundSource::Wallpaper { path: None },
+                true
+            ),
             Background::Color([0.0, 0.0, 0.0, 0.0])
+        ));
+    }
+
+    #[test]
+    fn a_missing_legacy_wallpaper_falls_back_only_in_its_own_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory
+            .path()
+            .join("original.cap/assets/current-desktop-background.png");
+        let moved = directory.path().join("moved.cap");
+        let local = moved.join("assets/current-desktop-background.png");
+        for file in [&original, &local] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"").unwrap();
+        }
+        let source = BackgroundSource::Wallpaper {
+            path: Some(original.to_string_lossy().into_owned()),
+        };
+        let mut resolved = ResolvedImagePath::default();
+        assert!(matches!(resolved.background(&moved, &source, false),
+            Background::Image { path } if std::path::Path::new(&path) == original));
+        std::fs::remove_file(&original).unwrap();
+        let mut reopened = ResolvedImagePath::default();
+        assert!(matches!(reopened.background(&moved, &source, false),
+            Background::Image { path } if std::path::Path::new(&path) == local));
+        assert!(matches!(
+            reopened.background(directory.path(), &source, false),
+            Background::Color(_)
         ));
     }
 
