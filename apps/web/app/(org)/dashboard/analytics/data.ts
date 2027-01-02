@@ -140,6 +140,13 @@ const fallbackIfEmpty = <Row>(
 			)
 		: primary;
 
+// The daily tables hold whole days, so an hourly range reads only raw events.
+const dailyOrRaw = <Row>(
+	bucket: "hour" | "day",
+	daily: Effect.Effect<Row[], never, never>,
+	raw: Effect.Effect<Row[], never, never>,
+) => (bucket === "hour" ? raw : fallbackIfEmpty(daily, raw));
+
 const withTinybirdFallback = <Row>(
 	effect: Effect.Effect<unknown, unknown, never>,
 ) =>
@@ -259,21 +266,51 @@ export const getOrgAnalyticsData = async (
 								typedOrgId,
 								from,
 								to,
+								bucket,
 								videoIds,
 							),
-							cities: queryCities(tinybird, typedOrgId, from, to, videoIds),
-							browsers: queryBrowsers(tinybird, typedOrgId, from, to, videoIds),
-							devices: queryDevices(tinybird, typedOrgId, from, to, videoIds),
+							cities: queryCities(
+								tinybird,
+								typedOrgId,
+								from,
+								to,
+								bucket,
+								videoIds,
+							),
+							browsers: queryBrowsers(
+								tinybird,
+								typedOrgId,
+								from,
+								to,
+								bucket,
+								videoIds,
+							),
+							devices: queryDevices(
+								tinybird,
+								typedOrgId,
+								from,
+								to,
+								bucket,
+								videoIds,
+							),
 							operatingSystems: queryOperatingSystems(
 								tinybird,
 								typedOrgId,
 								from,
 								to,
+								bucket,
 								videoIds,
 							),
 							topCapsRaw: capId
 								? Effect.succeed<TopCapRow[]>([])
-								: queryTopCaps(tinybird, typedOrgId, from, to, videoIds),
+								: queryTopCaps(
+										tinybird,
+										typedOrgId,
+										from,
+										to,
+										bucket,
+										videoIds,
+									),
 						},
 						{ concurrency: "unbounded" },
 					);
@@ -644,6 +681,7 @@ const queryCountries = (
 	orgId: OrgId,
 	from: Date,
 	to: Date,
+	bucket: "hour" | "day",
 	spaceVideoIds?: VideoId[],
 ) => {
 	const pathnameFilter = buildPathnameFilter(spaceVideoIds);
@@ -677,7 +715,8 @@ const queryCountries = (
 	`;
 
 	type Row = { name: string; views: number };
-	return fallbackIfEmpty(
+	return dailyOrRaw(
+		bucket,
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
@@ -695,6 +734,7 @@ const queryCities = (
 	orgId: OrgId,
 	from: Date,
 	to: Date,
+	bucket: "hour" | "day",
 	spaceVideoIds?: VideoId[],
 ) => {
 	const pathnameFilter = buildPathnameFilter(spaceVideoIds);
@@ -730,7 +770,8 @@ const queryCities = (
 	`;
 
 	type Row = { country: string; city: string; views: number };
-	return fallbackIfEmpty(
+	return dailyOrRaw(
+		bucket,
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(
@@ -749,6 +790,7 @@ const queryBrowsers = (
 	orgId: OrgId,
 	from: Date,
 	to: Date,
+	bucket: "hour" | "day",
 	spaceVideoIds?: VideoId[],
 ) => {
 	const pathnameFilter = buildPathnameFilter(spaceVideoIds);
@@ -783,7 +825,8 @@ const queryBrowsers = (
 	const rawEffect = withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql));
 	const effect = pathnameFilter
 		? rawEffect
-		: fallbackIfEmpty(
+		: dailyOrRaw(
+				bucket,
 				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 				rawEffect,
 			);
@@ -803,6 +846,7 @@ const queryDevices = (
 	orgId: OrgId,
 	from: Date,
 	to: Date,
+	bucket: "hour" | "day",
 	spaceVideoIds?: VideoId[],
 ) => {
 	const pathnameFilter = buildPathnameFilter(spaceVideoIds);
@@ -837,7 +881,8 @@ const queryDevices = (
 	const rawEffect = withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql));
 	const effect = pathnameFilter
 		? rawEffect
-		: fallbackIfEmpty(
+		: dailyOrRaw(
+				bucket,
 				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 				rawEffect,
 			);
@@ -857,6 +902,7 @@ const queryOperatingSystems = (
 	orgId: OrgId,
 	from: Date,
 	to: Date,
+	bucket: "hour" | "day",
 	spaceVideoIds?: VideoId[],
 ) => {
 	const pathnameFilter = buildPathnameFilter(spaceVideoIds);
@@ -891,7 +937,8 @@ const queryOperatingSystems = (
 	const rawEffect = withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql));
 	const effect = pathnameFilter
 		? rawEffect
-		: fallbackIfEmpty(
+		: dailyOrRaw(
+				bucket,
 				withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 				rawEffect,
 			);
@@ -911,6 +958,7 @@ const queryTopCaps = (
 	orgId: OrgId,
 	from: Date,
 	to: Date,
+	bucket: "hour" | "day",
 	spaceVideoIds?: VideoId[],
 ) => {
 	const pathnameFilter = buildPathnameFilter(spaceVideoIds);
@@ -944,7 +992,8 @@ const queryTopCaps = (
 	`;
 
 	type Row = { pathname: string; views: number };
-	return fallbackIfEmpty(
+	return dailyOrRaw(
+		bucket,
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(aggregatedSql)),
 		withTinybirdFallback<Row>(tinybird.querySql<Row>(rawSql)),
 	).pipe(

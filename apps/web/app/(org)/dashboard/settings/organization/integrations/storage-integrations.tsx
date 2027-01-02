@@ -154,24 +154,23 @@ export function OrganizationStorageIntegrations({
 	};
 
 	const saveS3 = () =>
-		runMutation(
-			() =>
-				saveOrganizationS3Config({
-					organizationId,
-					provider: s3Config.provider,
-					accessKeyId: s3Config.accessKeyId,
-					secretAccessKey: s3Config.secretAccessKey,
-					endpoint: s3Config.endpoint,
-					bucketName: s3Config.bucketName,
-					region: s3Config.region,
-				}),
-			"S3 configuration saved",
-		);
+		runMutation(async () => {
+			const result = await saveOrganizationS3Config({
+				organizationId,
+				provider: s3Config.provider,
+				accessKeyId: s3Config.accessKeyId,
+				secretAccessKey: s3Config.secretAccessKey,
+				endpoint: s3Config.endpoint,
+				bucketName: s3Config.bucketName,
+				region: s3Config.region,
+			});
+			if (!result.success) throw new Error(result.error);
+		}, "S3 configuration saved");
 
 	const testS3 = () =>
 		runMutation(
-			() =>
-				testOrganizationS3Config({
+			async () => {
+				const result = await testOrganizationS3Config({
 					organizationId,
 					provider: s3Config.provider,
 					accessKeyId: s3Config.accessKeyId,
@@ -179,7 +178,9 @@ export function OrganizationStorageIntegrations({
 					endpoint: s3Config.endpoint,
 					bucketName: s3Config.bucketName,
 					region: s3Config.region,
-				}),
+				});
+				if (!result.success) throw new Error(result.error);
+			},
 			"S3 connection verified",
 			// Refreshing re-syncs the form from saved settings, wiping unsaved input.
 			{ refresh: false },

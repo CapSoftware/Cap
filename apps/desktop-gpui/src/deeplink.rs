@@ -44,7 +44,7 @@ mod stop;
 pub(crate) use stop::invalidate as invalidate_stop;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1015,6 +1015,9 @@ impl DeepLinkAction {
                     return Ok(());
                 }
 
+                if !project_meta_is_readable(&project_path) {
+                    return Err("The project has no readable recording-meta.json".to_string());
+                }
                 let meta =
                     RecordingMeta::load_for_project(&project_path).map_err(|v| v.to_string())?;
                 match &meta.inner {
@@ -1032,8 +1035,7 @@ impl DeepLinkAction {
                         cx.defer(move |cx| app_windows::open_editor(project_path, cx));
                     }
                     RecordingMetaInner::Instant(_) => {
-                        let mp4_path = project_path.join("content/output.mp4");
-                        if mp4_path.exists() && mp4_path.is_file() {
+                        if let Some(mp4_path) = instant_video(&project_path) {
                             library::open_with_system(&mp4_path, cx);
                             app_windows::hide_main_window(cx);
                         }
@@ -1141,12 +1143,38 @@ fn start_confirmed_link_recording(
     });
 }
 
+/// An opened project's `recording-meta.json` is read on the UI thread, so it
+/// must be a regular file (a cloud placeholder counts, a link does not) with
+/// a size far above anything a project writes.
+fn project_meta_is_readable(project_path: &std::path::Path) -> bool {
+    const MAX_PROJECT_META_BYTES: u64 = 256 * 1024 * 1024;
+    project_path
+        .join("recording-meta.json")
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_PROJECT_META_BYTES)
+}
+
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) fn is_local_drive_path(path: &str) -> bool {
     let path = path.replace('/', "\\");
     let rest = path.strip_prefix("\\\\?\\").unwrap_or(&path);
     let bytes = rest.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Plays only the project's own video. `symlink_metadata` reports links and
+/// Windows junctions as neither file nor directory, while a cloud placeholder
+/// that holds the file locally (OneDrive Files On-Demand) still opens.
+fn instant_video(project_path: &Path) -> Option<PathBuf> {
+    let content = project_path.join("content");
+    let video = content.join("output.mp4");
+    let local = content
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+        && video
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0);
+    local.then_some(video)
 }
 
 fn capture_mode_label(mode: &CaptureMode) -> String {
@@ -1384,6 +1412,31 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn opened_projects_need_a_regular_metadata_file() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project.cap");
+        let meta = project.join("recording-meta.json");
+        std::fs::create_dir(&project).unwrap();
+        assert!(!project_meta_is_readable(&project));
+
+        let elsewhere = root.path().join("elsewhere.json");
+        std::fs::write(&elsewhere, b"{}").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &meta).unwrap();
+        assert!(!project_meta_is_readable(&project));
+
+        std::fs::remove_file(&meta).unwrap();
+        std::fs::File::create(&meta)
+            .unwrap()
+            .set_len(256 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(!project_meta_is_readable(&project));
+
+        std::fs::write(&meta, b"{}").unwrap();
+        assert!(project_meta_is_readable(&project));
+    }
+
     #[test]
     fn image_files_open_as_images() {
         let root = if cfg!(windows) {
@@ -1446,6 +1499,37 @@ mod tests {
             QueuedAction::DeepLink(DeepLinkAction::StopRecording).gated_command(),
             Some("cap-desktop://action?value=\"stop_recording\"".to_string())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn instant_projects_play_only_their_own_video_file() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("instant.cap");
+        let video = project.join("content/output.mp4");
+        std::fs::create_dir_all(project.join("content")).unwrap();
+        assert_eq!(instant_video(&project), None);
+
+        let elsewhere = root.path().join("elsewhere.mp4");
+        std::fs::write(&elsewhere, b"video").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &video).unwrap();
+        assert_eq!(instant_video(&project), None);
+
+        std::fs::remove_file(&video).unwrap();
+        std::fs::create_dir(&video).unwrap();
+        assert_eq!(instant_video(&project), None);
+
+        std::fs::remove_dir(&video).unwrap();
+        std::fs::write(&video, b"").unwrap();
+        assert_eq!(instant_video(&project), None);
+
+        std::fs::write(&video, b"video").unwrap();
+        assert_eq!(instant_video(&project), Some(video.clone()));
+
+        let linked = root.path().join("linked.cap");
+        std::fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(project.join("content"), linked.join("content")).unwrap();
+        assert_eq!(instant_video(&linked), None);
     }
 
     #[test]
