@@ -387,7 +387,10 @@ fn cut(tv: &TrackVoices, start_ms: u64, end_ms: u64) -> Vec<(u64, u64, Option<us
     }
     let mut kept: Vec<(u64, u64, usize)> = Vec::new();
     let keep_first = match runs.as_slice() {
-        [first, next, ..] => next.0.saturating_sub(first.0) >= MIN_PIECE_MS,
+        [first, rest @ ..] => rest
+            .iter()
+            .find(|r| r.1 - r.0 >= MIN_PIECE_MS)
+            .is_some_and(|next| next.0.saturating_sub(first.0) >= MIN_PIECE_MS),
         _ => false,
     };
     for (index, r) in runs.into_iter().enumerate() {

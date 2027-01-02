@@ -401,6 +401,15 @@ fn leading_short_voice_run_is_absorbed_instead_of_emitting_a_short_piece() {
 }
 
 #[test]
+fn a_short_interruption_before_a_pause_keeps_the_first_speaker() {
+    let tv = voices(1_500, &[(0, 200, 0), (200, 250, 1), (500, 1_500, 2)]);
+    assert_eq!(
+        cut(&tv, 0, 1_500),
+        vec![(0, 500, Some(0)), (500, 1_500, Some(2))]
+    );
+}
+
+#[test]
 fn a_short_first_word_keeps_its_speaker_when_the_pause_makes_a_full_piece() {
     for next in [300, 500] {
         let tv = voices(1_500, &[(0, 200, 0), (next, 1_500, 1)]);
