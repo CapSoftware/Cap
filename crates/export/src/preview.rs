@@ -161,6 +161,37 @@ pub struct ExportPreviewResult {
     pub total_frames: u32,
 }
 
+pub enum NativeExportPreviewImage {
+    Jpeg(Vec<u8>),
+    QuantizedGif(RgbaImage),
+}
+
+pub struct NativeExportPreviewResult {
+    pub image: NativeExportPreviewImage,
+    pub estimated_size_mb: f64,
+    pub actual_width: u32,
+    pub actual_height: u32,
+    pub frame_render_time_ms: f64,
+    pub total_frames: u32,
+}
+
+impl NativeExportPreviewResult {
+    fn into_serialized(self) -> Result<ExportPreviewResult, ExportError> {
+        let jpeg = match self.image {
+            NativeExportPreviewImage::Jpeg(jpeg) => jpeg,
+            NativeExportPreviewImage::QuantizedGif(image) => encode_quantized_gif_jpeg(&image)?,
+        };
+        Ok(ExportPreviewResult {
+            jpeg_base64: STANDARD.encode(jpeg),
+            estimated_size_mb: self.estimated_size_mb,
+            actual_width: self.actual_width,
+            actual_height: self.actual_height,
+            frame_render_time_ms: self.frame_render_time_ms,
+            total_frames: self.total_frames,
+        })
+    }
+}
+
 pub async fn render_preview(
     project_path: PathBuf,
     frame_time: f64,
@@ -182,7 +213,9 @@ pub async fn render_preview(
         .await
         .map_err(|e| ExportError::Other(format!("Exporter build error: {e}")))?;
 
-    render_preview_with_base(exporter_base, frame_time, settings).await
+    render_preview_with_base(exporter_base, frame_time, settings)
+        .await?
+        .into_serialized()
 }
 
 fn preview_builder_with_config(
@@ -208,6 +241,24 @@ pub async fn render_preview_with_config(
     settings: ExportPreviewSettings,
     force_ffmpeg_decoder: bool,
 ) -> Result<ExportPreviewResult, ExportError> {
+    render_native_preview_with_config(
+        project_path,
+        project_config,
+        frame_time,
+        settings,
+        force_ffmpeg_decoder,
+    )
+    .await?
+    .into_serialized()
+}
+
+pub async fn render_native_preview_with_config(
+    project_path: PathBuf,
+    project_config: ProjectConfiguration,
+    frame_time: f64,
+    settings: ExportPreviewSettings,
+    force_ffmpeg_decoder: bool,
+) -> Result<NativeExportPreviewResult, ExportError> {
     let exporter_base =
         preview_builder_with_config(project_path, project_config, settings, force_ffmpeg_decoder)
             .build_video_only()
@@ -236,7 +287,7 @@ async fn render_preview_with_base(
     exporter_base: ExporterBase,
     frame_time: f64,
     settings: ExportPreviewSettings,
-) -> Result<ExportPreviewResult, ExportError> {
+) -> Result<NativeExportPreviewResult, ExportError> {
     let total_duration = cap_rendering::get_duration(
         &exporter_base.recordings,
         &exporter_base.recording_meta,
@@ -272,6 +323,17 @@ pub async fn render_preview_with_editor(
     frame_time: f64,
     settings: ExportPreviewSettings,
 ) -> Result<ExportPreviewResult, ExportError> {
+    render_native_preview_with_editor(editor, project_config, frame_time, settings)
+        .await?
+        .into_serialized()
+}
+
+pub async fn render_native_preview_with_editor(
+    editor: &EditorInstance,
+    project_config: ProjectConfiguration,
+    frame_time: f64,
+    settings: ExportPreviewSettings,
+) -> Result<NativeExportPreviewResult, ExportError> {
     let recording_meta = editor.meta();
     let studio_meta = recording_meta
         .studio_meta()
@@ -342,7 +404,7 @@ async fn render_preview_frame(
     source: PreviewSource<'_>,
     frame_time: f64,
     settings: ExportPreviewSettings,
-) -> Result<ExportPreviewResult, ExportError> {
+) -> Result<NativeExportPreviewResult, ExportError> {
     let PreviewSource {
         project_config,
         render_constants,
@@ -554,16 +616,7 @@ async fn render_preview_frame(
     let width = frame.width;
     let height = frame.height;
 
-    let jpeg_buffer = match settings.gif_quality.filter(|_| !settings.cursor_only) {
-        Some(quality) => match encode_gif_preview_jpeg(&frame, quality) {
-            Ok(jpeg) => jpeg,
-            Err(error) => {
-                tracing::warn!(%error, "GIF preview fell back to the unquantized frame");
-                encode_preview_jpeg(&frame, GIF_PREVIEW_JPEG_QUALITY)?
-            }
-        },
-        None => encode_preview_jpeg(&frame, bpp_to_jpeg_quality(settings.compression_bpp))?,
-    };
+    let image = package_preview_image(&frame, settings)?;
     drop(frame);
 
     let duration_seconds = total_duration;
@@ -588,14 +641,31 @@ async fn render_preview_frame(
         *guard = Some(layers);
     }
 
-    Ok(ExportPreviewResult {
-        jpeg_base64: STANDARD.encode(&jpeg_buffer),
+    Ok(NativeExportPreviewResult {
+        image,
         estimated_size_mb,
         actual_width: width,
         actual_height: height,
         frame_render_time_ms,
         total_frames,
     })
+}
+
+fn package_preview_image(
+    frame: &RenderedFrame,
+    settings: ExportPreviewSettings,
+) -> Result<NativeExportPreviewImage, ExportError> {
+    let jpeg_quality = match settings.gif_quality.filter(|_| !settings.cursor_only) {
+        Some(quality) => match gif_quantized_frame(frame, quality) {
+            Ok(image) => return Ok(NativeExportPreviewImage::QuantizedGif(image)),
+            Err(error) => {
+                tracing::warn!(%error, "GIF preview fell back to the unquantized frame");
+                GIF_PREVIEW_JPEG_QUALITY
+            }
+        },
+        None => bpp_to_jpeg_quality(settings.compression_bpp),
+    };
+    encode_preview_jpeg(frame, jpeg_quality).map(NativeExportPreviewImage::Jpeg)
 }
 
 fn estimate_cursor_only_size_mb(total_pixels: f64, total_frames: f64) -> f64 {
@@ -607,14 +677,10 @@ fn bpp_to_jpeg_quality(bpp: f32) -> u8 {
     ((bpp - 0.04) / (0.3 - 0.04) * (95.0 - 40.0) + 40.0).clamp(40.0, 95.0) as u8
 }
 
-fn encode_gif_preview_jpeg(
-    frame: &RenderedFrame,
-    quality: GifQuality,
-) -> Result<Vec<u8>, ExportError> {
-    let image = gif_quantized_frame(frame, quality)?;
+fn encode_quantized_gif_jpeg(image: &RgbaImage) -> Result<Vec<u8>, ExportError> {
     let mut jpeg_buffer = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg_buffer, GIF_PREVIEW_JPEG_QUALITY)
-        .encode_image(&image)
+        .encode_image(image)
         .map_err(|e| ExportError::Other(format!("Failed to encode JPEG: {e}")))?;
     Ok(jpeg_buffer)
 }
@@ -731,7 +797,7 @@ fn encode_preview_jpeg(frame: &RenderedFrame, quality: u8) -> Result<Vec<u8>, Ex
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{video_only_preview_tests::settings, *};
 
     #[test]
     fn sparse_frame_windows_preserve_exactly_the_requested_indices() {
@@ -836,19 +902,64 @@ mod tests {
                 let colors: std::collections::HashSet<[u8; 4]> =
                     image.pixels().map(|pixel| pixel.0).collect();
                 assert!(colors.len() <= 256, "{} colors", colors.len());
-                assert!(
-                    !encode_gif_preview_jpeg(
-                        &frame,
-                        GifQuality {
-                            quality,
-                            fast: None
-                        }
-                    )
-                    .unwrap()
-                    .is_empty()
-                );
+                assert!(!encode_quantized_gif_jpeg(&image).unwrap().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn native_gif_preview_returns_palette_pixels_and_wire_preview_still_returns_jpeg() {
+        let source = frame(33, 17, 256, 7);
+        let mut settings = settings(false);
+        settings.gif_quality = Some(GifQuality {
+            quality: Some(50),
+            fast: None,
+        });
+        let packaged = package_preview_image(&source, settings).unwrap();
+        let NativeExportPreviewImage::QuantizedGif(ref pixels) = packaged else {
+            panic!("native GIF preview should return pixels");
+        };
+        assert_eq!(pixels.dimensions(), (33, 17));
+        let colors: std::collections::HashSet<_> = pixels.pixels().map(|pixel| pixel.0).collect();
+        assert!(colors.len() <= 256);
+        let result = NativeExportPreviewResult {
+            image: packaged,
+            estimated_size_mb: 1.0,
+            actual_width: 33,
+            actual_height: 17,
+            frame_render_time_ms: 0.0,
+            total_frames: 1,
+        }
+        .into_serialized()
+        .unwrap();
+        let jpeg = STANDARD.decode(result.jpeg_base64).unwrap();
+        let image = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg).unwrap();
+        assert_eq!((image.width(), image.height()), (33, 17));
+    }
+
+    #[test]
+    fn gif_palette_failure_keeps_unquantized_jpeg_and_mp4_keeps_its_quality() {
+        let source = frame(33, 17, 256, 7);
+        let mut settings = settings(false);
+        settings.gif_quality = Some(GifQuality {
+            quality: Some(0),
+            fast: None,
+        });
+        let NativeExportPreviewImage::Jpeg(fallback) =
+            package_preview_image(&source, settings).unwrap()
+        else {
+            panic!("invalid GIF settings should keep the JPEG fallback");
+        };
+        assert_eq!(fallback, legacy_jpeg(&source, GIF_PREVIEW_JPEG_QUALITY));
+        settings.gif_quality = None;
+        let NativeExportPreviewImage::Jpeg(mp4) = package_preview_image(&source, settings).unwrap()
+        else {
+            panic!("MP4 preview should stay JPEG");
+        };
+        assert_eq!(
+            mp4,
+            legacy_jpeg(&source, bpp_to_jpeg_quality(settings.compression_bpp))
+        );
     }
 
     #[test]
@@ -1024,7 +1135,7 @@ mod video_only_preview_tests {
         project
     }
 
-    fn settings(cursor_only: bool) -> ExportPreviewSettings {
+    pub(super) fn settings(cursor_only: bool) -> ExportPreviewSettings {
         ExportPreviewSettings {
             fps: 15,
             resolution_base: XY::new(64, 64),
@@ -1429,6 +1540,8 @@ mod video_only_preview_tests {
             .unwrap();
             let expected = render_preview_with_base(base, 0.5, settings(cursor_only))
                 .await
+                .unwrap()
+                .into_serialized()
                 .unwrap();
             let actual = render_preview(
                 project.path().to_path_buf(),
