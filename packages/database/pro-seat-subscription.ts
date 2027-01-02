@@ -1,5 +1,5 @@
 import type { User } from "@cap/web-domain";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { db } from "./index.ts";
 import { organizationMembers, organizations, users } from "./schema.ts";
 
@@ -46,4 +46,78 @@ export async function releaseProSeatSubscription(
 			thirdPartyStripeSubscriptionId: paidSeat?.stripeSubscriptionId ?? null,
 		})
 		.where(eq(users.id, userId));
+}
+
+// Batched variant for multi-member deletions: locks every user row in primary-key
+// order before the first plain read so REPEATABLE READ never pins a snapshot
+// before later users' locks are acquired.
+export async function releaseProSeatSubscriptions(
+	tx: Transaction,
+	userIds: readonly User.UserId[],
+) {
+	const uniqueUserIds = [...new Set(userIds)].sort();
+	if (uniqueUserIds.length === 0) return;
+
+	await tx
+		.select({ id: users.id })
+		.from(users)
+		.where(inArray(users.id, uniqueUserIds))
+		.orderBy(asc(users.id))
+		.for("update");
+
+	const remainingSeats = await tx
+		.select({
+			userId: organizationMembers.userId,
+			stripeSubscriptionId: users.stripeSubscriptionId,
+		})
+		.from(organizationMembers)
+		.innerJoin(
+			organizations,
+			eq(organizationMembers.organizationId, organizations.id),
+		)
+		.innerJoin(users, eq(organizations.ownerId, users.id))
+		.where(
+			and(
+				inArray(organizationMembers.userId, uniqueUserIds),
+				eq(organizationMembers.hasProSeat, true),
+			),
+		);
+
+	const seatsByUser = new Map<User.UserId, Array<string | null>>();
+	for (const seat of remainingSeats) {
+		const seats = seatsByUser.get(seat.userId);
+		if (seats) seats.push(seat.stripeSubscriptionId);
+		else seatsByUser.set(seat.userId, [seat.stripeSubscriptionId]);
+	}
+
+	const usersToClear: User.UserId[] = [];
+	const updatesBySubscription = new Map<string, User.UserId[]>();
+
+	for (const userId of uniqueUserIds) {
+		const seats = seatsByUser.get(userId) ?? [];
+		const paidSeat = seats.find((subscriptionId) => subscriptionId);
+		if (!paidSeat && seats.length > 0) continue;
+
+		if (paidSeat) {
+			const targetUsers = updatesBySubscription.get(paidSeat);
+			if (targetUsers) targetUsers.push(userId);
+			else updatesBySubscription.set(paidSeat, [userId]);
+		} else {
+			usersToClear.push(userId);
+		}
+	}
+
+	if (usersToClear.length > 0) {
+		await tx
+			.update(users)
+			.set({ thirdPartyStripeSubscriptionId: null })
+			.where(inArray(users.id, usersToClear));
+	}
+
+	for (const [stripeSubscriptionId, targetUsers] of updatesBySubscription) {
+		await tx
+			.update(users)
+			.set({ thirdPartyStripeSubscriptionId: stripeSubscriptionId })
+			.where(inArray(users.id, targetUsers));
+	}
 }

@@ -1,4 +1,4 @@
-import { releaseProSeatSubscription } from "@cap/database/pro-seat-subscription";
+import { releaseProSeatSubscriptions } from "@cap/database/pro-seat-subscription";
 import * as Db from "@cap/database/schema";
 import { CurrentUser, Organisation, Policy } from "@cap/web-domain";
 import * as Dz from "drizzle-orm";
@@ -184,16 +184,10 @@ export class Organisations extends Effect.Service<Organisations>()(
 							.delete(Db.organizationMembers)
 							.where(Dz.eq(Db.organizationMembers.organizationId, id));
 
-						const proSeatUserIds = [
-							...new Set(
-								memberRows
-									.filter((member) => member.hasProSeat)
-									.map((member) => member.userId),
-							),
-						].sort();
-						for (const proSeatUserId of proSeatUserIds) {
-							await releaseProSeatSubscription(tx, proSeatUserId);
-						}
+						const proSeatUserIds = memberRows
+							.filter((member) => member.hasProSeat)
+							.map((member) => member.userId);
+						await releaseProSeatSubscriptions(tx, proSeatUserIds);
 
 						const videoIds = videos.map((video) => video.id);
 						const spaceRows = await tx
