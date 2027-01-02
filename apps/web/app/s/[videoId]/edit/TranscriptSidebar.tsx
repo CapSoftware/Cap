@@ -406,6 +406,47 @@ export function TranscriptSidebar({
 		if (nextWord) seekToWord(selection.endIndex + 1);
 	}, [clearSelection, onDeleteRanges, seekToWord, selection, transcript]);
 
+	useEffect(() => {
+		if (!selection || !transcript || transcript.words.length === 0) return;
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (
+				event.defaultPrevented ||
+				event.isComposing ||
+				!selectionRef.current
+			) {
+				return;
+			}
+			const target = event.target;
+			if (
+				target instanceof HTMLElement &&
+				(target.matches("input, textarea, select") || target.isContentEditable)
+			) {
+				return;
+			}
+			if (
+				document.querySelector(
+					'[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"])',
+				)
+			) {
+				return;
+			}
+			if (event.key === "Backspace" || event.key === "Delete") {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				deleteSelection();
+				return;
+			}
+			if (event.key === "Escape") {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				clearSelection();
+			}
+		};
+		window.addEventListener("keydown", handleKeyDown, { capture: true });
+		return () =>
+			window.removeEventListener("keydown", handleKeyDown, { capture: true });
+	}, [selection, transcript, deleteSelection, clearSelection]);
+
 	const deleteFillers = useCallback(() => {
 		if (!transcript) return;
 		const { ranges, fillerCount } = planFillerCuts(
@@ -597,30 +638,7 @@ export function TranscriptSidebar({
 		: 0;
 
 	return (
-		<aside
-			onKeyDown={(event) => {
-				const target = event.target;
-				if (
-					target instanceof HTMLElement &&
-					(target.matches("input, textarea, select") ||
-						target.isContentEditable)
-				) {
-					return;
-				}
-				if (!selection) return;
-				if (event.key === "Backspace" || event.key === "Delete") {
-					event.preventDefault();
-					event.stopPropagation();
-					deleteSelection();
-					return;
-				}
-				if (event.key === "Escape") {
-					event.preventDefault();
-					clearSelection();
-				}
-			}}
-			className={SIDEBAR_CLASS_NAME}
-		>
+		<aside className={SIDEBAR_CLASS_NAME}>
 			<div className="border-b border-gray-3 px-4 pt-4 pb-3">
 				<div className="flex items-start justify-between gap-3">
 					<div className="min-w-0">
