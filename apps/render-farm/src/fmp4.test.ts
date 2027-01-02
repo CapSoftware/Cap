@@ -80,6 +80,10 @@ describe("segmentHeader", () => {
 		const videoTrun = child(videoTraf, "trun");
 		if (!videoTrun) throw new Error("no video trun");
 		expect(u32(videoTrun.body, 4)).toBe(3);
+		for (const [index, size] of videoSizes.entries()) {
+			expect(u32(videoTrun.body, 12 + 12 * index)).toBe(1000);
+			expect(u32(videoTrun.body, 16 + 12 * index)).toBe(size);
+		}
 		expect(u32(videoTrun.body, 8)).toBe(moof.size + 8);
 		expect(u32(videoTrun.body, 12 + 8)).toBe(0x02000000);
 		expect(u32(videoTrun.body, 24 + 8)).toBe(0x01010000);
@@ -89,6 +93,10 @@ describe("segmentHeader", () => {
 		const audioTrun = child(audioTraf, "trun");
 		if (!audioTrun) throw new Error("no audio trun");
 		expect(u32(audioTrun.body, 4)).toBe(2);
+		for (const [index, size] of audioSizes.entries()) {
+			expect(u32(audioTrun.body, 12 + 8 * index)).toBe(1024);
+			expect(u32(audioTrun.body, 16 + 8 * index)).toBe(size);
+		}
 		expect(u32(audioTrun.body, 8)).toBe(moof.size + 8 + 200);
 	});
 
@@ -102,6 +110,9 @@ describe("segmentHeader", () => {
 		});
 		const moof = parseBoxes(header)[1];
 		if (!moof) throw new Error("no moof");
+		const traf = child(moof, "traf");
+		const trun = traf && child(traf, "trun");
+		expect(trun && u32(trun.body, 8)).toBe(moof.size + 8);
 		expect(
 			parseBoxes(moof.body).filter((box) => box.type === "traf"),
 		).toHaveLength(1);
