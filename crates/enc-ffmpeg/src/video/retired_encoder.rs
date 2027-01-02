@@ -361,9 +361,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let hold = new_hold();
         let mut encoder = failing_encoder(directory.path(), "h264_nvenc", hold);
+        encoder.drain_while_failing(true);
 
         let mut sink = CountingSink::default();
-        encoder.hand_over_to_software(&mut sink).unwrap();
+        let loss = encoder.hand_over_to_software(&mut sink).unwrap();
+        assert!(loss.is_none());
 
         assert_eq!(pending_releases(), 0);
         assert_eq!(hold.stage(), HoldStage::Idle);
@@ -372,5 +374,28 @@ mod tests {
         assert!(ends_on_release_thread().is_empty());
         assert_eq!(encoder.codec_name(), "libx264");
         assert!(encode_one_second(&mut encoder) > 0);
+    }
+
+    #[test]
+    fn handover_from_a_dead_nvenc_frees_it_on_its_own_thread() {
+        let _serial = begin();
+        let directory = tempfile::tempdir().unwrap();
+        let hold = new_hold();
+        let mut encoder = failing_encoder(directory.path(), "h264_nvenc", hold);
+
+        let mut sink = CountingSink::default();
+        let loss = encoder.hand_over_to_software(&mut sink).unwrap();
+        assert!(loss.is_some());
+
+        hold.wait_for(HoldStage::Blocked);
+        assert_eq!(pending_releases(), 1);
+        assert_eq!(encoder.codec_name(), "libx264");
+        assert!(encode_one_second(&mut encoder) > 0);
+
+        hold.advance(HoldStage::Released);
+        hold.wait_for(HoldStage::Freed);
+        assert_eq!(pending_releases(), 0);
+        let ends = ends_on_release_thread();
+        assert_eq!(ends.len(), 1, "{ends:?}");
     }
 }

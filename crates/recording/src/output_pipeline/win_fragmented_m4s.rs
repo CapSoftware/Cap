@@ -1,6 +1,6 @@
 use super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    combine_finish_errors, wait_for_blocking_thread_finish,
+    combine_finish_errors, report_lost_at_stop, wait_for_blocking_thread_finish,
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::mjpeg::MjpegDecoder;
@@ -81,10 +81,17 @@ impl FrameDropTracker {
     }
 
     fn record_lost_in_encoder(&mut self, total: u64) {
-        for _ in self.lost_in_encoder..total {
-            self.record_drop();
+        let lost = total.saturating_sub(self.lost_in_encoder);
+        if lost == 0 {
+            return;
         }
         self.lost_in_encoder = total;
+        let in_window = u32::try_from(lost).unwrap_or(u32::MAX);
+        self.frames_in_window = self.frames_in_window.saturating_sub(in_window);
+        self.drops_in_window = self.drops_in_window.saturating_add(in_window);
+        self.total_frames = self.total_frames.saturating_sub(lost);
+        self.total_drops += lost;
+        self.check_drop_rate();
     }
 
     fn check_drop_rate(&mut self) {
@@ -227,9 +234,16 @@ fn finish_and_report_flush_failure(
     health_tx: &SharedHealthSender,
     limit: Duration,
 ) -> anyhow::Result<()> {
+    let lost_before = encoder.frames_lost();
     let result = encoder
         .finish_within(limit)
         .map_err(|error| anyhow!("{finish_label}: {error:#}"));
+    report_lost_at_stop(
+        health_tx,
+        "encoder",
+        encoder.packets_written(),
+        encoder.frames_lost() - lost_before,
+    );
     if let Some(failure) = encoder.take_flush_failure() {
         warn!(
             encoder = %failure.encoder,
@@ -1338,7 +1352,7 @@ impl AudioMuxer for WindowsFragmentedM4SCameraMuxer {
 #[cfg(test)]
 mod tests {
     use super::{
-        EncoderFinishWait, FinishableEncoderState, SharedHealthSender,
+        EncoderFinishWait, FinishableEncoderState, FrameDropTracker, SharedHealthSender,
         finish_segmented_encoder_impl, reference_video_frame,
     };
     use std::{thread::JoinHandle, time::Duration};
@@ -1384,6 +1398,25 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(2));
             assert!(format!("{error:#}").contains(expected), "{error:#}");
         }
+    }
+
+    #[test]
+    fn frames_lost_in_the_encoder_move_from_kept_to_dropped() {
+        let mut drops = FrameDropTracker::new(SharedHealthSender::new(), "test");
+        drops.last_check += Duration::from_secs(3_600);
+        for _ in 0..115 {
+            drops.record_frame();
+        }
+        for total in [2, 2, 6] {
+            drops.record_lost_in_encoder(total);
+        }
+        assert_eq!((drops.frames_in_window, drops.drops_in_window), (109, 6));
+        assert_eq!((drops.total_frames, drops.total_drops), (109, 6));
+
+        (drops.frames_in_window, drops.drops_in_window) = (1, 0);
+        drops.record_lost_in_encoder(9);
+        assert_eq!((drops.frames_in_window, drops.drops_in_window), (0, 3));
+        assert_eq!((drops.total_frames, drops.total_drops), (106, 9));
     }
 
     #[test]

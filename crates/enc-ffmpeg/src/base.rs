@@ -102,6 +102,7 @@ struct OpenFrames {
     /// What the encoder adds to every pts, known from its first packet.
     shift: Option<i64>,
     lost: u64,
+    uncounted: bool,
 }
 
 impl OpenFrames {
@@ -110,7 +111,7 @@ impl OpenFrames {
             pts,
             overtaken: 0,
             refused: false,
-            reported: false,
+            reported: self.uncounted,
         });
     }
 
@@ -198,6 +199,12 @@ impl EncoderBase {
 
     pub(crate) fn track_frames(&mut self) {
         self.open_frames = Some(OpenFrames::default());
+    }
+
+    pub(crate) fn count_losses(&mut self, count: bool) {
+        if let Some(open) = &mut self.open_frames {
+            open.uncounted = !count;
+        }
     }
 
     fn frame_stamped(&mut self, pts: i64) {
