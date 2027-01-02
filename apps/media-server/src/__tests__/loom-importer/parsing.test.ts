@@ -245,6 +245,36 @@ describe("media decisions", () => {
 				258.304,
 			),
 		).toBe(30);
+		expect(
+			resolveFps(
+				{
+					avg_frame_rate: "120/1",
+					r_frame_rate: "120/1",
+					nb_frames: "7749",
+				},
+				258.304,
+			),
+		).toBe(30);
+		expect(
+			resolveFps(
+				{
+					avg_frame_rate: "120/1",
+					nb_frames: "9999",
+					nb_read_packets: "600",
+				},
+				20,
+			),
+		).toBe(30);
+		expect(
+			resolveFps(
+				{
+					avg_frame_rate: "120/1",
+					nb_frames: "600",
+					nb_read_packets: "N/A",
+				},
+				20,
+			),
+		).toBe(30);
 	});
 
 	test("falls back to plausible container rates", () => {
