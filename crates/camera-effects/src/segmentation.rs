@@ -26,7 +26,7 @@ const MODEL_CHANNEL_SIZE: usize = MODEL_INPUT_SIZE * MODEL_INPUT_SIZE;
 /// render futures (2026-10-10). Running every session call here makes the
 /// caller's stack irrelevant; callers still block for the result, so
 /// ordering and timing are unchanged.
-const INFERENCE_THREAD_STACK_SIZE: usize = 16 * 1024 * 1024;
+pub(crate) const INFERENCE_THREAD_STACK_SIZE: usize = 16 * 1024 * 1024;
 
 pub struct SegmentationModel {
     requests: Option<mpsc::Sender<InferenceJob>>,
@@ -61,7 +61,7 @@ impl SegmentationModel {
             .name("cap-segmentation".into())
             .stack_size(INFERENCE_THREAD_STACK_SIZE)
             .spawn(move || {
-                let mut session = match create_session() {
+                let mut session = match create_session(None) {
                     Ok(session) => {
                         let _ = ready_tx.send(Ok(()));
                         session
@@ -71,7 +71,7 @@ impl SegmentationModel {
                         return;
                     }
                 };
-                let mut input = vec![0.0; 3 * MODEL_CHANNEL_SIZE];
+                let mut input = model_input();
                 while let Ok(mut job) = request_rx.recv() {
                     job.result = infer(&mut session, &mut input, &job.rgba, &mut job.mask);
                     if result_tx.send(job).is_err() {
@@ -127,7 +127,11 @@ impl Drop for SegmentationModel {
     }
 }
 
-fn infer(
+pub(crate) fn model_input() -> Vec<f32> {
+    vec![0.0; 3 * MODEL_CHANNEL_SIZE]
+}
+
+pub(crate) fn infer(
     session: &mut Session,
     input: &mut [f32],
     rgba: &[u8],
@@ -164,7 +168,8 @@ fn populate_rgb_planes(input: &mut [f32], rgba: &[u8]) {
     }
 }
 
-fn create_session() -> anyhow::Result<Session> {
+/// `threads` overrides how many threads one inference uses on the CPU.
+pub(crate) fn create_session(threads: Option<usize>) -> anyhow::Result<Session> {
     init_runtime()?;
 
     let mut builder = Session::builder()
@@ -191,6 +196,12 @@ fn create_session() -> anyhow::Result<Session> {
     #[cfg(target_os = "windows")]
     {
         builder = try_register_directml(builder);
+    }
+
+    if let Some(threads) = threads {
+        builder = builder
+            .with_intra_threads(threads)
+            .map_err(|error| anyhow::anyhow!("Failed to limit segmentation threads: {error}"))?;
     }
 
     let session = builder

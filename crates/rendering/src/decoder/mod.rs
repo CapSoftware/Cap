@@ -1217,6 +1217,17 @@ impl MacOsDecoderFallback {
     }
 }
 
+fn clip_read_ahead_secs(width: u32, height: u32, fps: u32) -> f64 {
+    if fps == 0 {
+        return 0.0;
+    }
+    // Sized as RGBA, the largest form a frame is cached in.
+    let frame_bytes = (width as usize * height as usize * 4).max(1);
+    let frames = (ffmpeg::MAX_FRAME_CACHE_BYTES / frame_bytes).min(ffmpeg::MAX_CLIP_SAMPLES);
+    // The frame itself, and the one read past the request to see where it ends.
+    frames.saturating_sub(2) as f64 / f64::from(fps)
+}
+
 enum FrameReply {
     Frame(DecodedFrame),
     NoFrame,
@@ -1236,6 +1247,12 @@ impl AsyncVideoDecoderHandle {
         } else {
             2000
         }
+    }
+
+    /// How far past a frame an export can read the FFmpeg decoder and still get
+    /// that frame without a seek.
+    pub(crate) fn clip_read_ahead_secs(&self) -> f64 {
+        clip_read_ahead_secs(self.status.video_width, self.status.video_height, self.fps)
     }
 
     pub async fn get_frame(&self, time: f32) -> Option<DecodedFrame> {
@@ -2538,6 +2555,14 @@ pub async fn spawn_decoder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_ahead_leaves_room_for_the_frame_still_needed() {
+        assert_eq!(clip_read_ahead_secs(1920, 1080, 30), 6.0 / 30.0);
+        assert_eq!(clip_read_ahead_secs(3840, 2160, 60), 2.0 / 60.0);
+        assert_eq!(clip_read_ahead_secs(16384, 16384, 30), 0.0);
+        assert_eq!(clip_read_ahead_secs(1920, 1080, 0), 0.0);
+    }
 
     #[test]
     fn pts_hole_tracking_keeps_the_newest_holes_when_full() {

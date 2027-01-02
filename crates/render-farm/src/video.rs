@@ -317,6 +317,7 @@ pub async fn render(request: VideoRequest) -> Result<VideoResult> {
         Some(windows),
         None,
         Some(startup.clone()),
+        false,
     );
     let forward = async {
         // Owning the receiver here means an encoder failure drops it, which

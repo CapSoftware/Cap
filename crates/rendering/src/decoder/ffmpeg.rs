@@ -165,7 +165,8 @@ struct PendingRequest {
     reply: oneshot::Sender<DecodedFrame>,
 }
 
-const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
+pub(super) const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
+pub(super) const MAX_CLIP_SAMPLES: usize = 8;
 /// Cache weight of a frame still on the GPU (it pins an NVDEC surface).
 #[cfg(target_os = "linux")]
 const CUDA_FRAME_CACHE_WEIGHT: usize = 16 * 1024 * 1024;

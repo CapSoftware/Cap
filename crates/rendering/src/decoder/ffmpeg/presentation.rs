@@ -1,6 +1,6 @@
 use super::{
-    CachedFrame, DecoderInput, FRAME_CACHE_SIZE, FrameConverter, MAX_FRAME_CACHE_BYTES,
-    OutputFrame, restart_for_exact_frame,
+    CachedFrame, DecoderInput, FRAME_CACHE_SIZE, FrameConverter, MAX_CLIP_SAMPLES,
+    MAX_FRAME_CACHE_BYTES, OutputFrame, restart_for_exact_frame,
 };
 use crate::decoder::{
     DecodedFrame, matches_presentation_time, prefer_next_clip_sample, presented_by, pts_secs,
@@ -243,7 +243,7 @@ impl ClipSamples {
                 },
             });
             while self.frames.len() > 2
-                && (self.frames.len() > 8
+                && (self.frames.len() > MAX_CLIP_SAMPLES
                     || self
                         .frames
                         .iter()
