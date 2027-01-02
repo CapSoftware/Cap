@@ -232,7 +232,7 @@ pub fn caption_display_segment(
             .collect::<Vec<_>>()
             .join(" ")
     };
-    if text.is_empty() {
+    if text.is_empty() || (!words.is_empty() && words.iter().all(|word| word.end <= word.start)) {
         return None;
     }
     let mut start = segment.start;
@@ -564,6 +564,21 @@ mod tests {
         let fillers = track("Um, uh.", &[("Um,", 1.0, 1.4), ("uh.", 1.5, 1.9)]);
         assert!(caption_display_segment(&fillers, true).is_none());
         assert!(caption_display_segment(&fillers, false).is_some());
+    }
+
+    #[test]
+    fn display_drops_a_caption_left_with_only_zero_length_words() {
+        let segment = track("um I", &[("um", 1.0, 2.0), ("I", 2.0, 2.0)]);
+
+        assert!(caption_display_segment(&segment, true).is_none());
+        assert!(caption_display_segment(&segment, false).is_some());
+
+        let kept = track(
+            "um I think",
+            &[("um", 1.0, 2.0), ("I", 2.0, 2.0), ("think", 2.0, 2.4)],
+        );
+        let shown = caption_display_segment(&kept, true).unwrap();
+        assert_eq!(shown.text, "I think");
     }
 
     #[test]

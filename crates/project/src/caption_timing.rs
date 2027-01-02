@@ -218,6 +218,22 @@ fn map_time_range_within_mapping(
     ))
 }
 
+fn map_word_within_mapping(
+    start: f64,
+    end: f64,
+    mapping: &SourceToEditedMapping,
+) -> Option<(f64, f64)> {
+    if start == end {
+        // A zero-length word has no overlap to measure, so keep it only when it
+        // sits strictly inside the clip. A word on a clip edge belongs to the cut.
+        return (mapping.source_start < start && start < mapping.source_end).then(|| {
+            let edited = mapping.edited_start + (start - mapping.source_start) / mapping.timescale;
+            (edited, edited)
+        });
+    }
+    map_time_range_within_mapping(start, end, mapping)
+}
+
 struct IndexedSourceMapping {
     mapping_index: usize,
     maximum_end: f64,
@@ -416,15 +432,24 @@ fn map_captions_to_edited_timeline(
                 }
 
                 let mut mapped_words = Vec::new();
+                let mut has_timed_word = false;
+                let mut last_timed_end = None;
+                let mut last_word_is_point = false;
                 for word in &caption.words {
-                    let Some((start, end)) = map_time_range_within_mapping(
+                    let Some((start, end)) = map_word_within_mapping(
                         f64::from(word.start),
                         f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)),
                         mapping,
                     ) else {
                         continue;
                     };
+                    last_word_is_point = word.start == word.end;
+                    has_timed_word |= !last_word_is_point;
                     let (start, end) = hold_adjusted(start, end);
+                    let end = end.max(start);
+                    if !last_word_is_point {
+                        last_timed_end = Some(end);
+                    }
                     mapped_words.push(CaptionWord {
                         text: word.text.clone(),
                         start: start as f32,
@@ -432,16 +457,21 @@ fn map_captions_to_edited_timeline(
                     });
                 }
 
-                if mapped_words.is_empty() {
+                // A piece whose words are all zero-length has no time to be shown in.
+                if !has_timed_word {
                     continue;
                 }
 
                 let start = mapped_words
                     .first()
                     .map_or(f64::from(caption.start), |word| f64::from(word.start));
-                let end = mapped_words
+                let mut end = mapped_words
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
+                if last_word_is_point && let Some(timed_end) = last_timed_end {
+                    // A zero-length last word can sit inside the word before it.
+                    end = end.max(timed_end);
+                }
                 result.push(MappedCaption {
                     id: String::new(),
                     start,
@@ -953,6 +983,137 @@ mod tests {
                 .map(|word| (word.text.as_str(), word.start, word.end))
                 .collect::<Vec<_>>(),
             vec![("second-clip", 6.0, 6.5)]
+        );
+    }
+
+    fn timed_word(text: &str, start: f32, end: f32) -> CaptionWord {
+        CaptionWord {
+            text: text.into(),
+            start,
+            end,
+        }
+    }
+
+    fn caption_of(id: &str, words: Vec<CaptionWord>) -> CaptionSegment {
+        CaptionSegment {
+            id: id.into(),
+            start: words.first().map_or(0.0, |word| word.start),
+            end: words.last().map_or(0.0, |word| word.end),
+            text: caption_text_from_words(&words),
+            words,
+            recording_clip: None,
+        }
+    }
+
+    fn projected_words(segment: &CaptionTrackSegment) -> Vec<(&str, f32, f32)> {
+        segment
+            .words
+            .iter()
+            .map(|word| (word.text.as_str(), word.start, word.end))
+            .collect()
+    }
+
+    #[test]
+    fn zero_length_words_stay_in_their_projected_caption() {
+        let timeline = project(true, 0.0, 0.5).timeline.unwrap();
+        let captions = [
+            caption_of(
+                "leading",
+                vec![
+                    timed_word("I", 1.0, 1.0),
+                    timed_word("did", 1.0, 1.4),
+                    timed_word("it", 1.4, 2.0),
+                ],
+            ),
+            caption_of(
+                "trailing",
+                vec![timed_word("see", 3.0, 3.4), timed_word("you", 4.0, 4.0)],
+            ),
+        ];
+
+        let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
+
+        assert_eq!(track.len(), 2);
+        assert_eq!(track[0].text, "I did it");
+        assert_eq!((track[0].start, track[0].end), (1.0, 2.0));
+        assert_eq!(
+            projected_words(&track[0]),
+            [("I", 1.0, 1.0), ("did", 1.0, 1.4), ("it", 1.4, 2.0)]
+        );
+        assert_eq!(track[1].text, "see you");
+        assert_eq!((track[1].start, track[1].end), (3.0, 4.0));
+        assert_eq!(
+            projected_words(&track[1]),
+            [("see", 3.0, 3.4), ("you", 4.0, 4.0)]
+        );
+    }
+
+    #[test]
+    fn zero_length_word_on_a_clip_edge_stays_with_the_cut() {
+        let timeline = project(true, 0.0, 0.5).timeline.unwrap();
+        let captions = [caption_of(
+            "edge",
+            vec![
+                timed_word("almost", 4.5, 5.0),
+                timed_word("there", 5.0, 5.0),
+            ],
+        )];
+
+        let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
+
+        assert_eq!(track.len(), 1);
+        assert_eq!(track[0].text, "almost");
+    }
+
+    #[test]
+    fn caption_with_only_zero_length_words_stays_off_the_track() {
+        let timeline = project(true, 0.0, 0.5).timeline.unwrap();
+        let captions = [caption_of("okay", vec![timed_word("Okay.", 3.0, 3.0)])];
+
+        let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
+
+        assert!(track.is_empty());
+    }
+
+    #[test]
+    fn zero_length_last_word_before_the_previous_word_ends_keeps_the_caption_open() {
+        let timeline = project(true, 0.0, 0.5).timeline.unwrap();
+        let captions = [caption_of(
+            "early",
+            vec![timed_word("hello", 1.0, 3.0), timed_word("there", 2.0, 2.0)],
+        )];
+
+        let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
+
+        assert_eq!(track.len(), 1);
+        assert_eq!(track[0].text, "hello there");
+        assert_eq!((track[0].start, track[0].end), (1.0, 3.0));
+        assert_eq!(
+            projected_words(&track[0]),
+            [("hello", 1.0, 3.0), ("there", 2.0, 2.0)]
+        );
+    }
+
+    #[test]
+    fn zero_length_word_at_a_hold_start_is_not_inverted() {
+        let mut timeline = project(true, 0.0, 0.5).timeline.unwrap();
+        timeline.text_segments = serde_json::from_value(serde_json::json!([
+            {"start": 3.0, "end": 4.0, "layout": "fullscreen"}
+        ]))
+        .unwrap();
+        assert_eq!(timeline.hold_windows().len(), 1);
+        let captions = [caption_of(
+            "hold",
+            vec![timed_word("Okay", 3.0, 3.0), timed_word("then", 3.0, 3.4)],
+        )];
+
+        let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
+
+        assert_eq!(track.len(), 1);
+        assert_eq!(track[0].text, "Okay then");
+        assert_eq!(
+            projected_words(&track[0]),
+            [("Okay", 4.0, 4.0), ("then", 4.0, 4.4)]
         );
     }
 }
