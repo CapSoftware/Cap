@@ -297,10 +297,10 @@ impl Search<'_> {
         let worst = self.cur.profiles[i]
             .iter()
             .zip(&self.prev.profiles[j])
-            .map(|(a, b)| a.abs_diff(*b) as u32)
+            .map(|(a, b)| a.abs_diff(*b))
             .max()
             .unwrap_or(0);
-        worst <= LINE_TOLERANCE
+        u32::from(worst) <= LINE_TOLERANCE
     }
 
     fn line_share(&self, shift: i32) -> f32 {
@@ -3701,5 +3701,67 @@ mod tests {
             preview.0, preview.1, result.width, result.height
         );
         assert_eq!(result.height as usize, 1600 + 60 * 120);
+    }
+}
+
+#[cfg(test)]
+mod line_tolerance {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    fn signature(rows: usize) -> Signature {
+        Signature {
+            hashes: vec![0; rows],
+            profiles: vec![[100; scroll::PROFILE_BINS]; rows],
+            detailed: vec![true; rows],
+        }
+    }
+
+    #[test]
+    fn one_bad_bin_disqualifies_a_row() {
+        let prev = signature(1);
+        let mut cur = prev.clone();
+        for i in 0..cur.profiles[0].len() {
+            for delta in [8, 9] {
+                cur.profiles[0][i] = 100 + delta;
+                let search = Search {
+                    prev: &prev,
+                    cur: &cur,
+                    start: 0,
+                    end: 1,
+                };
+                assert_eq!(search.line_close(0, 0), delta == 8);
+            }
+            cur.profiles[0][i] = 100;
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_line_tolerance() {
+        let prev = signature(1080);
+        for delta in [0, 15] {
+            let mut cur = prev.clone();
+            for (i, row) in cur.profiles.iter_mut().enumerate() {
+                row[i % 8] += delta;
+            }
+            let search = Search {
+                prev: &prev,
+                cur: &cur,
+                start: 0,
+                end: 1080,
+            };
+            let mut timings = [std::time::Duration::ZERO; 15];
+            for elapsed in &mut timings {
+                let start = Instant::now();
+                for _ in 0..128 {
+                    black_box(black_box(&search).line_share(0));
+                }
+                *elapsed = start.elapsed();
+            }
+            timings.sort_unstable();
+            eprintln!("{:?}", timings[7] / 128);
+        }
     }
 }
