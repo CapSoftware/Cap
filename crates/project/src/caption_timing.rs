@@ -8,21 +8,20 @@ use std::collections::HashMap;
 #[cfg(test)]
 mod unordered_projection_tests;
 
-pub(crate) fn clip_timeline_offsets(timeline: &TimelineConfiguration) -> Vec<f64> {
+pub(crate) fn clip_timeline_offsets(
+    timeline: &TimelineConfiguration,
+) -> impl Iterator<Item = f64> + '_ {
     let mut offset = 0.0;
     timeline
         .segments
         .iter()
-        .enumerate()
-        .map(|(index, segment)| {
-            offset -= timeline
-                .effective_transition(index)
-                .map_or(0.0, |transition| transition.duration);
+        .zip(timeline.outgoing_transitions())
+        .map(move |(segment, transition)| {
             let start = offset;
             offset += segment.duration();
+            offset -= transition.map_or(0.0, |t| t.duration);
             start
         })
-        .collect()
 }
 
 const CAPTION_EDL_SEPARATOR: &str = "::edl";

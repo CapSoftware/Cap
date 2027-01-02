@@ -2656,7 +2656,7 @@ impl TimelineConfiguration {
         &self.transitions
     }
 
-    fn outgoing_transitions(&self) -> impl Iterator<Item = Option<ClipTransition>> + '_ {
+    pub(crate) fn outgoing_transitions(&self) -> impl Iterator<Item = Option<ClipTransition>> + '_ {
         let mut remaining = self.sorted_transitions();
         (0..self.segments.len()).map(move |index| {
             let mut candidate = None;
@@ -6087,6 +6087,50 @@ mod tests {
     }
 
     #[test]
+    fn clip_offsets_match_incoming_transition_lookups() {
+        let mut timeline = timeline_with_transitions(Vec::new());
+        let template = timeline.segments[0].clone();
+        timeline.segments.clear();
+        for index in 0..32 {
+            timeline.segments.push(TimelineSegment {
+                start: 0.1,
+                end: 0.1 + (index + 1) as f64 / 7.0,
+                timescale: [1.0, 0.5, 1.75][index % 3],
+                ..template.clone()
+            });
+        }
+        for (segment_index, duration) in [
+            (0, 0.1),
+            (1, 0.25),
+            (5, 0.7),
+            (5, 0.14),
+            (8, 9.0),
+            (11, f64::NAN),
+            (31, 0.33),
+            (32, 0.2),
+        ] {
+            timeline.transitions.push(ClipTransition {
+                segment_index,
+                duration,
+                kind: ClipTransitionType::CrossFade,
+            });
+        }
+        for len in [32, 9, 2, 1, 0] {
+            timeline.segments.truncate(len);
+            let offsets: Vec<_> = crate::caption_timing::clip_timeline_offsets(&timeline).collect();
+            assert_eq!(offsets.len(), len);
+            let mut expected: f64 = 0.0;
+            for (index, (segment, start)) in timeline.segments.iter().zip(&offsets).enumerate() {
+                expected -= timeline
+                    .effective_transition(index)
+                    .map_or(0.0, |t| t.duration);
+                assert_eq!(start.to_bits(), expected.to_bits());
+                expected += segment.duration();
+            }
+        }
+    }
+
+    #[test]
     fn adjacent_transition_mapping_matches_independent_clip_offsets() {
         let mut timeline = timeline_with_transitions(Vec::new());
         let template = timeline.segments[0].clone();
@@ -6115,7 +6159,7 @@ mod tests {
                 },
             })
             .collect();
-        let offsets = crate::caption_timing::clip_timeline_offsets(&timeline);
+        let offsets: Vec<_> = crate::caption_timing::clip_timeline_offsets(&timeline).collect();
         for (index, segment) in timeline.segments.iter().enumerate() {
             let start = offsets[index];
             let incoming = timeline.effective_transition(index);
