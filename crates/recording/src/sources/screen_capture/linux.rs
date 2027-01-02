@@ -2160,7 +2160,7 @@ fn fit_pipewire_frame(
     }
     let (width, height, x, y) =
         fitted_placement(frame.width(), frame.height(), output.width, output.height);
-    let fitted = prepare_pipewire_frame(
+    let mut fitted = prepare_pipewire_frame(
         frame,
         scaler,
         VideoInfo {
@@ -2169,6 +2169,18 @@ fn fit_pipewire_frame(
             ..output
         },
     )?;
+    if width == output.width && height == output.height {
+        // A proportional resize has no black bars. Keep the scaled pixels,
+        // but clear any row padding just like the letterboxed frame below.
+        let stride = fitted.stride(0);
+        let row = width as usize * 4;
+        if stride > row {
+            for line in fitted.data_mut(0).chunks_exact_mut(stride) {
+                line[row..].fill(0);
+            }
+        }
+        return Ok(fitted);
+    }
     let mut placed = ffmpeg::frame::Video::new(output.pixel_format, output.width, output.height);
     placed.data_mut(0).fill(0);
     let (source_stride, target_stride) = (fitted.stride(0), placed.stride(0));
@@ -7057,6 +7069,24 @@ mod wayland_window_frame_tests {
     }
 
     #[test]
+    fn a_proportionally_resized_window_keeps_pixels_and_pts_with_zero_row_padding() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 18, 10, 30);
+        let mut source = white_frame(36, 20);
+        source.set_pts(Some(37));
+        let fitted = fit_pipewire_frame(source, &mut None, output).unwrap();
+        assert_eq!(
+            (fitted.width(), fitted.height(), fitted.pts()),
+            (18, 10, Some(37))
+        );
+        let stride = fitted.stride(0);
+        assert!(stride > 18 * 4);
+        for row in fitted.data(0).chunks_exact(stride) {
+            assert!(row[..18 * 4].iter().all(|&v| v == 255));
+            assert!(row[18 * 4..].iter().all(|&v| v == 0));
+        }
+    }
+
+    #[test]
     fn a_window_frame_at_the_video_size_is_passed_through() {
         let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 540, 900, 30);
         let frame = white_frame(540, 900);
@@ -7072,6 +7102,33 @@ mod wayland_window_frame_tests {
         assert_eq!(fitted_placement(400, 200, 200, 200), (200, 100, 0, 50));
         assert_eq!(fitted_placement(900, 540, 540, 900), (540, 324, 0, 288));
         assert_eq!(fitted_placement(541, 901, 540, 900), (540, 898, 0, 1));
+    }
+
+    #[test]
+    #[ignore = "release timing; compare the same fixture on both revisions"]
+    fn bench_resized_wayland_window_fit() {
+        ffmpeg::init().unwrap();
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 1920, 1080, 60);
+        for (width, height) in [(3840, 2160), (2560, 1440), (1000, 800)] {
+            let source = white_frame(width, height);
+            let mut scaler = None;
+            let mut times = Vec::new();
+            for i in 0..48 {
+                let input = source.clone();
+                let start = std::time::Instant::now();
+                let frame = fit_pipewire_frame(input, &mut scaler, output).unwrap();
+                let elapsed = start.elapsed();
+                std::hint::black_box(&frame);
+                if i >= 7 {
+                    times.push(elapsed);
+                }
+            }
+            times.sort_unstable();
+            println!(
+                "{width}x{height} -> 1920x1080: median {:?}",
+                times[times.len() / 2]
+            );
+        }
     }
 
     #[test]
