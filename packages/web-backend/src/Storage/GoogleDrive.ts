@@ -1229,10 +1229,17 @@ const generateGoogleDriveFileId = (
 export const createGoogleDriveResumableUpload = (
 	repo: StorageRepo,
 	config: GoogleDriveIntegrationConfig,
-	input: CreateGoogleDriveUploadInput,
+	input: CreateGoogleDriveUploadInput & { signal?: AbortSignal },
 	tokenStore?: GoogleDriveTokenStore,
 ) =>
 	Effect.gen(function* () {
+		const { signal } = input;
+		// A caller that has given up may already have been replaced by another
+		// upload, so leave the object's record alone.
+		const requireActive = Effect.try({
+			try: () => signal?.throwIfAborted(),
+			catch: (cause) => new Storage.StorageError({ cause }),
+		});
 		const contentType = normalizeContentType(input.contentType);
 		const headers: Record<string, string> = {
 			"Content-Type": "application/json; charset=UTF-8",
@@ -1270,6 +1277,7 @@ export const createGoogleDriveResumableUpload = (
 					method: "PATCH",
 					headers,
 					body: JSON.stringify({ mimeType: contentType }),
+					signal,
 				},
 				tokenStore,
 			).pipe(Effect.flatMap(requireUploadUrl));
@@ -1292,6 +1300,7 @@ export const createGoogleDriveResumableUpload = (
 							parents: [parentId],
 							appProperties: getGoogleDriveObjectKeyProperties(input.key),
 						}),
+						signal,
 					},
 					tokenStore,
 				).pipe(Effect.flatMap(requireUploadUrl));
@@ -1362,6 +1371,7 @@ export const createGoogleDriveResumableUpload = (
 					config,
 					tokenStore,
 				);
+				yield* requireActive;
 				const reserved = yield* repo.updateObjectIfCurrent(object, {
 					providerObjectId: freshFileId,
 					uploadStatus: "pending",
@@ -1401,6 +1411,7 @@ export const createGoogleDriveResumableUpload = (
 			}
 		}
 
+		yield* requireActive;
 		const saved = yield* repo.updateObjectIfCurrent(object, {
 			providerObjectId: resolvedFileId,
 			uploadSessionUrl: uploadUrl,

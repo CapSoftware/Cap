@@ -1,3 +1,7 @@
+export const TEMP_AUDIO_FILENAME = "audio-temp.mp3";
+export const EDIT_TRANSCRIPT_TEMP_AUDIO_FILENAME =
+	"audio-edit-transcript-v3-temp.mp3";
+
 export interface AssemblyAIWord {
 	text: string;
 	start: number;

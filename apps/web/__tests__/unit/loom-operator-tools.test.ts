@@ -1,5 +1,5 @@
 import type { HttpApi } from "@effect/platform";
-import type { SQL } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 import { Effect, type Layer as EffectLayer, Option } from "effect";
 import { NextRequest } from "next/server";
@@ -72,6 +72,7 @@ vi.mock("@cap/database/schema", () => ({
 	spaceVideos: { videoId: "sv.video" },
 	videos: {
 		id: "v.id",
+		metadata: sql.identifier("metadata"),
 		ownerId: "v.owner",
 		orgId: "v.org",
 		bucket: "v.bucket",
@@ -350,7 +351,7 @@ describe("reassignLoomImport", () => {
 		mocks.claimRows = 0;
 		await expect(reassignLoomImport(input)).resolves.toMatchObject({
 			status: "skipped",
-			reason: "another move is running",
+			reason: "another move or transcript write is running",
 		});
 		expect(mocks.copies).toEqual([]);
 		expect(mocks.removed).toEqual([]);
@@ -381,14 +382,23 @@ describe("reassignLoomImport", () => {
 		const query = new MySqlDialect().sqlToQuery(
 			mocks.updates[0]?.metadata as SQL,
 		);
+		expect(query.sql).toContain(
+			"JSON_REMOVE(`metadata`, '$.loomReassignClaim', '$.editTranscriptBackfill')",
+		);
 		expect(query.sql).toContain("'$.loomDeferredProcessing.rawFileKey', ?)");
 		expect(query.params).toEqual([`${ids.to}/${ids.video}/raw-upload.webm`]);
 	});
 
-	it("leaves metadata alone for videos without a pending conversion", async () => {
+	it("releases the claim with ownership even without a pending conversion", async () => {
 		mocks.selects = [[importedVideo()], [{ userId: ids.to }]];
 		await reassignLoomImport(input);
-		expect(mocks.updates[0]).not.toHaveProperty("metadata");
+		expect(mocks.updates[0]?.ownerId).toBe(ids.to);
+		const query = new MySqlDialect().sqlToQuery(
+			mocks.updates[0]?.metadata as SQL,
+		);
+		expect(query.sql).toBe(
+			"JSON_REMOVE(`metadata`, '$.loomReassignClaim', '$.editTranscriptBackfill')",
+		);
 	});
 
 	it("keeps sharing and visibility when asked", async () => {

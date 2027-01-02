@@ -298,6 +298,22 @@ describe("conditional writes on storage without If-None-Match support", () => {
 		(request: IncomingMessage) =>
 			request.headers["if-none-match"] ? notImplemented(header) : success;
 
+	it("can abort a PUT after the provider receives the body", async () => {
+		const controller = new AbortController();
+		const { access, requests } = await storage(() => {
+			controller.abort();
+			return { status: 200, body: "" };
+		});
+
+		const result = await Effect.runPromiseExit(
+			access
+				.putObject(outputKey, "words", { signal: controller.signal })
+				.pipe(Logger.withMinimumLogLevel(LogLevel.None)),
+		);
+		expect(requests.map((request) => request.method)).toEqual(["PUT"]);
+		expect(Exit.isFailure(result)).toBe(true);
+	});
+
 	it("retries an opted-in copy once without If-None-Match and keeps its other conditions", async () => {
 		const { access, requests } = await storage(
 			rejectsConditional("If-None-Match", copied),

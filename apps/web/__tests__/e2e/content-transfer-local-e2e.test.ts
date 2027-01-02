@@ -1,16 +1,70 @@
 import { createHash } from "node:crypto";
 import {
+	CopyObjectCommand,
 	DeleteObjectsCommand,
 	GetObjectCommand,
+	ListObjectsV2Command,
 	PutObjectCommand,
 	S3Client,
 } from "@aws-sdk/client-s3";
 import mysql, { type Connection, type RowDataPacket } from "mysql2/promise";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
 	ContentTransferPayload,
 	ContentTransferProgress,
 } from "@/lib/content-transfer";
+import {
+	createEditTranscript,
+	getEditTranscriptObjectKey,
+	parseEditTranscript,
+	serializeEditTranscript,
+} from "@/lib/edit-transcript";
+
+const session = vi.hoisted(() => ({
+	userId: "",
+	backfills: [] as Array<{
+		videoId: string;
+		userId: string;
+		requestId: string;
+	}>,
+}));
+
+vi.mock("server-only", () => ({}));
+vi.mock("@cap/database/auth/session", () => ({
+	getCurrentUser: async () => ({
+		id: session.userId,
+		stripeSubscriptionStatus: "active",
+	}),
+}));
+vi.mock("workflow/api", () => ({
+	start: async (
+		_workflow: unknown,
+		[backfill]: [(typeof session.backfills)[number]],
+	) => {
+		session.backfills.push(backfill);
+	},
+}));
+vi.mock("assemblyai", () => ({
+	AssemblyAI: class {
+		transcripts = {
+			transcribe: async () => ({
+				id: "transcript",
+				status: "completed",
+				audio_duration: 1,
+				words: [{ text: "Hello", start: 100, end: 800, confidence: 1 }],
+			}),
+		};
+	},
+}));
+vi.mock("@/lib/media-client", () => ({
+	isMediaServerConfigured: () => true,
+	probeVideoViaMediaServer: async () => ({ audioCodec: "aac", duration: 1 }),
+	extractAudioViaMediaServer: async () => Buffer.from("audio"),
+	checkHasAudioTrackViaMediaServer: async () => true,
+}));
+vi.mock("next/headers", () => ({
+	cookies: async () => ({ get: () => undefined }),
+}));
 
 const enabled = process.env.CAP_CONTENT_TRANSFER_E2E === "1";
 const contentTransferE2e = enabled ? describe.sequential : describe.skip;
@@ -30,6 +84,7 @@ const operationId = "op_xfer_main";
 const retrySourceFolderId = "fld_retry_src";
 const retryDestinationFolderId = "fld_retry_dst";
 const retryVideoId = "cap_xfer_retry";
+const loomVideoId = "cap_xfer_loom";
 const retryOperationId = "op_xfer_retry";
 const driveIntegrationId = "sti_xfer_drive";
 const driveVideoId = "cap_drv_page";
@@ -155,6 +210,56 @@ const retryPayload: ContentTransferPayload = {
 	],
 	createdAt: "2026-07-21T12:01:00.000Z",
 };
+
+const progress: ContentTransferProgress = {
+	phase: "queued",
+	totalVideos: 1,
+	processedVideos: 0,
+	transferredVideos: 0,
+	alreadyOwnedVideos: 0,
+	copiedObjects: 0,
+	currentVideoId: null,
+	removedSourceFolder: false,
+	cleanupWarnings: [],
+};
+
+async function putEditTranscript(owner: string, id: string, text: string) {
+	const { encryptEditTranscriptObject } = await import(
+		"@/lib/edit-transcript-storage"
+	);
+	const transcript = createEditTranscript(
+		{ words: [{ text, start: 100, end: 800 }] },
+		1_000,
+	);
+	await s3.send(
+		new PutObjectCommand({
+			Bucket: bucket,
+			Key: getEditTranscriptObjectKey(owner, id),
+			Body: encryptEditTranscriptObject(
+				serializeEditTranscript(transcript),
+				owner,
+				id,
+			),
+			ContentType: "application/octet-stream",
+		}),
+	);
+	return transcript;
+}
+
+async function readEditTranscript(id: string) {
+	const { decryptEditTranscriptObject } = await import(
+		"@/lib/edit-transcript-storage"
+	);
+	const stored = await s3.send(
+		new GetObjectCommand({
+			Bucket: bucket,
+			Key: getEditTranscriptObjectKey(targetUserId, id),
+		}),
+	);
+	const body = await stored.Body?.transformToString();
+	const decoded = body && decryptEditTranscriptObject(body, targetUserId, id);
+	return decoded ? parseEditTranscript(decoded) : null;
+}
 
 async function seedDatabase() {
 	const preferences = JSON.stringify({ notifications: {} });
@@ -384,17 +489,6 @@ async function seedDatabase() {
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		["cmt_xfer_one", "text", "Preserve this comment", 0.5, actorId, videoId],
 	);
-	const progress: ContentTransferProgress = {
-		phase: "queued",
-		totalVideos: 1,
-		processedVideos: 0,
-		transferredVideos: 0,
-		alreadyOwnedVideos: 0,
-		copiedObjects: 0,
-		currentVideoId: null,
-		removedSourceFolder: false,
-		cleanupWarnings: [],
-	};
 	await connection.execute(
 		`INSERT INTO agent_api_operations
 			(id, userId, kind, resourceId, state, payload, result)
@@ -443,6 +537,7 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 			CAP_AWS_ENDPOINT: "http://127.0.0.1:9000",
 			CAP_AWS_BUCKET_URL: "http://127.0.0.1:9000/capso",
 			S3_PATH_STYLE: "true",
+			ASSEMBLY_API_KEY: "synthetic-assembly-key",
 		});
 		connection = await mysql.createConnection({
 			host: "127.0.0.1",
@@ -522,7 +617,30 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 
 	afterAll(async () => {
 		if (s3) {
+			const leftovers = await Promise.all(
+				["cap_mid_copy", "cap_lost_save", "cap_pending"].flatMap((id) =>
+					[sourceOwnerId, targetUserId].map((owner) =>
+						s3.send(
+							new ListObjectsV2Command({
+								Bucket: bucket,
+								Prefix: `${owner}/${id}/`,
+							}),
+						),
+					),
+				),
+			);
 			const keys = [
+				...leftovers.flatMap(({ Contents = [] }) =>
+					Contents.flatMap(({ Key }) => (Key ? [Key] : [])),
+				),
+				`${sourceOwnerId}/${loomVideoId}/result.mp4`,
+				`${targetUserId}/${loomVideoId}/result.mp4`,
+				getEditTranscriptObjectKey(sourceOwnerId, loomVideoId),
+				getEditTranscriptObjectKey(targetUserId, loomVideoId),
+				getEditTranscriptObjectKey(sourceOwnerId, videoId),
+				getEditTranscriptObjectKey(targetUserId, videoId),
+				getEditTranscriptObjectKey(sourceOwnerId, retryVideoId),
+				getEditTranscriptObjectKey(targetUserId, retryVideoId),
 				sourceResultKey,
 				sourcePreviewKey,
 				destinationResultKey,
@@ -614,11 +732,303 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		);
 	}, 60_000);
 
+	it("allows editor claims but defers ownership changes during a transcript upload", async () => {
+		const { Video } = await import("@cap/web-domain");
+		const { RetryableError } = await import("workflow");
+		const { withEditTranscriptWrite } = await import(
+			"@/lib/edit-transcript-write"
+		);
+		const { transferOneVideo } = await import(
+			"@/workflows/transfer-organization-content"
+		);
+		const item = payload.videoPlan[0];
+		if (!item) throw new Error("Missing transfer plan");
+		const id = Video.VideoId.make(videoId);
+		const anotherWrite = () => withEditTranscriptWrite(id, async () => "saved");
+		await withEditTranscriptWrite(id, async () => {
+			await connection.beginTransaction();
+			try {
+				await connection.execute(
+					"SELECT id FROM videos WHERE id = ? FOR UPDATE NOWAIT",
+					[id],
+				);
+			} finally {
+				await connection.rollback();
+			}
+			await expect(
+				transferOneVideo(operationId, payload, item, progress),
+			).rejects.toThrow(RetryableError);
+			await expect(anotherWrite()).rejects.toThrow(RetryableError);
+		});
+		await expect(anotherWrite()).resolves.toBe("saved");
+	});
+
+	it("preserves a transcript write started after recovery selected a stalled video", async () => {
+		const { Video } = await import("@cap/web-domain");
+		const { RetryableError } = await import("workflow");
+		const { withEditTranscriptWrite } = await import(
+			"@/lib/edit-transcript-write"
+		);
+		const { recoverStalledVideoPipeline } = await import(
+			"@/lib/video-pipeline-recovery"
+		);
+		const ai = await import("@/lib/generate-ai");
+		const second = Video.VideoId.make("cap_ai_second");
+		await connection.execute(
+			"UPDATE users SET stripeSubscriptionStatus = 'active' WHERE id = ?",
+			[sourceOwnerId],
+		);
+		await connection.execute(
+			`INSERT INTO videos (id, ownerId, orgId, transcriptionStatus, metadata, createdAt, updatedAt)
+			 VALUES ('cap_ai_first', ?, ?, 'COMPLETE', JSON_OBJECT('aiGenerationStatus', 'QUEUED'), NOW() - INTERVAL 4 HOUR, NOW() - INTERVAL 3 HOUR),
+			        (?, ?, ?, 'COMPLETE', JSON_OBJECT('aiGenerationStatus', 'PROCESSING'), NOW() - INTERVAL 4 HOUR, NOW() - INTERVAL 2 HOUR)`,
+			[sourceOwnerId, organizationId, second, sourceOwnerId, organizationId],
+		);
+		const selected = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const start = vi
+			.spyOn(ai, "startAiGeneration")
+			.mockImplementation(async (id) => {
+				if (id === "cap_ai_first") {
+					selected.resolve();
+					await resume.promise;
+				}
+				return { success: true, message: "AI generation workflow started" };
+			});
+		try {
+			const recovery = recoverStalledVideoPipeline({ concurrency: 1 });
+			await expect(
+				Promise.race([selected.promise, recovery]),
+			).resolves.toBeUndefined();
+			await withEditTranscriptWrite(second, async () => {
+				resume.resolve();
+				expect((await recovery).ai.results).toEqual([
+					{ videoId: "cap_ai_first", status: "started" },
+					{ videoId: second, status: "started" },
+				]);
+				await expect(
+					withEditTranscriptWrite(second, async () => "conflict"),
+				).rejects.toThrow(RetryableError);
+			});
+		} finally {
+			resume.resolve();
+			start.mockRestore();
+		}
+	});
+
+	it("waits for a Loom transcript upload and lets the recipient save as soon as ownership changes", async () => {
+		const { db } = await import("@cap/database");
+		const { Video } = await import("@cap/web-domain");
+		const { RetryableError } = await import("workflow");
+		const { withEditTranscriptWrite } = await import(
+			"@/lib/edit-transcript-write"
+		);
+		const { reassignLoomImport } = await import("@/lib/loom-import-reassign");
+		const id = Video.VideoId.make(loomVideoId);
+		await connection.execute(
+			`INSERT INTO videos (id, ownerId, orgId, transcriptionStatus, source, duration, createdAt, metadata)
+			 VALUES (?, ?, ?, 'COMPLETE', JSON_OBJECT('type', 'webMP4'), 1, NOW(), ?)`,
+			[
+				id,
+				sourceOwnerId,
+				organizationId,
+				JSON.stringify({
+					loomReassignClaim: { token: "earlier", at: new Date().toISOString() },
+				}),
+			],
+		);
+		await connection.execute(
+			"INSERT INTO imported_videos (id, orgId, source, source_id) VALUES (?, ?, 'loom', ?)",
+			[id, organizationId, id],
+		);
+		await s3.send(
+			new PutObjectCommand({
+				Bucket: bucket,
+				Key: `${sourceOwnerId}/${id}/result.mp4`,
+				Body: Buffer.alloc(1024),
+			}),
+		);
+		const move = () =>
+			reassignLoomImport({
+				organizationId,
+				videoId: id,
+				fromUserId: sourceOwnerId,
+				toUserId: targetUserId,
+			});
+		await expect(
+			withEditTranscriptWrite(id, async () => "conflict"),
+		).rejects.toThrow(RetryableError);
+		await connection.execute(
+			"UPDATE videos SET metadata = JSON_SET(metadata, '$.loomReassignClaim.at', ?) WHERE id = ?",
+			[new Date(0).toISOString(), id],
+		);
+		const transcript = await withEditTranscriptWrite(id, async () => {
+			expect((await move()).status).toBe("skipped");
+			return putEditTranscript(sourceOwnerId, id, "Ready");
+		});
+		const database = db();
+		const transaction = database.transaction.bind(database);
+		const commit = vi
+			.spyOn(database, "transaction")
+			.mockImplementationOnce(async (run, config) => {
+				const result = await transaction(run, config);
+				expect(await readEditTranscript(id)).toEqual(transcript);
+				await withEditTranscriptWrite(id, () =>
+					putEditTranscript(targetUserId, id, "Updated"),
+				);
+				return result;
+			});
+		try {
+			expect((await move()).status).toBe("moved");
+			expect((await readEditTranscript(id))?.words[0]?.text).toBe("Updated");
+		} finally {
+			commit.mockRestore();
+		}
+	});
+
+	describe("when the source owner has asked for an editable transcript", () => {
+		const prepareVideo = async (id: string) => {
+			const { Video } = await import("@cap/web-domain");
+			await connection.execute(
+				`INSERT INTO videos (id, ownerId, orgId, transcriptionStatus, source, duration, createdAt, metadata)
+				 VALUES (?, ?, ?, 'COMPLETE', JSON_OBJECT('type', 'webMP4'), 1, NOW(), JSON_OBJECT())`,
+				[id, sourceOwnerId, organizationId],
+			);
+			await connection.execute(
+				`INSERT INTO shared_videos (id, videoId, folderId, organizationId, sharedByUserId)
+				 VALUES (?, ?, ?, ?, ?)`,
+				[`s${id}`, id, retrySourceFolderId, organizationId, actorId],
+			);
+			await s3.send(
+				new PutObjectCommand({
+					Bucket: bucket,
+					Key: `${sourceOwnerId}/${id}/result.mp4`,
+					Body: Buffer.alloc(1_024),
+				}),
+			);
+			const { transferOneVideo } = await import(
+				"@/workflows/transfer-organization-content"
+			);
+			const { getEditTranscript, requestEditTranscript } = await import(
+				"@/actions/videos/get-edit-transcript"
+			);
+			const { backfillEditTranscriptWorkflow } = await import(
+				"@/workflows/transcribe"
+			);
+			const transferId = Video.VideoId.make(id);
+			const as =
+				<A>(userId: string, action: (id: typeof transferId) => Promise<A>) =>
+				() => {
+					session.userId = userId;
+					return action(transferId);
+				};
+			return {
+				transfer: () =>
+					transferOneVideo(
+						operationId,
+						retryPayload,
+						{
+							videoId: id,
+							name: "Editable transcript",
+							sourceOwnerId,
+							sourceMembershipId: `s${id}`,
+							sourceFolderId: retrySourceFolderId,
+							destinationFolderId: retryDestinationFolderId,
+							bucketId: null,
+							storageIntegrationId: null,
+							sourceUploadPhase: null,
+						},
+						progress,
+					),
+				requestAsSource: as(sourceOwnerId, requestEditTranscript),
+				requestAsTarget: as(targetUserId, requestEditTranscript),
+				openAsTarget: as(targetUserId, getEditTranscript),
+				finishBackfill: async () => {
+					const backfill = session.backfills.shift();
+					if (!backfill) throw new Error("No transcript backfill was started");
+					return backfillEditTranscriptWorkflow(backfill);
+				},
+			};
+		};
+
+		it.each([
+			["cap_mid_copy", "the backfill finishes"],
+			["cap_lost_save", "the upload lands but its save is never recorded"],
+		])(
+			"lets the new owner open a transcript saved during the media copy (%s, %s)",
+			async (id, scenario) => {
+				const { RetryableError } = await import("workflow");
+				const video = await prepareVideo(id);
+				await s3.send(
+					new PutObjectCommand({
+						Bucket: bucket,
+						Key: `${sourceOwnerId}/${id}/audio-edit-transcript-v3-temp.mp3`,
+						Body: Buffer.alloc(8),
+					}),
+				);
+				const copying = Promise.withResolvers<void>();
+				const resume = Promise.withResolvers<void>();
+				const send = S3Client.prototype.send;
+				const pause = vi
+					.spyOn(S3Client.prototype, "send")
+					.mockImplementation(async function (this: S3Client, ...args) {
+						if (args[0] instanceof CopyObjectCommand) {
+							copying.resolve();
+							await resume.promise;
+						}
+						return Reflect.apply(send, this, args);
+					});
+				try {
+					const transfer = video.transfer().catch((error: unknown) => error);
+					await copying.promise;
+					expect(await video.requestAsSource()).toEqual({
+						status: "processing",
+					});
+					if (scenario === "the backfill finishes") {
+						expect(await video.finishBackfill()).toEqual({ success: true });
+					} else {
+						session.backfills.length = 0;
+						await putEditTranscript(sourceOwnerId, id, "Hello");
+					}
+					resume.resolve();
+					if ((await transfer) instanceof RetryableError)
+						await video.transfer();
+				} finally {
+					resume.resolve();
+					pause.mockRestore();
+				}
+				expect(await video.openAsTarget()).toMatchObject({
+					status: "ready",
+					transcript: { words: [{ text: "Hello" }] },
+				});
+			},
+		);
+
+		it("lets the new owner retry right away when the backfill is still pending", async () => {
+			const video = await prepareVideo("cap_pending");
+			expect(await video.requestAsSource()).toEqual({ status: "processing" });
+			await video.transfer();
+
+			expect(await video.openAsTarget()).toEqual({ status: "missing" });
+			expect(await video.requestAsTarget()).toEqual({ status: "processing" });
+			expect(await video.finishBackfill()).toEqual({ success: false });
+			expect(await video.openAsTarget()).toEqual({ status: "processing" });
+			expect(await video.finishBackfill()).toEqual({ success: true });
+			expect(await video.openAsTarget()).toMatchObject({ status: "ready" });
+		});
+	});
+
 	it("transfers ownership, hierarchy, and media without changing Cap identity", async () => {
 		const { transferOrganizationContentWorkflow } = await import(
 			"@/workflows/transfer-organization-content"
 		);
+		const transcript = await putEditTranscript(
+			sourceOwnerId,
+			videoId,
+			"Welcome",
+		);
 		await transferOrganizationContentWorkflow({ operationId });
+		expect(await readEditTranscript(videoId)).toEqual(transcript);
 
 		const [videoRows] = await connection.query<RowDataPacket[]>(
 			"SELECT id, ownerId, folderId, name, public, metadata, settings, source FROM videos WHERE id = ?",
@@ -725,7 +1135,7 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		expect(operation.result).toMatchObject({
 			processedVideos: 1,
 			transferredVideos: 1,
-			copiedObjects: 2,
+			copiedObjects: 3,
 			removedSourceFolder: true,
 			cleanupWarnings: [],
 		});
@@ -735,17 +1145,29 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		const { transferOrganizationContentWorkflow } = await import(
 			"@/workflows/transfer-organization-content"
 		);
+		await putEditTranscript(sourceOwnerId, retryVideoId, "Old");
+		const current = await putEditTranscript(
+			targetUserId,
+			retryVideoId,
+			"Newer",
+		);
+		await connection.execute(
+			"UPDATE videos SET updatedAt = '2026-06-01 00:00:00' WHERE id = ?",
+			[retryVideoId],
+		);
 		await transferOrganizationContentWorkflow({
 			operationId: retryOperationId,
 		});
+		expect(await readEditTranscript(retryVideoId)).toEqual(current);
 
 		const [videoRows] = await connection.query<RowDataPacket[]>(
-			"SELECT ownerId, folderId FROM videos WHERE id = ?",
+			"SELECT ownerId, folderId, updatedAt = '2026-06-01 00:00:00' AS unchanged FROM videos WHERE id = ?",
 			[retryVideoId],
 		);
 		expect(requireRow(videoRows, "Replay Cap")).toMatchObject({
 			ownerId: targetUserId,
 			folderId: retryDestinationFolderId,
+			unchanged: 1,
 		});
 		const [sourceFolderRows] = await connection.query<RowDataPacket[]>(
 			"SELECT COUNT(*) AS count FROM folders WHERE id = ?",

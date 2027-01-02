@@ -12,9 +12,9 @@ import { Option } from "effect";
 import { start } from "workflow/api";
 import {
 	type EditTranscript,
-	type EditTranscriptBackfillStatus,
 	getEditTranscriptBackfillStatus,
 	getEditTranscriptObjectKey,
+	isEditTranscriptBackfillActive,
 	parseEditTranscript,
 	remapEditTranscriptThroughSpec,
 } from "@/lib/edit-transcript";
@@ -29,7 +29,6 @@ type EditTranscriptResponse =
 	| { status: "processing" }
 	| { status: "error"; message: string };
 
-const BACKFILL_STALE_AFTER_MS = 60 * 60 * 1000;
 const PUBLIC_ERROR_MESSAGES = new Set([
 	"Unauthorized",
 	"Cap Pro is required",
@@ -91,15 +90,6 @@ async function getOptionalObject(
 	return Option.isSome(object) ? object.value : null;
 }
 
-function isFreshProcessingStatus(status: EditTranscriptBackfillStatus) {
-	if (status.status !== "processing") return false;
-	const requestedAt = Date.parse(status.requestedAt);
-	return (
-		Number.isFinite(requestedAt) &&
-		Date.now() - requestedAt < BACKFILL_STALE_AFTER_MS
-	);
-}
-
 function isDurationCurrent(durationMs: number, expectedSeconds: number) {
 	return Math.abs(durationMs - Math.round(expectedSeconds * 1000)) <= 250;
 }
@@ -151,7 +141,7 @@ export async function getEditTranscript(
 		}
 
 		const status = getEditTranscriptBackfillStatus(video.metadata);
-		if (status && isFreshProcessingStatus(status)) {
+		if (isEditTranscriptBackfillActive(status)) {
 			return { status: "processing" };
 		}
 		if (status?.status === "processing") {
@@ -197,7 +187,7 @@ async function claimEditTranscriptBackfill(
 		}
 
 		const existing = getEditTranscriptBackfillStatus(video.metadata);
-		if (existing && isFreshProcessingStatus(existing)) {
+		if (isEditTranscriptBackfillActive(existing)) {
 			return { claimed: false as const };
 		}
 

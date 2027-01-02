@@ -42,6 +42,10 @@ import {
 	serializeEditTranscript,
 } from "@/lib/edit-transcript";
 import { encryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
+import {
+	waitUntilAborted,
+	withEditTranscriptWrite,
+} from "@/lib/edit-transcript-write";
 import { startAiGeneration } from "@/lib/generate-ai";
 import {
 	IMPORT_TRANSCRIPTION_LIMIT,
@@ -60,6 +64,10 @@ import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { planSegmentsAudioExtraction } from "@/lib/segments-audio";
 import { downloadConcatenatedSegments } from "@/lib/segments-audio-download";
 import { fetchStorageUrl } from "@/lib/storage-fetch";
+import {
+	EDIT_TRANSCRIPT_TEMP_AUDIO_FILENAME,
+	TEMP_AUDIO_FILENAME,
+} from "@/lib/transcribe-utils";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -91,8 +99,6 @@ interface BackfillEditTranscriptPayload {
 	userId: string;
 	requestId: string;
 }
-
-const EDIT_TRANSCRIPT_TEMP_AUDIO_FILENAME = "audio-edit-transcript-v3-temp.mp3";
 
 interface TranscriptionArtifacts {
 	vtt: string;
@@ -618,7 +624,7 @@ async function extractAudio(
 	videoId: string,
 	userId: string,
 	video: typeof videos.$inferSelect,
-	tempAudioFilename = "audio-temp.mp3",
+	tempAudioFilename = TEMP_AUDIO_FILENAME,
 	sourceKeyOverride?: string,
 ): Promise<string | null> {
 	"use step";
@@ -798,7 +804,7 @@ async function extractAudioFromSegmentsImpl(
 	videoId: string,
 	userId: string,
 	video: typeof videos.$inferSelect,
-	tempAudioFilename = "audio-temp.mp3",
+	tempAudioFilename = TEMP_AUDIO_FILENAME,
 ): Promise<SegmentsAudioExtraction> {
 	try {
 		const [bucket] = await Storage.getAccessForVideo(
@@ -1065,19 +1071,22 @@ async function saveEditTranscriptBackfill(
 		decodeStorageVideo(video),
 	).pipe(runWorkflowPromise);
 
-	if (!(await canPersistEditTranscriptBackfill(videoId, requestId, video)))
-		return;
+	await withEditTranscriptWrite(video.id, async ({ signal, expiring }) => {
+		if (!(await canPersistEditTranscriptBackfill(videoId, requestId, video)))
+			return;
 
-	await bucket
-		.putObject(
-			getEditTranscriptObjectKey(userId, videoId),
-			encryptEditTranscriptObject(editTranscript, userId, videoId),
-			{
-				contentType: "application/octet-stream",
-			},
-		)
-		.pipe(runWorkflowPromise);
-	await clearEditTranscriptBackfill(videoId, requestId);
+		await bucket
+			.putObject(
+				getEditTranscriptObjectKey(userId, videoId),
+				encryptEditTranscriptObject(editTranscript, userId, videoId),
+				{ contentType: "application/octet-stream", signal },
+			)
+			.pipe((upload) =>
+				waitUntilAborted(() => runWorkflowPromise(upload), expiring),
+			);
+		signal.throwIfAborted();
+		await finishEditTranscriptBackfill(video, requestId, "saved");
+	});
 }
 
 async function saveEditTranscriptBackfillError(
@@ -1089,19 +1098,7 @@ async function saveEditTranscriptBackfillError(
 
 	if (!(await canPersistEditTranscriptBackfill(videoId, requestId, video)))
 		return;
-
-	await db()
-		.update(videos)
-		.set({
-			metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill.status', 'error')`,
-			updatedAt: sql`${videos.updatedAt}`,
-		})
-		.where(
-			and(
-				eq(videos.id, videoId as Video.VideoId),
-				sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.editTranscriptBackfill.requestId')) = ${requestId}`,
-			),
-		);
+	await finishEditTranscriptBackfill(video, requestId, "error");
 }
 
 async function canPersistEditTranscriptBackfill(
@@ -1109,43 +1106,54 @@ async function canPersistEditTranscriptBackfill(
 	requestId: string,
 	video: typeof videos.$inferSelect,
 ) {
-	const [[currentVideo], [activeUpload]] = await Promise.all([
-		db()
-			.select({
-				duration: videos.duration,
-				metadata: videos.metadata,
-				transcriptionStatus: videos.transcriptionStatus,
-				updatedAt: videos.updatedAt,
-			})
-			.from(videos)
-			.where(eq(videos.id, videoId as Video.VideoId)),
-		db()
-			.select({ phase: videoUploads.phase })
-			.from(videoUploads)
-			.where(eq(videoUploads.videoId, videoId as Video.VideoId))
-			.limit(1),
-	]);
+	const [current] = await db()
+		.select({
+			ownerId: videos.ownerId,
+			duration: videos.duration,
+			metadata: videos.metadata,
+			transcriptionStatus: videos.transcriptionStatus,
+			updatedAt: videos.updatedAt,
+		})
+		.from(videos)
+		.where(eq(videos.id, videoId as Video.VideoId));
+	if (
+		current?.ownerId !== video.ownerId ||
+		current.transcriptionStatus !== "COMPLETE" ||
+		current.duration !== video.duration ||
+		current.updatedAt.getTime() !== video.updatedAt.getTime()
+	)
+		return false;
 
-	return (
-		currentVideo?.transcriptionStatus === "COMPLETE" &&
-		currentVideo.duration === video.duration &&
-		currentVideo.updatedAt.getTime() === video.updatedAt.getTime() &&
-		getEditTranscriptBackfillStatus(currentVideo.metadata)?.requestId ===
-			requestId &&
-		!activeUpload
-	);
+	const status = getEditTranscriptBackfillStatus(current.metadata);
+	if (status?.status !== "processing" || status.requestId !== requestId)
+		return false;
+
+	const [activeUpload] = await db()
+		.select({ phase: videoUploads.phase })
+		.from(videoUploads)
+		.where(eq(videoUploads.videoId, video.id))
+		.limit(1);
+	return !activeUpload;
 }
 
-async function clearEditTranscriptBackfill(videoId: string, requestId: string) {
+async function finishEditTranscriptBackfill(
+	video: typeof videos.$inferSelect,
+	requestId: string,
+	result: "saved" | "error",
+) {
 	await db()
 		.update(videos)
 		.set({
-			metadata: sql`JSON_REMOVE(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill')`,
+			metadata:
+				result === "error"
+					? sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill.status', 'error')`
+					: sql`JSON_REMOVE(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill')`,
 			updatedAt: sql`${videos.updatedAt}`,
 		})
 		.where(
 			and(
-				eq(videos.id, videoId as Video.VideoId),
+				eq(videos.id, video.id),
+				eq(videos.ownerId, video.ownerId),
 				sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.editTranscriptBackfill.requestId')) = ${requestId}`,
 			),
 		);
@@ -1155,7 +1163,7 @@ async function cleanupTempAudio(
 	videoId: string,
 	userId: string,
 	video: typeof videos.$inferSelect,
-	tempAudioFilename = "audio-temp.mp3",
+	tempAudioFilename = TEMP_AUDIO_FILENAME,
 ): Promise<void> {
 	"use step";
 

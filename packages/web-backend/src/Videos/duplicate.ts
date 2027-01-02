@@ -29,5 +29,8 @@ export function getDuplicateVideoMetadata<M extends Record<string, unknown>>(
 	const copied = { ...metadata };
 	delete copied.desktopRecordingUpload;
 	delete copied.customCreatedAt;
+	delete copied.editTranscriptBackfill;
+	delete copied.editTranscriptWrite;
+	delete copied.loomReassignClaim;
 	return copied;
 }

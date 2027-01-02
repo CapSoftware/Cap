@@ -900,7 +900,11 @@ const makeGoogleDriveAccess = ({
 	const putObjectWithChecksum = (
 		key: string,
 		body: string | Uint8Array | ArrayBuffer,
-		fields?: { contentType?: string; contentLength?: number },
+		fields?: {
+			contentType?: string;
+			contentLength?: number;
+			signal?: AbortSignal;
+		},
 	) =>
 		Effect.gen(function* () {
 			const contentType = fields?.contentType ?? "application/octet-stream";
@@ -922,6 +926,7 @@ const makeGoogleDriveAccess = ({
 					key,
 					contentType,
 					contentLength,
+					signal: fields?.signal,
 				},
 				tokenStore,
 			).pipe(mapStorageError);
@@ -931,6 +936,7 @@ const makeGoogleDriveAccess = ({
 				try: () =>
 					fetch(uploadUrl, {
 						method: "PUT",
+						signal: fields?.signal,
 						headers: getGoogleDriveUploadHeaders(contentType, contentLength),
 						body: uploadBody,
 					}),
@@ -1079,7 +1085,7 @@ const makeGoogleDriveAccess = ({
 		putObject: (
 			key: string,
 			body: string | Uint8Array | ArrayBuffer,
-			fields?: { contentType?: string; contentLength?: number },
+			fields?: Parameters<typeof putObjectWithChecksum>[2],
 		) => putObjectWithChecksum(key, body, fields).pipe(Effect.asVoid),
 		putObjectWithChecksum,
 		copyObject,
