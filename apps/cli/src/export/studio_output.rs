@@ -88,11 +88,12 @@ impl StudioOutput {
     ) -> Result<Self, String> {
         let mut destination = output.unwrap_or_else(|| meta.output_path());
         let mp4_path = destination.extension().is_some_and(|ext| ext == "mp4");
-        if !destination
+        let suffix = destination
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
-            && !destination.set_extension(extension)
-        {
+            .filter(|ext| ext.eq_ignore_ascii_case(extension))
+            .unwrap_or(extension.as_ref())
+            .to_owned();
+        if !destination.set_extension(suffix) {
             return Err("A Studio export needs an output file name".into());
         }
         let parent = destination
@@ -458,6 +459,8 @@ mod tests {
         let existing = root.path().join("demo.gif");
         fs::write(&existing, b"original").unwrap();
         for (name, format, expected) in [
+            ("demo.mp4/", "mp4", "demo.mp4"),
+            ("demo.GIF/", "gif", "demo.GIF"),
             ("demo.GIF", "gif", "demo.GIF"),
             ("demo.MP4", "mp4", "demo.MP4"),
             ("demo.mp4", "mp4", "demo.mp4"),
@@ -466,7 +469,10 @@ mod tests {
         ] {
             let output =
                 StudioOutput::new(&meta, &config, Some(root.path().join(name)), format).unwrap();
-            assert_eq!(output.destination, root.path().join(expected));
+            assert_eq!(
+                output.destination.as_os_str(),
+                root.path().join(expected).as_os_str()
+            );
         }
         assert_eq!(fs::read(existing).unwrap(), b"original");
     }
