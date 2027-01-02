@@ -19,6 +19,8 @@ mod layout;
 mod link_options;
 mod native;
 pub(crate) use native::choose_save_path_in;
+#[cfg(target_os = "macos")]
+pub(crate) use native::{MouseWatch, watch_mouse_moves};
 mod preparing;
 pub(crate) use preparing::{Arrival, PendingCapture};
 mod preview;
@@ -338,7 +340,7 @@ pub(crate) struct Stack {
     preview_esc: Vec<global_hotkey::hotkey::HotKey>,
     /// Space was pressed for this card and its preview is about to open.
     preview_opening: Option<u64>,
-    preview_watch: Option<(native::ClickWatch, Task<()>)>,
+    preview_watch: Option<(native::MouseWatch, Task<()>)>,
     following: bool,
     /// Cards whose ring is an update of their capture's shared link.
     updating_link: std::collections::HashSet<u64>,

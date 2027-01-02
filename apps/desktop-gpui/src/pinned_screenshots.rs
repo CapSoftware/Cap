@@ -47,6 +47,8 @@ mod tint;
 mod shadow_windows;
 #[cfg(target_os = "windows")]
 mod win;
+#[cfg(target_os = "linux")]
+mod x11_pointer;
 
 #[cfg(target_os = "macos")]
 use mac::ShadowWindow;
@@ -146,9 +148,12 @@ const DISPLAY_MARGIN: f32 = 0.9;
 const ZOOM_SCROLL_DOUBLING: f32 = 300.;
 /// A locked pin under the pointer fades to this and lets clicks through.
 const LOCKED_HOVER_OPACITY: f32 = 0.2;
-/// How often a locked pin checks where the pointer is: it receives no mouse
-/// events of its own while clicks go through it.
-const LOCK_POLL: Duration = Duration::from_millis(8);
+/// The shortest time between two looks at where the pointer is, for pins that
+/// receive no mouse events of their own.
+const POINTER_INTERVAL: Duration = Duration::from_millis(8);
+/// The longest time between two: a pointer an app puts elsewhere (some window
+/// managers do, on a change of display) is not reported as moving.
+const POINTER_BACKSTOP: Duration = Duration::from_millis(500);
 /// How long the hover controls wait for the pointer crossing from the pin to
 /// its bar (or back) before fading.
 const LEAVE_GRACE: Duration = Duration::from_millis(150);
@@ -511,6 +516,8 @@ struct Pins {
     hidden: bool,
     /// macOS: the task that hands AppKit's pointer enter/exit events to pins.
     hover_events: bool,
+    /// Follows the pointer for the pins that need it ([`sync_pointer_watch`]).
+    pointer_watch: Option<Task<()>>,
     next_id: u64,
     last_screenshot: Option<PathBuf>,
     settings: Option<PinSettings>,
@@ -737,6 +744,7 @@ pub fn toggle_visibility(cx: &mut App) {
             .ok();
         set_window_visible(handle, !hidden, cx);
     }
+    cx.defer(sync_pointer_watch);
     crate::tray::refresh_menu(cx);
 }
 
@@ -917,6 +925,7 @@ fn mark_locked(id: u64, locked: bool, cx: &mut App) {
     if let Some(entry) = pins(cx).entries.iter_mut().find(|entry| entry.id == id) {
         entry.locked = locked;
     }
+    cx.defer(sync_pointer_watch);
     crate::tray::refresh_menu(cx);
 }
 
@@ -926,7 +935,88 @@ fn forget(id: u64, cx: &mut App) {
     if pins.entries.is_empty() {
         pins.hidden = false;
     }
+    cx.defer(sync_pointer_watch);
     crate::tray::refresh_menu(cx);
+}
+
+/// Keeps one watch on the pointer for all the pins on screen that need it, and
+/// none while no pin does. Its callers defer it: it reads every pin's window,
+/// and one that is mid-update cannot be read.
+fn sync_pointer_watch(cx: &mut App) {
+    use futures_util::future::{Either, select};
+
+    if !any_pin_needs_pointer(cx) {
+        pins(cx).pointer_watch = None;
+        return;
+    }
+    if pins(cx).pointer_watch.is_none() {
+        let (moved, moves) = flume::bounded(1);
+        let mut watch = watch_pointer_moves(moved);
+        let task = cx.spawn(async move |cx| {
+            let mut backstop = cx.background_executor().timer(POINTER_BACKSTOP);
+            loop {
+                // Where nothing reports the moves (Windows, an X server
+                // without raw events), only the timer paces the checks.
+                if watch.is_some() {
+                    let next = select(moves.recv_async(), &mut backstop).await;
+                    if matches!(next, Either::Right(_)) {
+                        backstop = cx.background_executor().timer(POINTER_BACKSTOP);
+                    }
+                    if moves.is_disconnected() {
+                        watch = None;
+                    }
+                }
+                cx.update(check_pointers);
+                cx.background_executor().timer(POINTER_INTERVAL).await;
+            }
+        });
+        pins(cx).pointer_watch = Some(task);
+    }
+    check_pointers(cx);
+}
+
+fn any_pin_needs_pointer(cx: &mut App) -> bool {
+    if pins(cx).hidden {
+        return false;
+    }
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    handles.into_iter().any(|handle| {
+        handle
+            .update(cx, |view, window, _| view.needs_pointer(window))
+            .unwrap_or(false)
+    })
+}
+
+fn check_pointers(cx: &mut App) {
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    for handle in handles {
+        handle
+            .update(cx, |view, window, cx| view.check_pointer(window, cx))
+            .ok();
+    }
+}
+
+/// Sends to `moved` when the pointer moves, wherever it is, for as long as the
+/// returned watch lives. `None` where nothing reports it.
+#[cfg(target_os = "macos")]
+fn watch_pointer_moves(moved: flume::Sender<()>) -> Option<crate::screenshot_card::MouseWatch> {
+    if cfg!(test) {
+        return None;
+    }
+    crate::screenshot_card::watch_mouse_moves(moved)
+}
+
+#[cfg(target_os = "linux")]
+fn watch_pointer_moves(moved: flume::Sender<()>) -> Option<x11_pointer::PointerWatch> {
+    if cfg!(test) {
+        return None;
+    }
+    x11_pointer::watch(moved)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn watch_pointer_moves(_moved: flume::Sender<()>) -> Option<()> {
+    None
 }
 
 /// macOS: one task hands AppKit's enter/exit events to the pin they belong
@@ -1364,6 +1454,13 @@ fn finish_open(
     #[cfg(target_os = "linux")] wayland: WaylandPin,
     cx: &mut App,
 ) {
+    // gpui can pick Wayland where the capture code, which chose how to open the
+    // window, does not.
+    #[cfg(target_os = "linux")]
+    let wayland = match handle.update(cx, |_, window, _| window.wayland_surface().is_some()) {
+        Ok(true) if wayland == WaylandPin::No => WaylandPin::Window,
+        _ => wayland,
+    };
     #[cfg(target_os = "linux")]
     {
         tracing::info!(id, ?wayland, margin = linux_shadow::margin(), "pin window");
@@ -1427,6 +1524,8 @@ fn finish_open(
     if hidden {
         toggle_visibility(cx);
     }
+    // A pin that opens without the keyboard gets no activation change.
+    cx.defer(sync_pointer_watch);
     crate::tray::refresh_menu(cx);
 }
 
@@ -1889,12 +1988,8 @@ pub struct PinView {
     /// margin takes none).
     #[cfg(target_os = "linux")]
     input_size: Option<(f32, f32)>,
-    lock_poll: Option<Task<()>>,
-    /// Follows the pointer while the pin is not the key window, where gpui
-    /// reports no hover.
-    hover_poll: Option<Task<()>>,
-    /// The pin's own window. Polls and the close run through it rather
-    /// than through whichever window an event arrived on.
+    /// The pin's own window. The close runs through it rather than through
+    /// whichever window an event arrived on.
     handle: Option<WindowHandle<PinView>>,
     /// The hover bar above the pin, in its own window.
     bar: Option<WindowHandle<bar::PinBar>>,
@@ -1916,7 +2011,6 @@ pub struct PinView {
     hover_area: Option<mac::HoverArea>,
     #[cfg(target_os = "macos")]
     window_number: isize,
-    hover_polling: bool,
     /// Hover controls, 0 hidden to 1 shown.
     chrome: crate::motion::Tween,
     /// The locked-hover dim, 1 normal to 0.2 under the pointer.
@@ -1960,9 +2054,13 @@ impl PinView {
             release_images(drawn.into_iter().chain([this.png.clone()]).collect(), cx);
         })
         .detach();
-        // The bar follows the pin through drags, zooms and nudges.
-        cx.observe_window_bounds(window, |this: &mut Self, window, cx| this.place_bar(window, cx))
-            .detach();
+        // The bar follows the pin through drags, zooms and nudges, and a pin
+        // that moves can come under a still pointer or leave it.
+        cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
+            this.place_bar(window, cx);
+            this.check_pointer(window, cx);
+        })
+        .detach();
         // Cap's capture overlay sits over pins; their controls stay hidden
         // while it is up, so they never end up in a capture.
         cx.observe_global::<crate::app_windows::AppWindows>(|this: &mut Self, cx| {
@@ -1972,8 +2070,13 @@ impl PinView {
         .detach();
         // Another app being clicked leaves the pin unfocused, and gpui then
         // reports no hover: the pin follows the pointer itself until it is
-        // the key window again.
+        // the key window again. Wayland reports hover with or without focus,
+        // and never where the pointer is.
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if this.on_wayland() {
+                return;
+            }
+            cx.defer(sync_pointer_watch);
             if window.is_window_active() {
                 let inside = pointer_inside(window);
                 if !this.locked && inside != this.hovered {
@@ -1981,8 +2084,6 @@ impl PinView {
                     this.sync_transitions(cx);
                     cx.notify();
                 }
-            } else {
-                this.follow_pointer_while_inactive(window, cx);
             }
         })
         .detach();
@@ -2023,9 +2124,6 @@ impl PinView {
             wayland_hidden: false,
             #[cfg(target_os = "linux")]
             input_size: None,
-            lock_poll: None,
-            hover_poll: None,
-            hover_polling: false,
             handle: None,
             bar: None,
             bar_width: bar::BAR_START_WIDTH,
@@ -2347,7 +2445,6 @@ impl PinView {
             return;
         }
         self.closing = true;
-        self.lock_poll = None;
         let id = self.id;
         let bar = self.take_bar_popup();
         // Its menu goes before the pin does.
@@ -2602,34 +2699,12 @@ impl PinView {
         self.locked_hover = locked && pointer_on_pin;
         self.dim_armed = !pointer_on_pin;
         let id = self.id;
-        if locked {
-            // The first poll turns click-through on and fades the pin while
-            // the pointer is over it.
-            let own = self.handle;
-            self.lock_poll = Some(cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(LOCK_POLL).await;
-                    let polling = match own {
-                        Some(own) => own
-                            .update(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
-                            .unwrap_or(false),
-                        None => this
-                            .update_in(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
-                            .unwrap_or(false),
-                    };
-                    if !polling {
-                        break;
-                    }
-                }
-            }));
-        } else {
-            self.lock_poll = None;
+        if !locked {
             self.apply_click_through(false, window, cx);
             // gpui reports hover only when it changes, and turning
             // Click-through off can leave the pointer on the pin: show the
             // controls without waiting for it to leave and come back.
             self.hovered = pointer_on_pin;
-            self.follow_pointer_while_inactive(window, cx);
         }
         self.sync_transitions(cx);
         cx.defer(move |cx| mark_locked(id, locked, cx));
@@ -2991,32 +3066,35 @@ impl PinView {
         .detach();
     }
 
-    fn follow_pointer_while_inactive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // macOS has the tracking area: no polling while the pin sits idle.
-        if cfg!(target_os = "macos") && self.hover_area_attached() {
+    /// Whether nothing tells this pin where the pointer is: clicks go through
+    /// it, or another window has the keyboard and gpui reports no hover. The
+    /// macOS tracking area and Wayland both do report it.
+    fn needs_pointer(&self, window: &Window) -> bool {
+        !self.closing
+            && !self.on_wayland()
+            && (self.locked || !(self.hover_area_attached() || window.is_window_active()))
+    }
+
+    fn on_wayland(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.wayland != WaylandPin::No
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    fn check_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if pins(cx).hidden || !self.needs_pointer(window) {
             return;
         }
-        if self.hover_polling || self.locked || self.closing || window.is_window_active() {
-            return;
+        if self.locked {
+            self.check_locked_pointer(window, cx);
+        } else {
+            self.check_hover(window, cx);
         }
-        self.hover_polling = true;
-        let own = self.handle;
-        self.hover_poll = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(LOCK_POLL).await;
-                let polling = match own {
-                    Some(own) => own
-                        .update(cx, |this, window, cx| this.poll_hover(window, cx))
-                        .unwrap_or(false),
-                    None => this
-                        .update_in(cx, |this, window, cx| this.poll_hover(window, cx))
-                        .unwrap_or(false),
-                };
-                if !polling {
-                    break;
-                }
-            }
-        }));
     }
 
     fn hover_area_attached(&self) -> bool {
@@ -3030,12 +3108,8 @@ impl PinView {
         }
     }
 
-    fn poll_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.locked || self.closing || window.is_window_active() {
-            self.hover_polling = false;
-            return false;
-        }
-        let inside = !pins(cx).hidden && pointer_inside(window);
+    fn check_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = pointer_inside(window);
         if inside != self.hovered {
             self.hovered = inside;
             if !inside {
@@ -3044,21 +3118,12 @@ impl PinView {
             self.sync_transitions(cx);
             cx.notify();
         }
-        true
     }
 
     /// A locked pin under the pointer fades and lets every click through.
-    fn poll_locked_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.locked {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        if window.wayland_surface().is_some() {
-            self.poll_locked_wayland(window, cx);
-            return true;
-        }
+    fn check_locked_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pointer) = global_pointer(window) else {
-            return true;
+            return;
         };
         let bounds = global_bounds(window);
         let local = (
@@ -3066,35 +3131,36 @@ impl PinView {
             pointer.1 - f32::from(bounds.origin.y),
         );
         let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let inside = !pins_hidden(cx)
-            && local.0 >= 0.
-            && local.1 >= 0.
-            && local.0 < size.0
-            && local.1 < size.1;
-        if inside != self.locked_hover {
-            self.locked_hover = inside;
-            if !inside {
-                self.dim_armed = true;
-                self.pointer_left(window, cx);
-            }
-            self.sync_transitions(cx);
-            cx.notify();
-        }
+        let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
+        self.set_locked_hover(inside, window, cx);
         // The pin itself has no buttons: its bar, outside it, turns
         // Click-through off again.
         self.apply_click_through(true, window, cx);
-        true
+    }
+
+    fn set_locked_hover(&mut self, inside: bool, window: &Window, cx: &mut Context<Self>) {
+        // Hiding the pins clears the hover, so a pointer that left meanwhile
+        // shows up here as no change.
+        self.dim_armed |= !inside;
+        if inside == self.locked_hover {
+            return;
+        }
+        self.locked_hover = inside;
+        if !inside {
+            self.pointer_left(window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
     }
 
     #[cfg(target_os = "linux")]
     fn set_wayland_hidden(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.wayland_hidden = hidden;
+        // The next frame of a locked pin gives its buttons their input again.
+        self.wayland_lock_size = None;
         if hidden {
             crate::linux_input::set_click_through(window, true);
-        } else if self.locked {
-            // The next poll gives the buttons their input again.
-            self.wayland_lock_size = None;
-        } else {
+        } else if !self.locked {
             self.click_through = false;
             crate::linux_input::set_click_through(window, false);
             self.input_size = None;
@@ -3131,12 +3197,12 @@ impl PinView {
     /// the locked pin takes input on its two buttons only, where it shows them
     /// while the pointer is on one; every other click goes through it.
     #[cfg(target_os = "linux")]
-    fn poll_locked_wayland(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_locked_wayland(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The image, inside its shadow's margin.
         let margin = linux_shadow::margin();
         let image = linux_shadow::image_size(window.bounds().size, margin);
         let size = (f32::from(image.width), f32::from(image.height));
-        if !self.wayland_hidden && self.wayland_lock_size != Some(size) {
+        if self.wayland_lock_size != Some(size) {
             self.wayland_lock_size = Some(size);
             self.click_through = true;
             let buttons = controls_fit(size).buttons.then(|| {
@@ -3166,15 +3232,7 @@ impl PinView {
             let own = window.window_handle();
             cx.defer(move |cx| crate::linux_input::look_again_under_pointer(own, cx));
         }
-        let inside = window.is_window_hovered();
-        if inside != self.locked_hover {
-            self.locked_hover = inside;
-            if !inside {
-                self.dim_armed = true;
-            }
-            self.sync_transitions(cx);
-            cx.notify();
-        }
+        self.set_locked_hover(window.is_window_hovered(), window, cx);
     }
 
     fn apply_click_through(&mut self, through: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3712,6 +3770,12 @@ async fn choose_save_path(
 
 impl Render for PinView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // gpui draws the window again whenever the pointer enters or leaves it
+        // and whenever its size changes, which is all a locked pin follows.
+        #[cfg(target_os = "linux")]
+        if self.locked && !self.closing && !self.wayland_hidden && self.on_wayland() {
+            self.sync_locked_wayland(window, cx);
+        }
         let radius = if self.settings.rounded_corners {
             px(CORNER_RADIUS)
         } else {
