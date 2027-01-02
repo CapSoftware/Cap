@@ -89,21 +89,52 @@ pub fn describe_line(line: &[u8]) -> (u64, Profile, bool) {
 }
 
 pub fn profile_error(prev: &[Profile], cur: &[Profile], step: usize) -> f32 {
+    let step = step.max(1);
+    let len = prev.len().min(cur.len());
+    if len == 0 {
+        return f32::MAX;
+    }
+    let lines = len.div_ceil(step);
+    let total = profile_distance(prev, cur, step, lines);
+    total as f32 / (lines as f32 * PROFILE_BINS as f32)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn profile_distance(prev: &[Profile], cur: &[Profile], step: usize, lines: usize) -> u64 {
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let mut acc = _mm_setzero_si128();
+        let mut i = 0;
+        for _ in 0..lines {
+            let a = prev[i].as_ptr();
+            let b = cur[i].as_ptr();
+            let low = _mm_sad_epu8(_mm_loadu_si128(a.cast()), _mm_loadu_si128(b.cast()));
+            let high = _mm_sad_epu8(
+                _mm_loadu_si128(a.add(16).cast()),
+                _mm_loadu_si128(b.add(16).cast()),
+            );
+            acc = _mm_add_epi64(acc, _mm_add_epi64(low, high));
+            i += step;
+        }
+        _mm_cvtsi128_si64(_mm_add_epi64(acc, _mm_srli_si128::<8>(acc))) as u64
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn profile_distance(prev: &[Profile], cur: &[Profile], step: usize, lines: usize) -> u64 {
     let mut total = 0u64;
-    let mut lines = 0u64;
-    for (a, b) in prev.iter().zip(cur).step_by(step.max(1)) {
-        let row_diff: u16 = a
+    let mut i = 0;
+    for _ in 0..lines {
+        let row_diff: u16 = prev[i]
             .iter()
-            .zip(b)
+            .zip(&cur[i])
             .map(|(&x, &y)| u16::from(x.abs_diff(y)))
             .sum();
         total += u64::from(row_diff);
-        lines += 1;
+        i += step;
     }
-    if lines == 0 {
-        return f32::MAX;
-    }
-    total as f32 / (lines as f32 * PROFILE_BINS as f32)
+    total
 }
 
 pub fn hash_line(line: &[u8]) -> u64 {
@@ -158,6 +189,29 @@ fn profile_line(line: &[u8]) -> [u8; PROFILE_BINS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_scores_match_scalar_distances() {
+        let rows: Vec<Profile> = (0..137)
+            .map(|i| std::array::from_fn(|j| (i * 71 + j * 13 + i * j) as u8))
+            .collect();
+        assert_eq!(profile_error(&[], &rows, 1), f32::MAX);
+        assert_eq!(profile_error(&[[0; 32]], &[[255; 32]], 1), 255.0);
+        for step in [0, 1, 2, 7, 64, 150] {
+            let mut total = 0u64;
+            let mut count = 0;
+            for (a, b) in rows.iter().zip(&rows[3..]).step_by(step.max(1)) {
+                for (&x, &y) in a.iter().zip(b) {
+                    total += u64::from(x.abs_diff(y));
+                    count += 1;
+                }
+            }
+            assert_eq!(
+                profile_error(&rows, &rows[3..], step),
+                total as f32 / count as f32
+            );
+        }
+    }
 
     #[test]
     fn transposes_rgb_and_rgba_across_partial_blocks() {
