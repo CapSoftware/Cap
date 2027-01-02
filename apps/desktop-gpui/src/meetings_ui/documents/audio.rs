@@ -267,9 +267,13 @@ impl WavWriter {
     }
 
     fn samples(&mut self, samples: &[f32]) -> std::io::Result<()> {
-        for sample in samples {
-            let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
-            self.file.write_all(&value.to_le_bytes())?;
+        let mut bytes = [[0u8; 2]; 1024];
+        for chunk in samples.chunks(bytes.len()) {
+            for (pair, sample) in bytes.iter_mut().zip(chunk) {
+                let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+                *pair = value.to_le_bytes();
+            }
+            self.file.write_all(bytes[..chunk.len()].as_flattened())?;
         }
         self.samples += samples.len() as u64;
         Ok(())
@@ -463,5 +467,55 @@ mod tests {
         assert_eq!(written, output);
         let exported = std::fs::metadata(&output).unwrap().len();
         assert!(exported > 100_000, "exported only {exported} bytes");
+    }
+}
+
+#[cfg(test)]
+mod meeting_pcm {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    #[test]
+    fn partial_writes_keep_exact_samples_and_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part.wav");
+        let mut writer = WavWriter::create(&path).unwrap();
+        let data: Vec<_> = [-1.5f32, -0.5, 0., 0.5, 1.5, f32::NAN]
+            .into_iter()
+            .cycle()
+            .take(2055)
+            .collect();
+        writer.samples(&[]).unwrap();
+        writer.samples(&data[..3]).unwrap();
+        writer.samples(&data[3..]).unwrap();
+        writer.finish().unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(&bytes[..44], &WavWriter::header(data.len() as u64));
+        let expected: Vec<_> = data
+            .iter()
+            .flat_map(|v| ((v.clamp(-1., 1.) * 32767.).round() as i16).to_le_bytes())
+            .collect();
+        assert_eq!(bytes[44..], expected);
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_meeting_pcm() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.wav");
+        let data: Vec<_> = (0..960).map(|i| (i as f32 * 0.07).sin()).collect();
+        let mut writer = WavWriter::create(&path).unwrap();
+        let mut timings = [std::time::Duration::ZERO; 15];
+        for elapsed in &mut timings {
+            let start = Instant::now();
+            for _ in 0..1000 {
+                writer.samples(black_box(&data)).unwrap();
+            }
+            *elapsed = start.elapsed();
+        }
+        timings.sort_unstable();
+        eprintln!("{:?}", timings[7] / 1000);
+        writer.finish().unwrap();
     }
 }
