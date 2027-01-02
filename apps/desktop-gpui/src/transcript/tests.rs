@@ -3155,7 +3155,10 @@ fn cleanup_cache_matches_fresh_reference_across_mutations(cx: &mut gpui::TestApp
     assert!(state.refresh(&project, &durations));
     assert_ne!(state.model_revision, model_before);
     assert_ne!(state.ignored_revision, ignored_before);
-    assert!(state.cleanup.ignored.is_empty());
+    assert_eq!(
+        state.cleanup.ignored,
+        std::collections::HashSet::from([ignored_start])
+    );
     fillers_computes += 1;
     plan_computes += 1;
     check(&state, fillers_computes, plan_computes);
@@ -3499,4 +3502,135 @@ fn bench_cleanup_render_many_cuts() {
         fresh_clicks / clicks as u32,
         cached_clicks / clicks as u32
     );
+}
+
+#[gpui::test]
+fn kept_fillers_stay_kept_through_other_edits(cx: &mut gpui::TestAppContext) {
+    use super::TranscriptState;
+
+    let words = [
+        ("We", 1.0, 1.3),
+        ("um,", 1.5, 1.8),
+        ("sorted.", 1.9, 2.2),
+        ("Click", 2.3, 2.4),
+        ("um,", 2.5, 2.7),
+        ("toggle.", 7.8, 8.2),
+    ];
+    let durations = [10.0];
+    let mut project = project(&words, &durations);
+    let mut state = cx.update(|cx| TranscriptState::new(cx.focus_handle()));
+    state.open = true;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    let live = |state: &TranscriptState| {
+        let doc = state.doc.clone().unwrap();
+        state
+            .live_fillers()
+            .iter()
+            .map(|(_, filler)| {
+                let word = &doc.words[filler.words.start];
+                (word.text.clone(), word.start)
+            })
+            .collect::<Vec<_>>()
+    };
+    let um = |start: f64| ("um,".to_string(), start);
+    assert_eq!(live(&state), [um(1.5), um(2.5)]);
+    let first = state.doc.as_ref().unwrap().fillers[0].words.start;
+    state.ignore_filler(first);
+    assert_eq!(live(&state), [um(2.5)]);
+
+    // A word added before the kept filler moves its index; a spelling fix
+    // after it changes only the text.
+    let mut edited = vec![("Today", 0.5, 0.8)];
+    edited.extend_from_slice(&words[..5]);
+    edited.push(("toggled.", 7.8, 8.2));
+    project.captions = Some(captions(&edited));
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(live(&state), [um(2.5)]);
+
+    // Refined timings move every word a little.
+    let retimed: Vec<(&str, f64, f64)> = edited
+        .iter()
+        .map(|&(text, start, end)| (text, start + 0.25, end + 0.25))
+        .collect();
+    project.captions = Some(captions(&retimed));
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(live(&state), [um(2.75)]);
+    project.captions = Some(captions(&edited));
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(live(&state), [um(2.5)]);
+
+    // A kept filler that is itself rewritten is a new row, and its Keep
+    // does not move to the other filler nearby.
+    edited[2] = ("erm,", 1.5, 1.8);
+    project.captions = Some(captions(&edited));
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(live(&state), [("erm,".to_string(), 1.5), um(2.5)]);
+    assert!(state.cleanup.ignored.is_empty());
+}
+
+#[test]
+fn transcript_words_follow_their_own_time_through_edits() {
+    let doc = |words: &[(&str, f64)]| {
+        let words: Vec<(&str, f64, f64)> = words
+            .iter()
+            .map(|&(text, start)| (text, start, start + 0.3))
+            .collect();
+        TranscriptDoc::build(&captions(&words))
+    };
+    let follow = |old: &[(&str, f64)], new: &[(&str, f64)], word: usize| {
+        super::unedited_words(&doc(old), &doc(new))(word)
+    };
+
+    // The first of two equal fillers deleted: the second keeps its place.
+    let old = [("We", 0.0), ("um,", 0.5), ("um,", 1.0), ("continue.", 1.5)];
+    let new = [("We", 0.0), ("um,", 1.0), ("continue.", 1.5)];
+    assert_eq!(follow(&old, &new, 2), Some(1));
+    assert_eq!(follow(&old, &new, 1), None);
+
+    // Words reordered around a filler that kept its time.
+    let old = [
+        ("we", 0.0),
+        ("should", 0.5),
+        ("um,", 1.0),
+        ("go", 1.5),
+        ("now", 2.0),
+    ];
+    let new = [
+        ("go", 0.0),
+        ("now", 0.5),
+        ("um,", 1.0),
+        ("we", 1.5),
+        ("should", 2.0),
+    ];
+    assert_eq!(follow(&old, &new, 2), Some(2));
+
+    // Regenerated captions minutes away share no words.
+    let old = [("we", 0.0), ("um,", 0.5), ("sorted.", 1.0)];
+    let new = [("click", 120.0), ("um,", 120.5), ("toggle.", 121.0)];
+    assert_eq!(follow(&old, &new, 1), None);
+
+    // A rewritten filler does not take over another one.
+    let old = [
+        ("We", 0.0),
+        ("um,", 0.5),
+        ("sorted", 1.0),
+        ("Click", 1.5),
+        ("um,", 2.0),
+        ("toggle.", 2.5),
+    ];
+    let new = [
+        ("We", 0.0),
+        ("erm,", 0.5),
+        ("X", 1.0),
+        ("Y", 1.5),
+        ("um,", 2.0),
+        ("Z.", 2.5),
+    ];
+    assert_eq!(follow(&old, &new, 1), None);
+    assert_eq!(follow(&old, &new, 4), Some(4));
 }
