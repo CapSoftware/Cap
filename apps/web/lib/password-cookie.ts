@@ -60,8 +60,10 @@ export async function setVerifiedPasswordCookie(passwordHash: string) {
 		await encrypt(JSON.stringify(hashes.slice(-MAX_VERIFIED_HASHES))),
 		{
 			httpOnly: true,
-			secure: process.env.NODE_ENV === "production",
-			sameSite: "lax",
+			// SameSite=None so a password entered in an /embed iframe on another
+			// site is stored and sent back; browsers drop Lax cookies set there.
+			secure: true,
+			sameSite: "none",
 			path: "/",
 		},
 	);
