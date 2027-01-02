@@ -43,14 +43,12 @@ pub(super) struct Passage {
     playable: Range<u64>,
 }
 
-pub(super) fn passages(transcript: &Transcript, hidden: &HashSet<String>) -> Vec<Passage> {
+pub(super) fn passages(transcript: Transcript, hidden: &HashSet<String>) -> Vec<Passage> {
     let mut passages: Vec<Passage> = Vec::new();
     let mut tracks: HashMap<Source, (u64, Vec<usize>)> = HashMap::new();
-    for u in transcript.utterances() {
+    for (u, left_out) in transcript.into_utterances_with_exclusions() {
         let (after, pending) = tracks.entry(u.source).or_default();
-        if hidden.contains(&u.id)
-            || transcript.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
-        {
+        if hidden.contains(&u.id) || left_out {
             // Removing a line can make the lines on either side look adjacent.
             // Keep its audio out of both paired excerpts and their padding.
             for index in pending.drain(..) {
@@ -64,9 +62,9 @@ pub(super) fn passages(transcript: &Transcript, hidden: &HashSet<String>) -> Vec
         }
         pending.push(passages.len());
         passages.push(Passage {
-            id: u.id.clone(),
-            text: u.text.clone(),
-            words: u.words.clone(),
+            id: u.id,
+            text: u.text,
+            words: u.words,
             playable: *after..u64::MAX,
             time: Excerpt {
                 source: u.source,
@@ -579,7 +577,7 @@ mod tests {
         for line in lines {
             assert!(transcript.upsert(line));
         }
-        passages(&transcript, &HashSet::new())
+        passages(transcript, &HashSet::new())
     }
 
     #[test]
@@ -945,9 +943,32 @@ mod tests {
         partial.is_final = false;
         assert!(transcript.upsert(partial));
         assert!(transcript.upsert(line("b", CLAIM)));
-        assert!(passages(&transcript, &HashSet::from(["b".into()])).is_empty());
+        assert!(passages(transcript.clone(), &HashSet::from(["b".into()])).is_empty());
         transcript.choose_voice(Voice::Source(Source::System), Some(true));
-        assert!(passages(&transcript, &HashSet::new()).is_empty());
+        assert!(passages(transcript, &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn a_name_can_restore_one_line_without_restoring_the_rest_of_the_track() {
+        let mut transcript = Transcript::new();
+        let mut before = line("before", "Private");
+        before.end_ms = 11_000;
+        let mut speech = line("speech", CLAIM);
+        speech.speaker = Some("Guest".into());
+        speech.start_ms = 11_100;
+        speech.end_ms = 14_900;
+        let mut after = line("after", "Private");
+        after.start_ms = 15_000;
+        for turn in [before, speech, after] {
+            assert!(transcript.upsert(turn));
+        }
+        transcript.choose_voice(Voice::Source(Source::System), Some(true));
+        transcript.choose_voice(Voice::Named("Guest".into()), Some(false));
+
+        let lines = passages(transcript, &HashSet::new());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].id, "speech");
+        assert_eq!(lines[0].playable, 11_000..15_000);
     }
 
     #[test]
@@ -967,9 +988,9 @@ mod tests {
         let point = "Conference budget launch video contract signature";
         let parts = [part(Source::System)];
         let hidden = HashSet::from(["b".into()]);
-        assert!(matches(&[point], &passages(&transcript, &hidden), &parts)[0].is_none());
+        assert!(matches(&[point], &passages(transcript.clone(), &hidden), &parts)[0].is_none());
         transcript.choose_voice(Voice::Named("Guest".into()), Some(true));
-        assert!(matches(&[point], &passages(&transcript, &HashSet::new()), &parts)[0].is_none());
+        assert!(matches(&[point], &passages(transcript, &HashSet::new()), &parts)[0].is_none());
     }
 
     #[test]
@@ -986,7 +1007,7 @@ mod tests {
             assert!(transcript.upsert(turn));
         }
         let hidden = HashSet::from(["before".into(), "after".into()]);
-        let lines = passages(&transcript, &hidden);
+        let lines = passages(transcript.clone(), &hidden);
         let hit = matches(&[CLAIM], &lines, &[part(Source::System)])
             .pop()
             .flatten()
@@ -999,7 +1020,7 @@ mod tests {
         assert!(
             matches(
                 &[CLAIM],
-                &passages(&transcript, &hidden),
+                &passages(transcript.clone(), &hidden),
                 &[part(Source::System)]
             )[0]
             .is_none()
@@ -1009,7 +1030,7 @@ mod tests {
         assert!(
             matches(
                 &[CLAIM],
-                &passages(&transcript, &hidden),
+                &passages(transcript, &hidden),
                 &[part(Source::System)]
             )[0]
             .is_some()
