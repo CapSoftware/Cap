@@ -388,3 +388,51 @@ fn near_tied_model_output_never_moves_an_established_speaker() {
     assert_eq!(stats.relabelled_ms, 0);
     assert_eq!(p.segments[2].spans, spans);
 }
+
+#[test]
+fn heard_with_call_matches_nested_scan_with_overlapping_and_unsorted_spans() {
+    let p = pass(
+        vec![
+            seg(Track::System, 1, vec![span(4_000, 5_000, 2), span(0, 500, 2)]),
+            seg(Track::System, 2, vec![span(200, 1_500, 2), span(4_200, 4_600, 2)]),
+            seg(
+                Track::Mic,
+                3,
+                vec![span(4_500, 6_500, 1), span(100, 5_500, 1), span(200, 400, 1)],
+            ),
+            seg(Track::Mic, 4, vec![span(2_000, 3_000, 1), span(100, 600, 1)]),
+        ],
+        Some(1),
+    );
+    let mut call: Vec<(u64, u64)> = p
+        .segments
+        .iter()
+        .filter(|s| s.track == Track::System)
+        .flat_map(|s| s.spans.iter())
+        .map(|s| (s.start_ms.saturating_sub(CALL_SLACK_MS), s.end_ms + CALL_SLACK_MS))
+        .collect();
+    call.sort_unstable();
+    let (mut covered, mut total) = (0u64, 0u64);
+    for sp in p
+        .segments
+        .iter()
+        .filter(|s| s.track == Track::Mic)
+        .flat_map(|s| s.spans.iter())
+    {
+        total += sp.end_ms - sp.start_ms;
+        let mut until = sp.start_ms;
+        for &(a, b) in &call {
+            if a >= sp.end_ms {
+                break;
+            }
+            let from = a.max(until);
+            let to = b.min(sp.end_ms);
+            if to > from {
+                covered += to - from;
+                until = to;
+            }
+        }
+    }
+    let expected = covered as f64 / total as f64;
+    assert_eq!(heard_with_call(&p, SpeakerId(1)).to_bits(), expected.to_bits());
+}

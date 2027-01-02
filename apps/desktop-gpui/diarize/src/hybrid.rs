@@ -325,31 +325,47 @@ fn heard_with_call(pass: &FinalPass, id: SpeakerId) -> f64 {
         .map(|s| {
             (
                 s.start_ms.saturating_sub(CALL_SLACK_MS),
-                s.end_ms + CALL_SLACK_MS,
+                s.end_ms.saturating_add(CALL_SLACK_MS),
             )
         })
         .collect();
     call.sort_unstable();
-    let (mut covered, mut total) = (0u64, 0u64);
-    for sp in pass
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(call.len());
+    for (a, b) in call {
+        match merged.last_mut() {
+            Some((_, last_b)) if a <= *last_b => *last_b = (*last_b).max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    let mut mic: Vec<(u64, u64)> = pass
         .segments
         .iter()
         .filter(|s| s.track == Track::Mic)
         .flat_map(|s| s.spans.iter())
         .filter(|s| !s.echo && s.speaker == id && s.end_ms > s.start_ms)
-    {
-        total += sp.end_ms - sp.start_ms;
-        let mut until = sp.start_ms;
-        for &(a, b) in &call {
-            if a >= sp.end_ms {
-                break;
-            }
-            let from = a.max(until);
-            let to = b.min(sp.end_ms);
+        .map(|s| (s.start_ms, s.end_ms))
+        .collect();
+    mic.sort_unstable();
+    let (mut covered, mut total) = (0u64, 0u64);
+    let mut ci = 0usize;
+    for (start_ms, end_ms) in mic {
+        total += end_ms - start_ms;
+        while ci < merged.len() && merged[ci].1 <= start_ms {
+            ci += 1;
+        }
+        let mut j = ci;
+        let mut until = start_ms;
+        while j < merged.len() && merged[j].0 < end_ms {
+            let from = merged[j].0.max(until);
+            let to = merged[j].1.min(end_ms);
             if to > from {
                 covered += to - from;
                 until = to;
             }
+            if merged[j].1 >= end_ms {
+                break;
+            }
+            j += 1;
         }
     }
     if total == 0 {
