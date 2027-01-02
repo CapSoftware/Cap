@@ -38,7 +38,12 @@ import {
 	type VideoTask,
 	type WorkItem,
 } from "./protocol";
-import { acceptOnce, completeUpload, reservePartRange } from "./recovery";
+import {
+	acceptOnce,
+	completeUpload,
+	PART_RANGES,
+	reservePartRange,
+} from "./recovery";
 import { mediaS3ConfigFromEnv, S3, s3ConfigFromEnv } from "./s3";
 import { pickQueued as pickQueuedTask } from "./scheduler";
 import {
@@ -1395,7 +1400,7 @@ async function resumeJournal() {
 						heldUntil: done ? undefined : Date.now() + RESUME_HOLD_MS,
 					};
 					job.tasks.set(task.taskId, state);
-					if (!done) queue.push(state);
+					if (!done && !duplicateOf) queue.push(state);
 				}
 				if ((task.attempt ?? 0) >= state.attempts) {
 					state.attempts = task.attempt ?? 0;
@@ -1546,8 +1551,17 @@ function retireTask(state: TaskState) {
 /** Put a task back in the queue, at most once. */
 function requeue(state: TaskState, reason: string) {
 	const job = jobs.get(state.task.jobId);
-	if (!job || job.status !== "rendering" || taskAccepted(job, state.task)) {
+	if (
+		!job ||
+		job.status !== "rendering" ||
+		state.duplicateOf ||
+		taskAccepted(job, state.task)
+	) {
 		retireTask(state);
+		if (job && state.duplicateOf) {
+			const original = job.tasks.get(state.duplicateOf);
+			if (original) original.duplicated = false;
+		}
 		return;
 	}
 	console.warn(`requeue ${state.task.taskId}: ${reason}`);
@@ -1816,13 +1830,16 @@ function straggler(): TaskState | undefined {
 			if (frames > 0)
 				rates.push(frames / Math.max(1, state.progress?.elapsedMs ?? 1));
 		}
-		if (rates.length < 3) continue;
 		rates.sort((a, b) => a - b);
-		const typicalRate = rates[Math.floor(rates.length / 2)] ?? 0;
-		if (typicalRate <= 0) continue;
+		const typicalRate =
+			rates.length < 3 ? 0 : (rates[Math.floor(rates.length / 2)] ?? 0);
 		for (const state of job.tasks.values()) {
+			const chunk =
+				state.task.kind === "video" ? job.chunks[state.task.chunk] : undefined;
 			if (
 				state.task.kind !== "video" ||
+				!chunk ||
+				chunk.dispatches >= PART_RANGES - 1 ||
 				state.dispatching ||
 				state.state !== "running" ||
 				state.duplicated ||
@@ -1836,15 +1853,26 @@ function straggler(): TaskState | undefined {
 			const elapsed =
 				state.progress?.elapsedMs ?? now() - (state.startedAt ?? now());
 			const frames = state.progress?.frames ?? 0;
-			const expected = total / typicalRate + 2500;
 			// Engines report frames several times a second. A copy part-way
 			// through whose count stopped is hung: projecting from its average
 			// rate hedged one frozen near its end only when the engine watchdog
 			// fired, 30 s later.
-			const frozen =
-				frames > 0 &&
+			const stalled =
 				frames < total &&
 				now() - (state.progress?.advancedAt ?? now()) > FROZEN_MS;
+			if (typicalRate <= 0) {
+				// A restart drops the timings. A frozen chunk that had a hedge and
+				// lost it needs no timings to be worth another.
+				if (
+					stalled &&
+					(state.progress?.total ?? 0) > 0 &&
+					job.tasks.has(`${state.task.taskId}:dup`)
+				)
+					best = { state, gain: Number.POSITIVE_INFINITY };
+				continue;
+			}
+			const frozen = frames > 0 && stalled;
+			const expected = total / typicalRate + 2500;
 			// A copy with no frames long past its expected time is stuck (not
 			// merely slow): its remaining time is unknown, so always hedge it.
 			const remaining = frozen
@@ -1864,11 +1892,13 @@ function straggler(): TaskState | undefined {
 	const job = jobs.get(best.state.task.jobId);
 	if (!job) return undefined;
 	const original = best.state.task;
-	const task: VideoTask = { ...original, taskId: `${original.taskId}:dup` };
+	const taskId = `${original.taskId}:dup`;
+	const previous = job.tasks.get(taskId);
+	const task: VideoTask = { ...original, taskId };
 	const state: TaskState = {
 		task,
 		state: "queued",
-		attempts: 0,
+		attempts: previous?.attempts ?? 0,
 		duplicateOf: best.state.task.taskId,
 	};
 	job.tasks.set(task.taskId, state);
@@ -1945,6 +1975,17 @@ setInterval(() => {
 			continue;
 		}
 		for (const state of job.tasks.values()) {
+			if (
+				state.duplicateOf &&
+				state.state === "queued" &&
+				state.heldUntil !== undefined &&
+				state.heldUntil <= Date.now()
+			) {
+				retireTask(state);
+				const original = job.tasks.get(state.duplicateOf);
+				if (original) original.duplicated = false;
+				continue;
+			}
 			if (
 				state.state !== "running" ||
 				state.dispatching ||
@@ -2883,12 +2924,16 @@ Bun.serve({
 				if (entry.phase === "reserved") continue;
 				if (state.task.kind === "video") {
 					const advanced = entry.frames > (state.progress?.frames ?? 0);
+					const startedRendering =
+						entry.total > 0 && state.progress?.total === 0;
 					if (advanced && job) job.t.lastProgress = now();
 					state.progress = {
 						...entry,
 						at: now(),
 						advancedAt:
-							advanced || !state.progress ? now() : state.progress.advancedAt,
+							advanced || startedRendering || !state.progress
+								? now()
+								: state.progress.advancedAt,
 					};
 				}
 			}
