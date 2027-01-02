@@ -57,6 +57,7 @@ mod editor_timeline;
 mod editor_voice_eq;
 mod editor_window;
 mod encoder_recovery;
+mod failure_points;
 mod feeds;
 mod focus_border;
 mod foreign_window;
@@ -526,6 +527,7 @@ fn main() {
     }
 
     single_instance::acquire();
+    failure_points::configure();
     #[cfg(target_os = "linux")]
     {
         app_sounds::prepare_output();
