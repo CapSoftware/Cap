@@ -1220,6 +1220,16 @@ pub struct RenderSegment {
     pub render_display: bool,
 }
 
+#[cfg(target_os = "macos")]
+fn can_release_previous_clip(project: &ProjectConfiguration) -> bool {
+    project.timeline.as_ref().is_some_and(|timeline| {
+        timeline.transitions.is_empty()
+            && timeline
+                .segments
+                .is_sorted_by_key(|segment| segment.recording_clip)
+    })
+}
+
 pub fn timeline_tail_clip(project: &ProjectConfiguration, time: f64) -> Option<usize> {
     let timeline = project.timeline.as_ref()?;
     (time >= timeline.video_duration() && time < timeline.duration()).then(|| {
@@ -2171,6 +2181,11 @@ pub async fn render_video_to_channel_nv12(
     let mut channel_frames_sent = 0u32;
     let mut stopped_after_frame_limit = false;
 
+    #[cfg(target_os = "macos")]
+    let release_previous_clip = render_segments.len() > 1 && can_release_previous_clip(project);
+    #[cfg(target_os = "macos")]
+    let mut previous_clip = None::<usize>;
+
     let mut record_first_frame_nv12_phases = startup_breakdown_ms.is_some();
 
     loop {
@@ -2214,6 +2229,18 @@ pub async fn render_video_to_channel_nv12(
                 available: render_segments.len(),
             },
         )?;
+        #[cfg(target_os = "macos")]
+        if release_previous_clip
+            && let Some(previous) = previous_clip.replace(segment_clip_index)
+            && previous != segment_clip_index
+        {
+            let decoders = &render_segments[previous].decoders;
+            decoders.screen.release_when_idle();
+            if let Some(camera) = &decoders.camera {
+                camera.release_when_idle();
+            }
+        }
+
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
 
         let zoom_pre_start = Instant::now();
@@ -7634,6 +7661,36 @@ pub struct FrameRenderStageTimings {
 mod style_image_tests {
     use super::*;
     use cap_project::{BackgroundSource, ImageSegment, StyleOverrides, StyleSegment};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn export_only_releases_readers_when_finished_with_the_clip() {
+        let mut project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": [
+                        { "recordingSegment": 0, "start": 0.0, "end": 1.0, "timescale": 1.0 },
+                        { "recordingSegment": 0, "start": 2.0, "end": 3.0, "timescale": 1.0 },
+                        { "recordingSegment": 1, "start": 0.0, "end": 1.0, "timescale": 1.0 }
+                    ],
+                    "zoomSegments": []
+                }))
+                .expect("timeline"),
+            ),
+            ..Default::default()
+        };
+        assert!(can_release_previous_clip(&project));
+        project.timeline.as_mut().unwrap().segments.swap(1, 2);
+        assert!(!can_release_previous_clip(&project));
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments.swap(1, 2);
+        timeline.transitions.push(cap_project::ClipTransition {
+            segment_index: 2,
+            kind: cap_project::ClipTransitionType::CrossFade,
+            duration: 0.25,
+        });
+        assert!(!can_release_previous_clip(&project));
+    }
 
     #[test]
     fn timeline_tail_starts_after_holds_and_stops_at_the_last_overlay() {
