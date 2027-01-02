@@ -10,6 +10,7 @@ import { encodeGif } from "@/lib/encode-gif";
 import {
 	convertGifToMp4,
 	convertMp4ToMov,
+	convertMp4ToMp3,
 	convertMp4ToWebm,
 	convertVideoToMp4,
 	isConversionCancelled,
@@ -432,7 +433,7 @@ export const MediaFormatConverter = ({
 			console.log(`Input file: ${file.name}, size: ${file.size} bytes`);
 
 			if (currentTargetFormat === "mp3" && currentSourceFormat === "mp4") {
-				await extractAudioFromVideo(file, run);
+				await runInBrowserConversion(file, convertMp4ToMp3, run);
 			} else if (
 				currentTargetFormat === "gif" &&
 				currentSourceFormat === "mp4"
@@ -517,46 +518,6 @@ export const MediaFormatConverter = ({
 			fileSize: inputFile.size,
 			outputSize: blob.size,
 		});
-	};
-
-	const extractAudioFromVideo = async (
-		inputFile: File,
-		run: ConversionRun,
-	): Promise<void> => {
-		try {
-			const webcodecs = await import("@remotion/webcodecs");
-			if (run.isStale()) throw abortError();
-
-			const controller = webcodecs.webcodecsController();
-			run.onAbort(() => controller.abort());
-
-			const result = await webcodecs.convertMedia({
-				src: inputFile,
-				container: "wav",
-				onProgress: ({ overallProgress }) => {
-					if (!run.isStale() && overallProgress !== null) {
-						setProgress(Math.min(Math.round(overallProgress * 100), 99));
-					}
-				},
-				controller,
-			});
-			if (run.isStale()) return;
-
-			const blob = await result.save();
-			if (run.isStale()) return;
-
-			publishOutputUrl(blob);
-			setProgress(100);
-
-			trackEvent("media_format_conversion_completed", {
-				conversion_path: conversionPath,
-				fileSize: inputFile.size,
-				outputSize: blob.size,
-			});
-		} catch (error) {
-			console.error("Error extracting audio:", error);
-			throw error;
-		}
 	};
 
 	const convertVideoToGif = async (

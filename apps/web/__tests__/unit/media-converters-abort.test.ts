@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	convertGifToMp4,
 	convertMp4ToMov,
+	convertMp4ToMp3,
 	convertMp4ToWebm,
 	convertVideoToMp4,
 } from "@/lib/media-converters";
@@ -38,9 +39,13 @@ vi.mock("mediabunny", () => ({
 		getFormat = async () => new state.MatroskaInputFormat();
 		getFirstTimestamp = state.getFirstTimestamp;
 		getPrimaryVideoTrack = async () => ({ getColorSpace: state.getColorSpace });
+		getPrimaryAudioTrack = async () => ({ getNumberOfChannels: async () => 2 });
+		getTracks = async () => [{}];
+		computeDuration = async () => 1;
 		dispose = state.dispose;
 	},
 	MovOutputFormat: class {},
+	Mp3OutputFormat: class {},
 	WebMOutputFormat: class {},
 	Mp4OutputFormat: class {},
 	StreamTarget: class {
@@ -49,7 +54,7 @@ vi.mock("mediabunny", () => ({
 		}
 	},
 	Output: class {
-		target = { buffer: new ArrayBuffer(8) };
+		target = { buffer: new ArrayBuffer(8), on() {} };
 		addVideoTrack() {}
 		async start() {}
 		async finalize() {}
@@ -65,6 +70,11 @@ vi.mock("mediabunny", () => ({
 		}
 		close() {}
 	},
+	EncodedPacketSink: class {
+		getFirstPacket = async () => ({});
+		getPacket = async () => ({});
+	},
+	canEncodeAudio: async () => true,
 	canEncodeVideo: async () => true,
 }));
 
@@ -404,7 +414,7 @@ describe("media-converters abort handling", () => {
 		expect(state.conversionInit).not.toHaveBeenCalled();
 	});
 
-	it.each([convertMp4ToMov, convertMp4ToWebm])(
+	it.each([convertMp4ToMov, convertMp4ToMp3, convertMp4ToWebm])(
 		"cancels %s and stops reporting progress on abort",
 		async (convert) => {
 			const controller = new AbortController();

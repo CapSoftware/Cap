@@ -69,15 +69,14 @@ export default function MP4ToMP3Page() {
 			},
 			{
 				title: "High Quality Conversion",
-				description:
-					"We use Remotion technology to ensure high-quality audio extraction.",
+				description: "The audio is saved as an MP3 of up to 192kbps.",
 			},
 		],
 		faqs: [
 			{
 				question: "How does the MP4 to MP3 converter work?",
 				answer:
-					"Our converter uses Remotion (remotion.dev) directly in your browser. When you upload an MP4 file, it extracts the audio track locally on your device and saves it as an MP3 file without ever being sent to a server.",
+					"Our converter runs directly in your browser. When you choose an MP4 file, it extracts the audio track locally on your device and saves it as an MP3 file without ever being sent to a server.",
 			},
 			{
 				question: "Is there a file size limit?",
@@ -87,7 +86,7 @@ export default function MP4ToMP3Page() {
 			{
 				question: "Will this affect the audio quality?",
 				answer:
-					"Our converter extracts the audio at a high bitrate of 192kbps, which maintains excellent quality while keeping file sizes reasonable.",
+					"Our converter extracts the audio at a high bitrate of up to 192kbps, which maintains excellent quality while keeping file sizes reasonable.",
 			},
 		],
 		cta: {
