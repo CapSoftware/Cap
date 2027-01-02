@@ -39,6 +39,7 @@ pub(super) fn words_from_subword_tokens(
 
 const HOP_SECONDS: f64 = 0.005;
 const STATS_BLOCK_SECONDS: f64 = 1.0;
+const STATS_BLOCK_FRAMES: usize = (STATS_BLOCK_SECONDS / HOP_SECONDS) as usize;
 const STATS_SPAN_BLOCKS: usize = 5;
 const SILENCE_ABOVE_FLOOR_DB: f32 = 8.0;
 const SILENCE_BELOW_PEAK_DB: f32 = 45.0;
@@ -72,7 +73,7 @@ impl Loudness {
                 10.0 * (power + 1e-12).log10()
             })
             .collect();
-        let per_block = (STATS_BLOCK_SECONDS / HOP_SECONDS) as usize;
+        let per_block = STATS_BLOCK_FRAMES;
         let blocks = levels.len().div_ceil(per_block).max(1);
         let silence_below = (0..blocks)
             .map(|block| {
@@ -107,7 +108,7 @@ impl Loudness {
     }
 
     fn silent(&self, frame: usize) -> bool {
-        let block = (frame as f64 / (STATS_BLOCK_SECONDS * self.rate)) as usize;
+        let block = frame / STATS_BLOCK_FRAMES;
         let threshold = self
             .silence_below
             .get(block.min(self.silence_below.len().saturating_sub(1)))
@@ -118,33 +119,42 @@ impl Loudness {
             .is_some_and(|level| *level < threshold)
     }
 
-    pub fn silent_runs(&self, from: f64, to: f64, min_seconds: f64) -> Vec<(f64, f64)> {
+    pub fn silent_runs(
+        &self,
+        from: f64,
+        to: f64,
+        min_seconds: f64,
+    ) -> impl Iterator<Item = (f64, f64)> {
         let (first, last) = (self.frame(from), self.frame(to));
         let min_frames = (min_seconds * self.rate).round().max(1.0) as usize;
         let reach = (MAX_RUN_EXTENSION_SECONDS * self.rate) as usize;
-        let mut runs = Vec::new();
+        let ceiling = (last + reach).min(self.levels.len());
         let mut frame = first;
-        while frame < last {
-            if !self.silent(frame) {
+        std::iter::from_fn(move || {
+            while frame < last {
+                while frame < last && !self.silent(frame) {
+                    frame += 1;
+                }
+                if frame == last {
+                    return None;
+                }
+                let mut start = frame;
                 frame += 1;
-                continue;
-            }
-            let mut start = frame;
-            if frame == first {
-                let floor = first.saturating_sub(reach);
-                while start > floor && self.silent(start - 1) {
-                    start -= 1;
+                if start == first {
+                    let floor = first.saturating_sub(reach);
+                    while start > floor && self.silent(start - 1) {
+                        start -= 1;
+                    }
+                }
+                while frame < ceiling && self.silent(frame) {
+                    frame += 1;
+                }
+                if frame - start >= min_frames {
+                    return Some((self.seconds(start), self.seconds(frame)));
                 }
             }
-            let ceiling = (last + reach).min(self.levels.len());
-            while frame < ceiling && self.silent(frame) {
-                frame += 1;
-            }
-            if frame - start >= min_frames {
-                runs.push((self.seconds(start), self.seconds(frame)));
-            }
-        }
-        runs
+            None
+        })
     }
 }
 
@@ -161,11 +171,7 @@ pub(super) fn uncovered_speech(words: &[CaptionWord], loudness: &Loudness) -> Ve
     let silences = loudness.silent_runs(0.0, duration, SPEECH_GAP_SECONDS);
     let mut speech = Vec::new();
     let mut cursor = 0.0;
-    for (start, end) in silences
-        .iter()
-        .copied()
-        .chain(std::iter::once((duration, duration)))
-    {
+    for (start, end) in silences.chain(std::iter::once((duration, duration))) {
         if start > cursor {
             speech.push((cursor, start));
         }
@@ -388,7 +394,6 @@ pub(super) fn snap_to_pauses(
                         (end + settings.end_search).min(start.max(end)),
                         settings.min_pause,
                     )
-                    .into_iter()
                     .next();
                 if let Some((silence_start, _)) = after_end {
                     before.end = silence_start.clamp(lower, upper.max(lower)) as f32;
@@ -399,7 +404,6 @@ pub(super) fn snap_to_pauses(
                         (start + EDGE_SLACK_SECONDS).min(upper),
                         settings.min_pause,
                     )
-                    .into_iter()
                     .last();
                 if let Some((_, silence_end)) = before_start {
                     after.start = silence_end.clamp(f64::from(before.end), upper.max(lower)) as f32;
@@ -423,7 +427,7 @@ pub(super) fn snap_to_pauses(
                 let from = (end - settings.search).max(f64::from(last.start) + settings.min_word);
                 let to = end + settings.outer_search;
                 if let Some((silence_start, _)) =
-                    loudness.silent_runs(from, to, settings.min_pause).first()
+                    loudness.silent_runs(from, to, settings.min_pause).next()
                 {
                     last.end = silence_start.max(f64::from(last.start) + settings.min_word) as f32;
                 }
@@ -492,6 +496,34 @@ mod tests {
     }
 
     #[test]
+    fn pause_search_extends_both_edges_and_skips_short_runs() {
+        let loudness = Loudness {
+            rate: 1.0 / HOP_SECONDS,
+            levels: vec![1.0, -1.0, -1.0, -1.0, 1.0, -1.0, 1.0, -1.0, -1.0, -1.0, 1.0],
+            silence_below: vec![0.0],
+        };
+        let mut runs = loudness.silent_runs(0.01, 0.04, 0.015);
+        assert_eq!(runs.next(), Some((0.005, 0.02)));
+        assert_eq!(runs.next(), Some((0.035, 0.05)));
+        assert_eq!(runs.next(), None);
+    }
+
+    #[test]
+    fn pause_search_switches_thresholds_at_exact_second_boundaries() {
+        let loudness = Loudness {
+            rate: 1.0 / HOP_SECONDS,
+            levels: vec![0.0; 401],
+            silence_below: vec![-1.0, 1.0, -1.0],
+        };
+        assert_eq!(
+            loudness
+                .silent_runs(0.0, loudness.duration(), 0.03)
+                .collect::<Vec<_>>(),
+            vec![(1.0, 2.0)]
+        );
+    }
+
+    #[test]
     fn snapping_moves_boundaries_onto_the_pauses_around_a_filler() {
         let samples = bursts(4.0, &[(0.5, 1.0), (1.3, 1.8), (2.1, 2.6)], 0.002);
         let loudness = Loudness::new(&samples, 16_000);
@@ -540,10 +572,10 @@ mod tests {
             *sample += ((i as f32 * 0.37).sin()) * 0.02;
         }
         let loudness = Loudness::new(&samples, 16_000);
-        assert_eq!(loudness.silent_runs(3.2, 4.0, 0.03).len(), 1);
-        assert_eq!(loudness.silent_runs(16.2, 17.0, 0.03).len(), 1);
-        assert!(loudness.silent_runs(2.2, 2.8, 0.03).is_empty());
-        assert!(loudness.silent_runs(15.2, 15.8, 0.03).is_empty());
+        assert_eq!(loudness.silent_runs(3.2, 4.0, 0.03).count(), 1);
+        assert_eq!(loudness.silent_runs(16.2, 17.0, 0.03).count(), 1);
+        assert!(loudness.silent_runs(2.2, 2.8, 0.03).next().is_none());
+        assert!(loudness.silent_runs(15.2, 15.8, 0.03).next().is_none());
     }
 
     fn hum(seconds: f64, rate: u32, spans: &[(f64, f64)], periodic: bool) -> Vec<f32> {
