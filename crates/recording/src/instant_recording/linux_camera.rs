@@ -560,9 +560,11 @@ fn processed_to_ffmpeg(frame: &LinuxProcessedCameraFrame) -> anyhow::Result<FFmp
     let mut inner = ffmpeg::frame::Video::new(pixel, width, height);
     let stride = inner.stride(0);
     let row = width as usize * bytes_per_pixel;
+    let source = &*frame.pixels;
+    let destination = inner.data_mut(0);
     for y in 0..height as usize {
-        let src = &frame.pixels[y * frame.stride..y * frame.stride + row];
-        let dst = &mut inner.data_mut(0)[y * stride..y * stride + row];
+        let src = &source[y * frame.stride..y * frame.stride + row];
+        let dst = &mut destination[y * stride..y * stride + row];
         if mirror {
             mirror_yuyv_row(src, dst);
         } else {
@@ -576,13 +578,13 @@ fn processed_to_ffmpeg(frame: &LinuxProcessedCameraFrame) -> anyhow::Result<FFmp
 }
 
 fn mirror_yuyv_row(src: &[u8], dst: &mut [u8]) {
-    let pairs = src.len() / 4;
-    for (index, dst_pair) in dst.chunks_exact_mut(4).enumerate() {
-        let src_pair = &src[(pairs - 1 - index) * 4..][..4];
-        dst_pair[0] = src_pair[2];
-        dst_pair[1] = src_pair[1];
-        dst_pair[2] = src_pair[0];
-        dst_pair[3] = src_pair[3];
+    let (source, _) = src.as_chunks::<4>();
+    let (destination, _) = dst.as_chunks_mut::<4>();
+    for (&input, output) in source.iter().rev().zip(destination) {
+        let pair = u32::from_le_bytes(input);
+        let chroma = pair & 0xff00_ff00;
+        let mirrored_luma = pair.rotate_left(16) & 0x00ff_00ff;
+        *output = (chroma | mirrored_luma).to_le_bytes();
     }
 }
 
@@ -5501,6 +5503,23 @@ mod tests {
             },
         )
         .expect("yuyv sample")
+    }
+
+    #[test]
+    fn mirrored_yuyv_matches_scalar_for_unaligned_rows() {
+        for pairs in (0..=65).chain([319, 640, 959, 960, 1920]) {
+            let len = pairs * 4;
+            let source: Vec<_> = (0..len + 1).map(|i| (i * 73 + i / 251) as u8).collect();
+            let mut destination = vec![0xab; len + 4];
+            mirror_yuyv_row(&source[1..], &mut destination[3..3 + len]);
+
+            let mut expected = vec![0xab; 3];
+            for pair in source[1..].chunks_exact(4).rev() {
+                expected.extend([pair[2], pair[1], pair[0], pair[3]]);
+            }
+            expected.push(0xab);
+            assert_eq!(destination, expected, "{pairs} pairs");
+        }
     }
 
     #[test]
