@@ -384,7 +384,7 @@ fn screen_enhancement(enhance: bool) -> cap_project::ScreenEnhancement {
 
 /// The newest progress, and whether the sender is gone. The sender is looked
 /// at first, so what it sent just before it left is still read.
-fn latest_progress<T>(progress: &flume::Receiver<T>) -> (Option<T>, bool) {
+pub(crate) fn latest_progress<T>(progress: &flume::Receiver<T>) -> (Option<T>, bool) {
     let ended = progress.is_disconnected();
     (progress.try_iter().last(), ended)
 }
@@ -2354,10 +2354,7 @@ impl EditorWindow {
                     });
 
                     loop {
-                        let mut latest: Option<f64> = None;
-                        while let Ok(progress) = upload_rx.try_recv() {
-                            latest = Some(progress);
-                        }
+                        let (latest, ended) = latest_progress(&upload_rx);
                         if let Some(progress) = latest {
                             let _ = this.update(cx, |this, cx| {
                                 if let Some(ui) = this.export.as_mut() {
@@ -2367,7 +2364,7 @@ impl EditorWindow {
                                 cx.notify();
                             });
                         }
-                        if upload_rx.is_disconnected() {
+                        if ended {
                             break;
                         }
                         cx.background_executor()
