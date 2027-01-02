@@ -827,6 +827,9 @@ pub struct SidebarState {
     /// The scroll body's offset, so a tab switch can put it back to the top
     /// (`:647-649`).
     pub scroll: gpui::ScrollHandle,
+    pub selection_list: gpui::ListState,
+    pub(crate) selection_list_key: Option<(crate::editor_timeline::TrackKind, Vec<usize>)>,
+    pub(crate) selection_focus_handles: Vec<gpui::FocusHandle>,
     /// Where the Captions tab's Style block was last drawn, so a selected
     /// caption's Caption Style button lands on it instead of the model picker
     /// above.
@@ -947,6 +950,9 @@ impl SidebarState {
             wallpaper_theme: 0,
             caption_style_top: Default::default(),
             scroll: gpui::ScrollHandle::new(),
+            selection_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(600.)),
+            selection_list_key: None,
+            selection_focus_handles: Vec::new(),
             border_open: CollapsibleState::new(
                 config.background.border.as_ref().is_some_and(|b| b.enabled),
             ),
@@ -987,6 +993,14 @@ impl SidebarState {
             importing_desktop: false,
             picking_image: false,
             picker_task: None,
+        }
+    }
+
+    pub(crate) fn reset_selection_list(&mut self) {
+        if self.selection_list_key.is_some() || !self.selection_focus_handles.is_empty() {
+            self.selection_list_key = None;
+            self.selection_focus_handles.clear();
+            self.selection_list.reset(0);
         }
     }
 
@@ -3029,6 +3043,34 @@ pub(crate) fn scroll_edge_fade_layer(
     .size_0()
 }
 
+pub(crate) fn list_scroll_edge_fade_layer(
+    list: gpui::ListState,
+    padding: (f32, f32),
+    color: Hsla,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let bounds = list.viewport_bounds();
+            if bounds.size.height <= px(0.) {
+                return;
+            }
+            paint_edge_fades(
+                bounds,
+                f32::from(-list.scroll_px_offset_for_scrollbar().y),
+                f32::from(list.max_offset_for_scrollbar().y),
+                padding,
+                color,
+                window,
+            );
+        },
+    )
+    .absolute()
+    .left(px(0.))
+    .top(px(0.))
+    .size_0()
+}
+
 /// The sidebar's scroll regions meet the card's bottom edge, so the bottom
 /// fade takes the card's inner corners; the top one sits under the tab rail.
 fn paint_scroll_edge_fades(
@@ -3037,12 +3079,25 @@ fn paint_scroll_edge_fades(
     color: Hsla,
     window: &mut Window,
 ) {
-    let bounds = scroll.bounds();
-    let (top, bottom) = padded_scroll_edge_fades(
+    paint_edge_fades(
+        scroll.bounds(),
         f32::from(-scroll.offset().y),
         f32::from(scroll.max_offset().y),
         padding,
+        color,
+        window,
     );
+}
+
+fn paint_edge_fades(
+    bounds: Bounds<Pixels>,
+    scrolled: f32,
+    max: f32,
+    padding: (f32, f32),
+    color: Hsla,
+    window: &mut Window,
+) {
+    let (top, bottom) = padded_scroll_edge_fades(scrolled, max, padding);
     let size = gpui::size(bounds.size.width, px(SCROLL_FADE_HEIGHT));
     if top > 0. {
         window.paint_quad(gpui::fill(
