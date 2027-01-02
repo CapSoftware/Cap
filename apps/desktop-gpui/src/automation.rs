@@ -1044,8 +1044,13 @@ impl AutomationHost for GpuiAutomationHost {
         for (key, value) in context_env(ctx) {
             cmd.env(key, value);
         }
+        cmd.stdout(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::piped());
         cmd.kill_on_drop(true);
-        let output = tokio::time::timeout(COMMAND_TIMEOUT, cmd.output())
+        let child = cmd
+            .spawn()
+            .map_err(|error| format!("Failed to run command: {error}"))?;
+        let output = tokio::time::timeout(COMMAND_TIMEOUT, child.wait_with_output())
             .await
             .map_err(|_| format!("Command timed out after {}s", COMMAND_TIMEOUT.as_secs()))?
             .map_err(|error| format!("Failed to run command: {error}"))?;
@@ -1963,3 +1968,30 @@ fn apply_body_template(template: &str, ctx: &TriggerContext) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn gpui_automation_command_preserves_status_and_stderr() {
+    let host = GpuiAutomationHost::for_trigger(Trigger::StudioRecordingFinished);
+    let run = |script: &str| {
+        let args = vec!["-c".to_string(), script.to_string()];
+        let host = &host;
+        async move {
+            host.run_command(
+                &TriggerContext::new(),
+                "sh",
+                &args,
+                None,
+                &HashMap::new(),
+                false,
+            )
+            .await
+        }
+    };
+    run("printf 'ignored output'").await.unwrap();
+    let error = run("printf 'ignored output'; printf 'diagnostic' >&2; exit 7")
+        .await
+        .unwrap_err();
+    assert!(error.contains("diagnostic"), "{error}");
+    assert!(error.contains('7'), "{error}");
+}
