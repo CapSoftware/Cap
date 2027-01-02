@@ -83,11 +83,90 @@ fn window_to_watch(config: &Config, excluded_windows: &[WindowId]) -> Option<Win
     capturable_window(config, excluded_windows, "watch").cloned()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocusChildWindows {
+    Include,
+    ExcludeFullscreenToolbar,
+}
+
+fn is_chrome(bundle_id: &str) -> bool {
+    matches!(
+        bundle_id,
+        "com.google.Chrome"
+            | "com.google.Chrome.canary"
+            | "com.google.Chrome.beta"
+            | "com.google.Chrome.dev"
+            | "com.google.chrome.for.testing"
+    )
+}
+
+fn chrome_toolbar_above_window(window: cg::Rect, display: cg::Rect, toolbar: cg::Rect) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
+    let spans_display = |frame: cg::Rect| {
+        near(frame.origin.x, display.origin.x) && near(frame.size.width, display.size.width)
+    };
+    spans_display(window)
+        && near(
+            window.origin.y + window.size.height,
+            display.origin.y + display.size.height,
+        )
+        && window.origin.y >= display.origin.y - 1.0
+        && spans_display(toolbar)
+        && toolbar.size.height > 1.0
+        && near(toolbar.origin.y + toolbar.size.height, window.origin.y)
+}
+
+fn focus_child_windows(
+    window: &sc::Window,
+    content: &sc::ShareableContent,
+    windows: &ns::Array<sc::Window>,
+) -> FocusChildWindows {
+    let Some(app) = window.owning_app() else {
+        return FocusChildWindows::Include;
+    };
+    if !is_chrome(&app.bundle_id().to_string()) {
+        return FocusChildWindows::Include;
+    }
+
+    // Immersive Chrome puts a full-width, untitled toolbar window above the
+    // selected window, including just off the display when the toolbar is hidden.
+    let frame = window.frame();
+    let displays = content.displays();
+    let has_toolbar = windows.iter().any(|peer| {
+        peer.id() != window.id()
+            && peer.window_layer() == 0
+            && peer.title().is_none_or(|title| title.is_empty())
+            && peer
+                .owning_app()
+                .is_some_and(|owner| owner.process_id() == app.process_id())
+            && displays
+                .iter()
+                .any(|display| chrome_toolbar_above_window(frame, display.frame(), peer.frame()))
+    });
+    if has_toolbar {
+        FocusChildWindows::ExcludeFullscreenToolbar
+    } else {
+        FocusChildWindows::Include
+    }
+}
+
+async fn current_focus_child_windows(chrome_window_id: Option<u32>) -> FocusChildWindows {
+    if let Some(id) = chrome_window_id
+        && let Ok(content) = sc::ShareableContent::current().await
+    {
+        let windows = content.windows();
+        if let Some(window) = windows.iter().find(|window| window.id() == id) {
+            return focus_child_windows(window, &content, &windows);
+        }
+    }
+    FocusChildWindows::Include
+}
+
 fn window_content_filter(
     window_id: &WindowId,
     content: &sc::ShareableContent,
     capture_phase: &'static str,
-) -> Option<arc::R<sc::ContentFilter>> {
+) -> Option<(arc::R<sc::ContentFilter>, FocusChildWindows)> {
     let Ok(native_id) = window_id.to_string().parse::<u32>() else {
         warn!(%window_id, capture_phase, "Capture window has an invalid native id");
         return None;
@@ -103,14 +182,17 @@ fn window_content_filter(
         return None;
     };
 
-    Some(sc::ContentFilter::with_desktop_independent_window(window))
+    Some((
+        sc::ContentFilter::with_desktop_independent_window(window),
+        focus_child_windows(window, content, &windows),
+    ))
 }
 
 /// A single window at the display's full pixel density, filling the frame.
 /// Left to themselves, window captures pick their resolution automatically,
 /// which can read a Retina window at 1x and upscale it, and do not scale the
 /// window to the output, leaving it in a corner of a larger frame.
-fn configure_window_capture(settings: &mut sc::StreamCfg) {
+fn configure_window_capture(settings: &mut sc::StreamCfg, children: FocusChildWindows) {
     settings.set_scales_to_fit(true);
     // Both arrived in macOS 14; Cap runs from 12.3.
     if cidre::api::macos_available("14.0") {
@@ -119,13 +201,18 @@ fn configure_window_capture(settings: &mut sc::StreamCfg) {
             settings.set_preserves_aspect_ratio(true);
         }
     }
+    // Chrome's fullscreen toolbar is in child windows. Including them can
+    // shift the captured pixels even when ScreenCaptureKit reports the right bounds.
+    if cidre::api::macos_available("14.2") {
+        unsafe { settings.set_include_child_windows(children == FocusChildWindows::Include) };
+    }
 }
 
 fn stream_settings(
     config: &Config,
     video_info: &VideoInfo,
     system_audio: bool,
-    captures_window: bool,
+    focus_children: Option<FocusChildWindows>,
     crop_bounds: Option<super::CropBounds>,
 ) -> arc::R<sc::StreamCfg> {
     let max_queue_depth = get_max_queue_depth();
@@ -148,11 +235,11 @@ fn stream_settings(
 
     settings.set_pixel_format(cv::PixelFormat::_420V);
     settings.set_color_space_name(cg::color_space::names::srgb());
-    if captures_window {
-        configure_window_capture(&mut settings);
+    if let Some(children) = focus_children {
+        configure_window_capture(&mut settings, children);
     }
     if let Some(crop_bounds) = crop_bounds {
-        settings.set_src_rect(source_rect(captures_window, crop_bounds));
+        settings.set_src_rect(source_rect(focus_children.is_some(), crop_bounds));
     }
     settings
 }
@@ -571,11 +658,11 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                     .ok_or_else(|| SourceError::WindowGone(id.clone()))
             })
             .transpose()?;
-        let captures_window = window_filter.is_some();
+        let focus_children = window_filter.as_ref().map(|(_, children)| *children);
 
         let mut hidden_sink = HiddenSinkExclusion::default();
         let content_filter = match window_filter {
-            Some(filter) => filter,
+            Some((filter, _)) => filter,
             None => {
                 let mut excluded_sc_windows = excluded_shareable_windows(
                     &self.excluded_windows,
@@ -616,7 +703,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             &self.config,
             &self.video_info,
             self.system_audio,
-            captures_window,
+            focus_children,
             self.config.crop_bounds,
         );
         cap_fail::fail_err!(
@@ -1345,6 +1432,10 @@ impl output_pipeline::VideoSource for VideoSource {
             let params = rebuild_params.clone();
             let active_capturer = active_capturer.clone();
             let original_capturer = capturer.clone();
+            let chrome_window_id = scap_targets::Window::from_id_direct(&window)
+                .and_then(|window| window.raw_handle().bundle_identifier())
+                .filter(|bundle| is_chrome(bundle))
+                .and_then(|_| window.to_string().parse::<u32>().ok());
             ctx.tasks()
                 .spawn("screen-capture-window-follow", async move {
                     let mut display_scale: Option<f64> = None;
@@ -1385,11 +1476,15 @@ impl output_pipeline::VideoSource for VideoSource {
                             continue;
                         }
                         last_change = Some(Instant::now());
+                        let children = select! {
+                            _ = follow_cancel.cancelled() => break Ok(()),
+                            children = current_focus_child_windows(chrome_window_id) => children,
+                        };
                         let Some(update) = capturer.update_cfg(&stream_settings(
                             &params.config,
                             &params.video_info,
                             params.system_audio,
-                            true,
+                            Some(children),
                             Some(crop),
                         )) else {
                             continue;
@@ -1978,14 +2073,14 @@ async fn rebuild_capturer(
             })
         })
         .transpose()?;
-    let captures_window = window_filter.is_some();
+    let focus_children = window_filter.as_ref().map(|(_, children)| *children);
     let crop_bounds = window
         .and_then(|id| current_window_crop(id, display.raw_handle().scale().unwrap_or(1.0)))
         .or(params.config.crop_bounds);
 
     let mut hidden_sink = HiddenSinkExclusion::default();
     let content_filter = match window_filter {
-        Some(filter) => filter,
+        Some((filter, _)) => filter,
         None => {
             let mut excluded_sc_windows = excluded_shareable_windows(
                 &params.excluded_windows,
@@ -2024,7 +2119,7 @@ async fn rebuild_capturer(
         &params.config,
         &params.video_info,
         params.system_audio,
-        captures_window,
+        focus_children,
         crop_bounds,
     );
 
@@ -2581,6 +2676,44 @@ mod tests {
         let crop = window_crop(100., 50., 920., 436., 1.0);
         assert_eq!(rect(source_rect(true, crop)), (0., 0., 920., 436.));
         assert_eq!(rect(source_rect(false, crop)), (100., 50., 920., 436.));
+    }
+
+    #[test]
+    fn focus_child_window_configuration() {
+        if cidre::api::macos_available("14.2") {
+            let mut settings = scap_screencapturekit::StreamCfgBuilder::default().build();
+            configure_window_capture(&mut settings, FocusChildWindows::ExcludeFullscreenToolbar);
+            assert!(!unsafe { settings.include_child_windows() });
+            configure_window_capture(&mut settings, FocusChildWindows::Include);
+            assert!(unsafe { settings.include_child_windows() });
+        }
+    }
+
+    #[test]
+    fn focus_detects_shown_and_hidden_fullscreen_chrome_toolbars() {
+        let display = cg::Rect::new(1920., 0., 1920., 1080.);
+        let shown = cg::Rect::new(1920., 88., 1920., 992.);
+        let hidden = cg::Rect::new(1920., 0., 1920., 1080.);
+        let shown_toolbar = cg::Rect::new(1920., 41., 1920., 47.);
+        let hidden_toolbar = cg::Rect::new(1920., -47., 1920., 47.);
+
+        assert!(chrome_toolbar_above_window(shown, display, shown_toolbar));
+        assert!(chrome_toolbar_above_window(hidden, display, hidden_toolbar));
+        assert!(!chrome_toolbar_above_window(
+            cg::Rect::new(2080., 95., 1200., 760.),
+            display,
+            shown_toolbar,
+        ));
+        assert!(!chrome_toolbar_above_window(
+            cg::Rect::new(1920., 31., 1920., 1049.),
+            display,
+            shown_toolbar,
+        ));
+        assert!(!chrome_toolbar_above_window(
+            shown,
+            display,
+            cg::Rect::new(2200., 41., 480., 47.),
+        ));
     }
 
     #[test]
