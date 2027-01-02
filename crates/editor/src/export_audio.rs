@@ -330,7 +330,8 @@ impl ExportAudioRenderer {
             return false;
         }
         for segment in &timeline.segments {
-            if segment.timescale != 1.0
+            if !(0.25..=8.0).contains(&segment.timescale)
+                || (segment.timescale != 1.0 && !segment.speed_audio_muted())
                 || !segment.start.is_finite()
                 || !segment.end.is_finite()
                 || segment.start < 0.0
@@ -1550,6 +1551,25 @@ mod tests {
     }
 
     #[test]
+    fn muted_speed_edits_match_full_audio_across_cuts_and_transitions() {
+        assert_bounded_sink_variants(32..=36, &[1, 997, 4_096, 48_001]);
+    }
+
+    #[test]
+    fn audible_speed_edits_still_require_the_full_renderer() {
+        for mode in [
+            ClipSpeedAudioMode::MaintainPitch,
+            ClipSpeedAudioMode::MatchSpeed,
+        ] {
+            let mut project = project();
+            let segment = &mut project.timeline.as_mut().unwrap().segments[0];
+            segment.timescale = 2.0;
+            segment.speed_audio_mode = Some(mode);
+            assert!(!ExportAudioRenderer::eligible_sources(&project, 3));
+        }
+    }
+
+    #[test]
     fn eligibility_accepts_studio_sound_short_forward_cuts() {
         let mut short_cut = project();
         short_cut
@@ -2348,6 +2368,29 @@ mod tests {
                         });
                     }
                 }
+                32 | 33 | 36 => {
+                    project.audio.improve = variant == 36;
+                    let timeline = project.timeline.as_mut().unwrap();
+                    let mut middle = segment(0, 0.1, 0.2);
+                    if variant != 33 {
+                        middle.timescale = 2.0;
+                    } else {
+                        middle.timescale = 0.5;
+                        middle.speed_audio_mode = Some(ClipSpeedAudioMode::Mute);
+                    }
+                    timeline.segments = vec![segment(0, 0.0, 0.1), middle, segment(0, 0.2, 0.33)];
+                    assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+                }
+                34 | 35 => {
+                    let timeline = project.timeline.as_mut().unwrap();
+                    timeline.segments[variant - 34].timescale = 2.0;
+                    timeline.transitions.push(ClipTransition {
+                        segment_index: 1,
+                        kind: ClipTransitionType::CrossFade,
+                        duration: 0.05,
+                    });
+                    assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+                }
                 _ => unreachable!(),
             }
             for &request in requests {
@@ -2436,7 +2479,9 @@ mod tests {
             (-0.1, 1.0, 1.0),
             (0.0, f64::INFINITY, 1.0),
             (0.0, 0.0, 1.0),
-            (0.0, 1.0, 2.0),
+            (0.0, 1.0, f64::NAN),
+            (0.0, 1.0, 0.0),
+            (0.0, 1.0, 9.0),
         ] {
             let mut project = original.clone();
             let segment = &mut project.timeline.as_mut().unwrap().segments[0];
