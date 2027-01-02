@@ -535,16 +535,12 @@ fn draw_styled(
 ) {
     let canvas_size = (pixmap.width(), pixmap.height());
     if annotation.annotation_type == AnnotationType::Text {
-        let mut glyphs: Vec<((f64, f64), (u32, u32), [u8; 4])> = Vec::new();
-        styled_text(annotation, unit, |at, size, color| {
-            glyphs.push((at, size, color));
-        });
         for op in styled_text_box_ops(annotation, unit) {
             draw_op(pixmap, &op);
         }
-        for (at, size, color) in glyphs {
+        styled_text(annotation, unit, |at, size, color| {
             pixels::blend_rect_premultiplied(pixmap.data_mut(), canvas_size, at, size, color);
-        }
+        });
         return;
     }
     let ops = tools::shape_ops(annotation, unit);
@@ -555,18 +551,17 @@ fn draw_styled(
         draw_op(pixmap, op);
     }
     if let Some(label) = label
-        && let Some((rgb, alpha)) = annotations::parse_css_rgba(&annotation.fill_color, annotation.opacity)
+        && let Some((rgb, alpha)) =
+            annotations::parse_css_rgba(&annotation.fill_color, annotation.opacity)
     {
         let rect = annotations::normalized_rect(annotation);
         let size = tools::counter_font_size(rect.width) as f32;
         let color = tools::contrast(rgb);
-        let width = measure_run(label, annotations::TEXT_FONT, true, size);
+        let buffer = shape_run(label, annotations::TEXT_FONT, true, size);
+        let width = run_width(&buffer);
         let center = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
         rasterize_run(
-            label,
-            annotations::TEXT_FONT,
-            true,
-            size,
+            &buffer,
             (
                 center.0 - width / 2.,
                 center.1 + f64::from(size * tools::COUNTER_BASELINE),
@@ -623,9 +618,10 @@ fn styled_text(
     let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
     let look = tools::text_look(style, color, annotation.height, unit);
     let size = (annotation.height as f32).max(1.);
+    let buffer = shape_run(text, look.family, look.bold, size);
     let baseline = annotation.y + annotation.height;
     let boxed = look.boxed.map(|_| {
-        let measured = measure_run(text, look.family, look.bold, size);
+        let measured = run_width(&buffer);
         tools::text_box(
             annotation.x,
             baseline,
@@ -634,42 +630,40 @@ fn styled_text(
             look.box_pad,
         )
     });
+
+    // Blending under the font lock serializes concurrent exports. Keep one pass
+    // of visible pixels and replay it in order at each outline offset.
+    let mut visible_pixels = Vec::new();
+    let line_y = run_baseline(&buffer);
+    let mut draw = |offsets: &[(f64, f64)], color| {
+        visible_pixels.clear();
+        run_pixels(&buffer, color, |at, size, rgba| {
+            if rgba[3] != 0 {
+                visible_pixels.push((at, size, rgba));
+            }
+        });
+        for &(dx, dy) in offsets {
+            let origin = (annotation.x + dx, baseline + dy - line_y);
+            for &((x, y), size, rgba) in &visible_pixels {
+                pixel(
+                    (origin.0 + f64::from(x), origin.1 + f64::from(y)),
+                    size,
+                    rgba,
+                );
+            }
+        }
+    };
+
     let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
     if shadow && look.boxed.is_none() {
         let offset = tools::shadow_offset(annotation, unit);
         let alpha = 0.22 * annotation.opacity.clamp(0., 1.) as f32;
-        rasterize_run(
-            text,
-            look.family,
-            look.bold,
-            size,
-            (annotation.x + offset * 0.35, baseline + offset),
-            ([0, 0, 0], alpha),
-            &mut pixel,
-        );
+        draw(&[(offset * 0.35, offset)], ([0, 0, 0], alpha));
     }
     if let Some((ring, width)) = look.outline {
-        for (dx, dy) in tools::outline_offsets(width) {
-            rasterize_run(
-                text,
-                look.family,
-                look.bold,
-                size,
-                (annotation.x + dx, baseline + dy),
-                ring,
-                &mut pixel,
-            );
-        }
+        draw(&tools::outline_offsets(width), ring);
     }
-    rasterize_run(
-        text,
-        look.family,
-        look.bold,
-        size,
-        (annotation.x, baseline),
-        look.color,
-        &mut pixel,
-    );
+    draw(&[(0., 0.)], look.color);
     boxed
 }
 
@@ -1126,41 +1120,60 @@ mod emoji_text {
     ];
 }
 
+fn shape_run(text: &str, family: &str, bold: bool, size: f32) -> cosmic_text::Buffer {
+    with_text_stack(|font_system, _| run_buffer(font_system, text, family, bold, size))
+}
+
+fn run_width(buffer: &cosmic_text::Buffer) -> f64 {
+    buffer
+        .layout_runs()
+        .next()
+        .map_or(0., |run| f64::from(run.line_w))
+}
+
 fn measure_run(text: &str, family: &str, bold: bool, size: f32) -> f64 {
-    with_text_stack(|font_system, _| {
-        let buffer = run_buffer(font_system, text, family, bold, size);
+    run_width(&shape_run(text, family, bold, size))
+}
+
+fn run_baseline(buffer: &cosmic_text::Buffer) -> f64 {
+    f64::from(
         buffer
             .layout_runs()
             .next()
-            .map_or(0., |run| f64::from(run.line_w))
-    })
+            .map_or(buffer.metrics().font_size, |run| run.line_y),
+    )
 }
 
 fn rasterize_run(
-    text: &str,
-    family: &str,
-    bold: bool,
-    size: f32,
+    buffer: &cosmic_text::Buffer,
     at: (f64, f64),
-    (rgb, alpha): tools::Rgba,
+    color: tools::Rgba,
     mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
 ) {
+    let origin = (at.0, at.1 - run_baseline(buffer));
+    run_pixels(buffer, color, |(x, y), size, rgba| {
+        pixel(
+            (origin.0 + f64::from(x), origin.1 + f64::from(y)),
+            size,
+            rgba,
+        );
+    });
+}
+
+fn run_pixels(
+    buffer: &cosmic_text::Buffer,
+    (rgb, alpha): tools::Rgba,
+    mut pixel: impl FnMut((i32, i32), (u32, u32), [u8; 4]),
+) {
     with_text_stack(|font_system, swash_cache| {
-        let buffer = run_buffer(font_system, text, family, bold, size);
-        let line_y = buffer
-            .layout_runs()
-            .next()
-            .map(|run| run.line_y)
-            .unwrap_or(size);
-        let origin = (at.0, at.1 - f64::from(line_y));
-        let color =
-            cosmic_text::Color::rgba(rgb[0], rgb[1], rgb[2], (alpha.clamp(0., 1.) * 255.).round() as u8);
+        let color = cosmic_text::Color::rgba(
+            rgb[0],
+            rgb[1],
+            rgb[2],
+            (alpha.clamp(0., 1.) * 255.).round() as u8,
+        );
         buffer.draw(font_system, swash_cache, color, |x, y, w, h, color| {
-            pixel(
-                (origin.0 + f64::from(x), origin.1 + f64::from(y)),
-                (w, h),
-                [color.r(), color.g(), color.b(), color.a()],
-            );
+            pixel((x, y), (w, h), [color.r(), color.g(), color.b(), color.a()]);
         });
     });
 }
@@ -1227,6 +1240,128 @@ mod tests {
             mask_level: None,
             points: None,
             style: None,
+        }
+    }
+
+    fn buffered_styled_text(pixmap: &mut tiny_skia::PixmapMut<'_>, text: &Annotation) {
+        let value = text.text.as_deref().unwrap();
+        let color = annotations::parse_css_rgba(&text.stroke_color, text.opacity).unwrap();
+        let style = tools::text_style_of(text).unwrap();
+        let look = tools::text_look(style, color, text.height, 1.);
+        let size = (text.height as f32).max(1.);
+        let baseline = text.y + text.height;
+        let mut glyphs = Vec::new();
+        let mut pass = |dx: f64, dy: f64, (rgb, alpha): tools::Rgba| {
+            let at = (text.x + dx, baseline + dy);
+            with_text_stack(|font_system, swash_cache| {
+                let buffer = run_buffer(font_system, value, look.family, look.bold, size);
+                let origin = (at.0, at.1 - run_baseline(&buffer));
+                let color = cosmic_text::Color::rgba(
+                    rgb[0],
+                    rgb[1],
+                    rgb[2],
+                    (alpha.clamp(0., 1.) * 255.).round() as u8,
+                );
+                buffer.draw(font_system, swash_cache, color, |x, y, w, h, color| {
+                    glyphs.push((
+                        (origin.0 + f64::from(x), origin.1 + f64::from(y)),
+                        (w, h),
+                        [color.r(), color.g(), color.b(), color.a()],
+                    ));
+                });
+            });
+        };
+        if look.boxed.is_none() && text.style.as_ref().unwrap().shadow == Some(true) {
+            let offset = tools::shadow_offset(text, 1.);
+            let alpha = 0.22 * text.opacity.clamp(0., 1.) as f32;
+            pass(offset * 0.35, offset, ([0; 3], alpha));
+        }
+        if let Some((ring, width)) = look.outline {
+            for (dx, dy) in tools::outline_offsets(width) {
+                pass(dx, dy, ring);
+            }
+        }
+        pass(0., 0., look.color);
+        for op in styled_text_box_ops(text, 1.) {
+            draw_op(pixmap, &op);
+        }
+        let canvas = (pixmap.width(), pixmap.height());
+        for (at, size, rgba) in glyphs {
+            pixels::blend_rect_premultiplied(pixmap.data_mut(), canvas, at, size, rgba);
+        }
+    }
+
+    #[test]
+    fn styled_text_matches_buffered_passes() {
+        use cap_project::TextStyle;
+        for style in [
+            TextStyle::Standard,
+            TextStyle::Outlined,
+            TextStyle::RoundedBox,
+            TextStyle::MonoBox,
+        ] {
+            let mut text = annotation(AnnotationType::Text, -3.5, 4.25, 180., 24.5);
+            text.text = Some("jÁW\ne\u{301} 👋".into());
+            text.opacity = 0.65;
+            text.style = Some(cap_project::AnnotationStyle {
+                text_style: Some(style),
+                shadow: Some(true),
+                ..Default::default()
+            });
+            let mut expected = tiny_skia::Pixmap::new(192, 48).unwrap();
+            expected.fill(tiny_skia::Color::from_rgba8(32, 64, 96, 128));
+            let mut actual = expected.clone();
+            buffered_styled_text(&mut expected.as_mut(), &text);
+            assert!(
+                expected.data() != actual.data(),
+                "no pixels drawn for {style:?}"
+            );
+            draw_styled(&mut actual.as_mut(), &text, None, 1.);
+            assert!(actual.data() == expected.data(), "{style:?}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_styled_text_export() {
+        use cap_project::TextStyle;
+        use std::{hint::black_box, time::Instant};
+
+        for (style, size, shadow) in [
+            (TextStyle::Standard, 30., false),
+            (TextStyle::Outlined, 30., true),
+            (TextStyle::Outlined, 72., true),
+        ] {
+            let mut text = annotation(AnnotationType::Text, 128.25, 104.5, 900., size);
+            text.text = Some("Click here to share your screen".into());
+            text.style = Some(cap_project::AnnotationStyle {
+                text_style: Some(style),
+                shadow: Some(shadow),
+                ..Default::default()
+            });
+            let mut canvas = tiny_skia::Pixmap::new(1920, 1080).unwrap();
+            let mut samples = [Vec::new(), Vec::new()];
+            for pair in 0..36 {
+                for mode in [pair % 2, 1 - pair % 2] {
+                    canvas.fill(tiny_skia::Color::WHITE);
+                    let start = Instant::now();
+                    if mode == 0 {
+                        buffered_styled_text(&mut canvas.as_mut(), black_box(&text));
+                    } else {
+                        draw_styled(&mut canvas.as_mut(), black_box(&text), None, 1.);
+                    }
+                    let elapsed = start.elapsed().as_nanos();
+                    black_box(canvas.data());
+                    if pair >= 5 {
+                        samples[mode].push(elapsed);
+                    }
+                }
+            }
+            let [before, after] = samples.map(|mut times| {
+                times.sort_unstable();
+                times[times.len() / 2]
+            });
+            println!("{style:?} {size}px median ns: buffered={before} reused={after}");
         }
     }
 
