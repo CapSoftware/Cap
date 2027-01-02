@@ -162,17 +162,23 @@ impl BackgroundTextureCache {
         let _guard = path_lock.lock().await;
 
         if let Some(texture) = self.get(path).await {
-            self.clear_in_flight(path).await;
+            self.clear_in_flight(path, &path_lock).await;
             return Some(texture);
         }
 
         let texture = self.decode_and_upload(device, queue, path).await;
-        self.clear_in_flight(path).await;
+        self.clear_in_flight(path, &path_lock).await;
         texture
     }
 
-    async fn clear_in_flight(&self, path: &str) {
-        self.in_flight.lock().await.remove(path);
+    async fn clear_in_flight(&self, path: &str, path_lock: &Arc<Mutex<()>>) {
+        let mut in_flight = self.in_flight.lock().await;
+        if in_flight
+            .get(path)
+            .is_some_and(|existing| Arc::ptr_eq(existing, path_lock))
+        {
+            in_flight.remove(path);
+        }
     }
 
     async fn decode_and_upload(
@@ -931,6 +937,27 @@ mod tests {
             resolved.background(&BackgroundSource::Wallpaper { path: None }, true),
             Background::Color([0.0, 0.0, 0.0, 0.0])
         ));
+    }
+
+    #[tokio::test]
+    async fn clear_in_flight_preserves_replacement_lock() {
+        let cache = BackgroundTextureCache::default();
+        let path = "wallpaper.png";
+        let old_lock = Arc::new(Mutex::new(()));
+        let new_lock = Arc::new(Mutex::new(()));
+
+        cache
+            .in_flight
+            .lock()
+            .await
+            .insert(path.to_string(), Arc::clone(&new_lock));
+
+        cache.clear_in_flight(path, &old_lock).await;
+        let current = cache.in_flight.lock().await.get(path).cloned();
+        assert!(current.is_some_and(|existing| Arc::ptr_eq(&existing, &new_lock)));
+
+        cache.clear_in_flight(path, &new_lock).await;
+        assert!(!cache.in_flight.lock().await.contains_key(path));
     }
 
     #[test]
