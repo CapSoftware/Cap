@@ -4306,6 +4306,403 @@ pub enum CreateSegmentPipelineError {
     Media(#[from] MediaError),
 }
 
+type TrackBuildFuture = futures::future::BoxFuture<'static, anyhow::Result<OutputPipeline>>;
+
+#[derive(Clone)]
+struct SegmentTrackContext {
+    dir: PathBuf,
+    start_time: Timestamps,
+    start_gate: Option<RecordingStartGate>,
+    segment_fragmented: bool,
+    shared_pause_state: Option<SharedPauseState>,
+    #[cfg(target_os = "macos")]
+    quality: crate::StudioQuality,
+    #[cfg(windows)]
+    encoder_preferences: crate::capture_pipeline::EncoderPreferences,
+}
+
+struct ScreenBranchOutcome<M> {
+    screen: Option<OutputPipeline>,
+    system_audio: Option<OutputPipeline>,
+    meta: Option<M>,
+    error: Option<anyhow::Error>,
+}
+
+impl<M> ScreenBranchOutcome<M> {
+    fn ok(screen: OutputPipeline, system_audio: Option<OutputPipeline>, meta: M) -> Self {
+        Self {
+            screen: Some(screen),
+            system_audio,
+            meta: Some(meta),
+            error: None,
+        }
+    }
+
+    fn err(error: anyhow::Error) -> Self {
+        Self {
+            screen: None,
+            system_audio: None,
+            meta: None,
+            error: Some(error),
+        }
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    fn err_with_screen(screen: OutputPipeline, error: anyhow::Error) -> Self {
+        Self {
+            screen: Some(screen),
+            system_audio: None,
+            meta: None,
+            error: Some(error),
+        }
+    }
+}
+
+struct SegmentTrackPipelines<M> {
+    screen: OutputPipeline,
+    system_audio: Option<OutputPipeline>,
+    camera: Option<OutputPipeline>,
+    microphone: Option<OutputPipeline>,
+    meta: M,
+}
+
+fn spawn_segment_track_task<T, F>(future: F) -> JoinHandle<T>
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let span = tracing::Span::current();
+    #[cfg(windows)]
+    {
+        let stop_cut = crate::output_pipeline::StopCut::current();
+        crate::output_pipeline::spawn_capture_task(
+            async move {
+                match stop_cut {
+                    Some(stop_cut) => stop_cut.scope(future).await,
+                    None => future.await,
+                }
+            }
+            .instrument(span),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        crate::output_pipeline::spawn_capture_task(future.instrument(span))
+    }
+}
+
+async fn await_optional_track_task(
+    track: &'static str,
+    handle: Option<JoinHandle<anyhow::Result<OutputPipeline>>>,
+) -> Option<anyhow::Result<OutputPipeline>> {
+    match handle {
+        Some(handle) => Some(match handle.await {
+            Ok(result) => result,
+            Err(error) => Err(anyhow!("{track} pipeline setup task failed: {error}")),
+        }),
+        None => None,
+    }
+}
+
+async fn stop_partial_segment_pipelines(
+    screen: Option<OutputPipeline>,
+    system_audio: Option<OutputPipeline>,
+    camera: Option<OutputPipeline>,
+    microphone: Option<OutputPipeline>,
+) {
+    #[cfg(target_os = "macos")]
+    let (microphone, camera, (screen, system_audio)) = futures::join!(
+        OptionFuture::from(microphone.map(OutputPipeline::stop_with_outcome)),
+        OptionFuture::from(camera.map(OutputPipeline::stop_with_outcome)),
+        async {
+            // Stop system audio before screen so a shared ScreenCaptureKit capturer
+            // releases in the same order as Pipeline::stop_with_late_stop.
+            let system_audio =
+                OptionFuture::from(system_audio.map(OutputPipeline::stop_with_outcome)).await;
+            let screen = OptionFuture::from(screen.map(OutputPipeline::stop_with_outcome)).await;
+            (screen, system_audio)
+        }
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (screen, microphone, camera, system_audio) = futures::join!(
+        OptionFuture::from(screen.map(OutputPipeline::stop_with_outcome)),
+        OptionFuture::from(microphone.map(OutputPipeline::stop_with_outcome)),
+        OptionFuture::from(camera.map(OutputPipeline::stop_with_outcome)),
+        OptionFuture::from(system_audio.map(OutputPipeline::stop_with_outcome))
+    );
+
+    for (track, result) in [
+        ("display", screen),
+        ("microphone", microphone),
+        ("camera", camera),
+        ("system audio", system_audio),
+    ] {
+        if let Some(Err(error)) = result {
+            warn!(
+                track,
+                error = %format!("{error:#}"),
+                "Partial segment pipeline cleanup failed"
+            );
+        }
+    }
+}
+
+async fn build_segment_tracks_parallel<M, FScreen>(
+    screen_fut: FScreen,
+    camera_fut: Option<TrackBuildFuture>,
+    mic_fut: Option<TrackBuildFuture>,
+    system_audio_fut: Option<TrackBuildFuture>,
+) -> anyhow::Result<SegmentTrackPipelines<M>>
+where
+    FScreen: std::future::Future<Output = ScreenBranchOutcome<M>>,
+{
+    let camera_handle = camera_fut.map(spawn_segment_track_task);
+    let mic_handle = mic_fut.map(spawn_segment_track_task);
+    let system_audio_handle = system_audio_fut.map(spawn_segment_track_task);
+
+    // Use join! instead of try_join! so every sibling pipeline finishes building
+    // and can be explicitly stopped on error without leaking OS streams or muxers.
+    let (screen_outcome, camera_result, mic_result, extra_system_audio_result) = tokio::join!(
+        screen_fut,
+        await_optional_track_task("camera", camera_handle),
+        await_optional_track_task("microphone", mic_handle),
+        await_optional_track_task("system audio", system_audio_handle),
+    );
+
+    let screen = screen_outcome.screen;
+    let mut system_audio = screen_outcome.system_audio;
+    let mut camera = None;
+    let mut microphone = None;
+    let mut first_error = screen_outcome.error;
+    let mut record_error = |track: &'static str, error: anyhow::Error| {
+        if first_error.is_none() {
+            first_error = Some(error);
+        } else {
+            warn!(
+                track,
+                error = %format!("{error:#}"),
+                "Secondary segment track setup failure"
+            );
+        }
+    };
+
+    match camera_result {
+        Some(Ok(pipeline)) => camera = Some(pipeline),
+        Some(Err(error)) => record_error("camera", error),
+        None => {}
+    }
+    match mic_result {
+        Some(Ok(pipeline)) => microphone = Some(pipeline),
+        Some(Err(error)) => record_error("microphone", error),
+        None => {}
+    }
+    match extra_system_audio_result {
+        Some(Ok(pipeline)) => system_audio = Some(pipeline),
+        Some(Err(error)) => record_error("system audio", error),
+        None => {}
+    }
+
+    if let Some(error) = first_error {
+        Box::pin(stop_partial_segment_pipelines(
+            screen,
+            system_audio,
+            camera,
+            microphone,
+        ))
+        .await;
+        return Err(error);
+    }
+
+    match (screen, screen_outcome.meta) {
+        (Some(screen), Some(meta)) => Ok(SegmentTrackPipelines {
+            screen,
+            system_audio,
+            camera,
+            microphone,
+            meta,
+        }),
+        (screen, _) => {
+            Box::pin(stop_partial_segment_pipelines(
+                screen,
+                system_audio,
+                camera,
+                microphone,
+            ))
+            .await;
+            bail!("segment screen pipeline setup completed without screen output");
+        }
+    }
+}
+
+async fn build_camera_pipeline(
+    ctx: SegmentTrackContext,
+    camera_input: StudioCameraInput,
+) -> anyhow::Result<OutputPipeline> {
+    #[cfg(target_os = "macos")]
+    let pipeline = if ctx.segment_fragmented {
+        let fragments_dir = ctx.dir.join("camera");
+        OutputPipeline::builder(fragments_dir)
+            .with_video::<sources::NativeCamera>(camera_input)
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .build::<MacOSFragmentedM4SCameraMuxer>(MacOSFragmentedM4SCameraMuxerConfig {
+                shared_pause_state: ctx.shared_pause_state,
+                ..Default::default()
+            })
+            .instrument(error_span!("camera-out"))
+            .await
+    } else {
+        OutputPipeline::builder(ctx.dir.join("camera.mp4"))
+            .with_video::<sources::NativeCamera>(camera_input)
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .build::<AVFoundationCameraMuxer>(AVFoundationCameraMuxerConfig {
+                compatibility_quality: matches!(ctx.quality, crate::StudioQuality::Compatibility),
+                ..Default::default()
+            })
+            .instrument(error_span!("camera-out"))
+            .await
+    };
+
+    #[cfg(windows)]
+    let pipeline = if ctx.segment_fragmented {
+        let fragments_dir = ctx.dir.join("camera");
+        OutputPipeline::builder(fragments_dir)
+            .with_video::<sources::NativeCamera>(camera_input)
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .build::<WindowsFragmentedM4SCameraMuxer>(WindowsFragmentedM4SCameraMuxerConfig {
+                shared_pause_state: ctx.shared_pause_state,
+                finish_wait: Some(ctx.encoder_preferences.finish_wait()),
+                offload_segment_bookkeeping: true,
+                ..Default::default()
+            })
+            .instrument(error_span!("camera-out"))
+            .await
+    } else {
+        OutputPipeline::builder(ctx.dir.join("camera.mp4"))
+            .with_video::<sources::NativeCamera>(camera_input)
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .build::<WindowsCameraMuxer>(WindowsCameraMuxerConfig {
+                encoder_preferences: ctx.encoder_preferences,
+                ..Default::default()
+            })
+            .instrument(error_span!("camera-out"))
+            .await
+    };
+
+    #[cfg(target_os = "linux")]
+    let pipeline = if ctx.segment_fragmented {
+        OutputPipeline::builder(ctx.dir.join("camera"))
+            .with_video::<sources::Camera>(camera_input)
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .build::<crate::ffmpeg::SegmentedVideoMuxer>(crate::ffmpeg::SegmentedVideoMuxerConfig {
+                timed_fragments: true,
+                segment_duration: Duration::from_secs(2),
+                shared_pause_state: ctx.shared_pause_state,
+                ..Default::default()
+            })
+            .instrument(error_span!("camera-out"))
+            .await
+    } else {
+        OutputPipeline::builder(ctx.dir.join("camera.mp4"))
+            .with_video::<sources::Camera>(camera_input)
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .build::<crate::ffmpeg::Mp4Muxer>(())
+            .instrument(error_span!("camera-out"))
+            .await
+    };
+
+    pipeline.context("camera pipeline setup")
+}
+
+async fn build_microphone_pipeline(
+    ctx: SegmentTrackContext,
+    mic_feed: Arc<MicrophoneFeedLock>,
+    stereo_mic: bool,
+) -> anyhow::Result<OutputPipeline> {
+    let pipeline = if ctx.segment_fragmented {
+        let output_path = ctx.dir.join("audio-input.m4a");
+        OutputPipeline::builder(output_path)
+            .with_audio_source::<sources::StudioMicrophone>(sources::StudioMicrophoneConfig {
+                lock: mic_feed,
+                stereo: stereo_mic,
+            })
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                FragmentedAudioMuxerConfig {
+                    shared_pause_state: ctx.shared_pause_state,
+                    write_behind: cfg!(target_os = "macos"),
+                },
+                #[cfg(windows)]
+                &ctx.encoder_preferences,
+            ))
+            .instrument(error_span!("mic-out"))
+            .await
+    } else {
+        OutputPipeline::builder(ctx.dir.join("audio-input.ogg"))
+            .with_audio_source::<sources::StudioMicrophone>(sources::StudioMicrophoneConfig {
+                lock: mic_feed,
+                stereo: stereo_mic,
+            })
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .build::<OggMuxer>(OggMuxerConfig {
+                write_behind: cfg!(target_os = "macos"),
+            })
+            .instrument(error_span!("mic-out"))
+            .await
+    };
+
+    pipeline.context("microphone pipeline setup")
+}
+
+async fn build_system_audio_pipeline(
+    ctx: SegmentTrackContext,
+    system_audio_source: screen_capture::SystemAudioSourceConfig,
+) -> anyhow::Result<OutputPipeline> {
+    // System audio is intermittent (WASAPI loopback only delivers while
+    // sound plays), so its first packet is not a "source ready" marker:
+    // anchor the track at the recording epoch. This keeps a late first
+    // sound from becoming the latest start_time and cutting the head off
+    // the display/mic/camera tracks at playback.
+    let pipeline = if ctx.segment_fragmented {
+        let output_path = ctx.dir.join("system_audio.m4a");
+        OutputPipeline::builder(output_path)
+            .with_audio_source::<screen_capture::SystemAudioSource>(system_audio_source)
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .with_audio_anchor(AudioAnchor::PipelineEpoch)
+            .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                FragmentedAudioMuxerConfig {
+                    shared_pause_state: ctx.shared_pause_state,
+                    write_behind: cfg!(target_os = "macos"),
+                },
+                #[cfg(windows)]
+                &ctx.encoder_preferences,
+            ))
+            .instrument(error_span!("system-audio-out"))
+            .await
+    } else {
+        OutputPipeline::builder(ctx.dir.join("system_audio.ogg"))
+            .with_audio_source::<screen_capture::SystemAudioSource>(system_audio_source)
+            .with_timestamps(ctx.start_time)
+            .with_start_gate(ctx.start_gate)
+            .with_audio_anchor(AudioAnchor::PipelineEpoch)
+            .build::<OggMuxer>(OggMuxerConfig {
+                write_behind: cfg!(target_os = "macos"),
+            })
+            .instrument(error_span!("system-audio-out"))
+            .await
+    };
+
+    pipeline.context("system audio pipeline setup")
+}
+
 #[tracing::instrument(skip_all, name = "segment", fields(index = index))]
 #[allow(clippy::too_many_arguments)]
 async fn create_segment_pipeline(
@@ -4373,97 +4770,114 @@ async fn create_segment_pipeline(
     #[cfg(target_os = "linux")]
     let mut start_time = start_time;
 
-    let (screen, system_audio, cursor_display, screen_frame_size) = if audio_only {
-        let screen = OutputPipeline::builder(dir.join("display.mp4"))
-            .with_video::<sources::AudioOnlyClock>(sources::AudioOnlyClockConfig)
-            .with_timestamps(start_time)
-            .with_start_gate(start_gate.clone())
-            .build::<sources::AudioOnlyStandinMuxer>(())
-            .instrument(error_span!("screen-out"))
-            .await
-            .context("audio-only display pipeline setup")?;
-        let system_audio = if base_inputs.capture_system_audio {
-            Some(
-                audio_only_system_audio(&base_inputs, start_time)
+    let make_track_ctx = |track_start_time: Timestamps| SegmentTrackContext {
+        dir: dir.clone(),
+        start_time: track_start_time,
+        start_gate: start_gate.clone(),
+        segment_fragmented,
+        shared_pause_state: shared_pause_state.clone(),
+        #[cfg(target_os = "macos")]
+        quality,
+        #[cfg(windows)]
+        encoder_preferences: encoder_preferences.clone(),
+    };
+
+    let tracks = if audio_only {
+        let track_ctx = make_track_ctx(start_time);
+        let mic_fut = base_inputs.mic_feed.clone().map(|mic_feed| {
+            build_microphone_pipeline(track_ctx.clone(), mic_feed, base_inputs.stereo_mic).boxed()
+        });
+        let system_audio_fut = base_inputs.capture_system_audio.then(|| {
+            let sys_base_inputs = base_inputs.clone();
+            let sys_ctx = track_ctx.clone();
+            async move {
+                let source = audio_only_system_audio(&sys_base_inputs, start_time)
                     .await
-                    .context("audio-only system audio setup")?,
-            )
-        } else {
-            None
+                    .context("audio-only system audio setup")?;
+                build_system_audio_pipeline(sys_ctx, source).await
+            }
+            .boxed()
+        });
+        let screen_fut = async {
+            match OutputPipeline::builder(dir.join("display.mp4"))
+                .with_video::<sources::AudioOnlyClock>(sources::AudioOnlyClockConfig)
+                .with_timestamps(start_time)
+                .with_start_gate(start_gate.clone())
+                .build::<sources::AudioOnlyStandinMuxer>(())
+                .instrument(error_span!("screen-out"))
+                .await
+                .context("audio-only display pipeline setup")
+            {
+                Ok(screen) => ScreenBranchOutcome::ok(screen, None, (None, None)),
+                Err(error) => ScreenBranchOutcome::err(error),
+            }
         };
-        (screen, system_audio, None, None)
+        Box::pin(build_segment_tracks_parallel(
+            screen_fut.boxed(),
+            None,
+            mic_fut,
+            system_audio_fut,
+        ))
+        .await?
     } else if camera_only {
-        #[cfg(target_os = "linux")]
-        {
-            let camera_feed = base_inputs.camera_feed.clone().ok_or_else(|| {
-                anyhow!(
-                    "Camera-only recording requires a camera, but no camera is currently available. \
-                    Please select a camera in the recording settings before starting. \
-                    If you have already selected a camera, it may have been disconnected or \
-                    failed to initialize. Try reconnecting your camera or selecting a different one."
-                )
-            })?;
+        let camera_feed = base_inputs.camera_feed.clone().ok_or_else(|| {
+            anyhow!(
+                "Camera-only recording requires a camera, but no camera is currently available. \
+                Please select a camera in the recording settings before starting. \
+                If you have already selected a camera, it may have been disconnected or \
+                failed to initialize. Try reconnecting your camera or selecting a different one."
+            )
+        })?;
+        let track_ctx = make_track_ctx(start_time);
+        let mic_fut = base_inputs.mic_feed.clone().map(|mic_feed| {
+            build_microphone_pipeline(track_ctx.clone(), mic_feed, base_inputs.stereo_mic).boxed()
+        });
+        let screen_fut = async {
+            #[cfg(target_os = "linux")]
+            let screen = {
+                let builder = if segment_fragmented {
+                    OutputPipeline::builder(dir.join("display"))
+                } else {
+                    OutputPipeline::builder(screen_output_path.clone())
+                }
+                .with_video::<sources::Camera>(sources::CameraTrackInput::new(camera_feed))
+                .with_timestamps(start_time)
+                .with_start_gate(start_gate.clone());
 
-            let builder = if segment_fragmented {
-                OutputPipeline::builder(dir.join("display"))
-            } else {
-                OutputPipeline::builder(screen_output_path.clone())
-            }
-            .with_video::<sources::Camera>(sources::CameraTrackInput::new(camera_feed))
-            .with_timestamps(start_time)
-            .with_start_gate(start_gate.clone());
-
-            let screen = if segment_fragmented {
-                builder
-                    .build::<crate::ffmpeg::SegmentedVideoMuxer>(
-                        crate::ffmpeg::SegmentedVideoMuxerConfig {
-                            timed_fragments: true,
-                            segment_duration: Duration::from_secs(2),
-                            shared_pause_state: shared_pause_state.clone(),
-                            ..Default::default()
-                        },
-                    )
-                    .instrument(error_span!("screen-out"))
-                    .await
-            } else {
-                builder
-                    .build::<crate::ffmpeg::Mp4Muxer>(())
-                    .instrument(error_span!("screen-out"))
-                    .await
-            }
-            .context("camera-only screen pipeline setup")?;
-
-            (screen, None, None, None)
-        }
-
-        #[cfg(any(target_os = "macos", windows))]
-        {
-            let camera_feed = base_inputs.camera_feed.clone().ok_or_else(|| {
-                anyhow!(
-                    "Camera-only recording requires a camera, but no camera is currently available. \
-                    Please select a camera in the recording settings before starting. \
-                    If you have already selected a camera, it may have been disconnected or \
-                    failed to initialize. Try reconnecting your camera or selecting a different one."
-                )
-            })?;
+                if segment_fragmented {
+                    builder
+                        .build::<crate::ffmpeg::SegmentedVideoMuxer>(
+                            crate::ffmpeg::SegmentedVideoMuxerConfig {
+                                timed_fragments: true,
+                                segment_duration: Duration::from_secs(2),
+                                shared_pause_state: shared_pause_state.clone(),
+                                ..Default::default()
+                            },
+                        )
+                        .instrument(error_span!("screen-out"))
+                        .await
+                } else {
+                    builder
+                        .build::<crate::ffmpeg::Mp4Muxer>(())
+                        .instrument(error_span!("screen-out"))
+                        .await
+                }
+                .context("camera-only screen pipeline setup")
+            };
 
             #[cfg(target_os = "macos")]
             let screen = OutputPipeline::builder(screen_output_path.clone())
-                .with_video::<sources::NativeCamera>(sources::CameraTrackInput::new(
-                    camera_feed.clone(),
-                ))
+                .with_video::<sources::NativeCamera>(sources::CameraTrackInput::new(camera_feed))
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<AVFoundationCameraMuxer>(AVFoundationCameraMuxerConfig::default())
                 .instrument(error_span!("screen-out"))
                 .await
-                .context("camera-only screen pipeline setup")?;
+                .context("camera-only screen pipeline setup");
 
             #[cfg(windows)]
             let screen = OutputPipeline::builder(screen_output_path.clone())
-                .with_video::<sources::NativeCamera>(sources::CameraTrackInput::new(
-                    camera_feed.clone(),
-                ))
+                .with_video::<sources::NativeCamera>(sources::CameraTrackInput::new(camera_feed))
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<WindowsCameraMuxer>(WindowsCameraMuxerConfig {
@@ -4472,18 +4886,30 @@ async fn create_segment_pipeline(
                 })
                 .instrument(error_span!("screen-out"))
                 .await
-                .context("camera-only screen pipeline setup")?;
+                .context("camera-only screen pipeline setup");
 
-            (screen, None, None, None)
-        }
+            match screen {
+                Ok(screen) => ScreenBranchOutcome::ok(screen, None, (None, None)),
+                Err(error) => ScreenBranchOutcome::err(error),
+            }
+        };
+        Box::pin(build_segment_tracks_parallel(
+            screen_fut.boxed(),
+            None,
+            mic_fut,
+            None,
+        ))
+        .await?
     } else {
         let capture_target = base_inputs.capture_target.clone();
-
-        #[cfg(windows)]
-        let d3d_device = d3d_device;
-
         let (display, crop) =
             target_to_display_and_crop(&capture_target).context("target_display_crop")?;
+        #[cfg(target_os = "macos")]
+        let shareable_content = base_inputs
+            .shareable_content
+            .clone()
+            .ok_or_else(|| anyhow!("Missing shareable content"))?;
+
         let compatibility_quality = matches!(quality, crate::StudioQuality::Compatibility);
         let max_capture_size = studio_max_capture_size(quality, camera_active);
         let effective_max_fps = if compatibility_quality && camera_active {
@@ -4492,279 +4918,247 @@ async fn create_segment_pipeline(
             max_fps
         };
 
-        let screen_config = ScreenCaptureConfig::<ScreenCaptureMethod>::init(
-            display,
-            crop,
-            !custom_cursor_capture && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
-            effective_max_fps,
-            max_capture_size,
-            start_time.system_time(),
-            base_inputs.capture_system_audio,
-            #[cfg(any(target_os = "macos", windows))]
-            crate::window_only_target(&capture_target, base_inputs.window_only),
-            #[cfg(target_os = "linux")]
-            sources::screen_capture::LinuxCaptureSource::from_target(&capture_target),
-            #[cfg(windows)]
-            d3d_device,
-            #[cfg(target_os = "macos")]
-            base_inputs
-                .shareable_content
-                .clone()
-                .ok_or_else(|| anyhow!("Missing shareable content"))?,
-            #[cfg(target_os = "macos")]
-            base_inputs.excluded_windows.clone(),
-            #[cfg(target_os = "macos")]
-            true,
-        )
-        .await
-        .context("screen capture init")?;
-
-        let screen_info = screen_config.info();
-        let output_size = calculate_gpu_compatible_size(
-            screen_info.width,
-            screen_info.height,
-            H264_MAX_DIMENSION,
-        );
-
         #[cfg(target_os = "linux")]
-        let (capture_source, system_audio) = {
+        let tracks = {
+            // Wayland portal selection may wait on user interaction and resets
+            // `start_time`, so acquire the screen sources before launching sibling
+            // tracks in parallel.
+            let screen_config = ScreenCaptureConfig::<ScreenCaptureMethod>::init(
+                display,
+                crop,
+                !custom_cursor_capture && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
+                effective_max_fps,
+                max_capture_size,
+                start_time.system_time(),
+                base_inputs.capture_system_audio,
+                sources::screen_capture::LinuxCaptureSource::from_target(&capture_target),
+            )
+            .await
+            .context("screen capture init")?;
+
+            let screen_info = screen_config.info();
+            let output_size = calculate_gpu_compatible_size(
+                screen_info.width,
+                screen_info.height,
+                H264_MAX_DIMENSION,
+            );
+
             let (samples_tx, samples_rx) = crate::cursor::wayland::channel();
             let (capture_source, system_audio, cursor_track) = screen_config
                 .to_sources_with_portal(wayland_cursor_wanted.then_some(samples_tx), initial_portal)
                 .await?;
             wayland_cursor = cursor_track.then_some(samples_rx);
-            (capture_source, system_audio)
-        };
-        #[cfg(not(target_os = "linux"))]
-        let (capture_source, system_audio) = screen_config.to_sources().await?;
-        #[cfg(target_os = "linux")]
-        {
             start_time = Timestamps::now();
-        }
-        #[cfg(target_os = "macos")]
-        let video_encoder = if screen_frames.switched_to_software() {
-            VideoEncoderChoice::Automatic
-        } else {
-            video_encoder
-        };
-        #[cfg(target_os = "macos")]
-        screen_frames.register(capture_source.frame_accounting());
 
-        let screen = ScreenCaptureMethod::make_studio_mode_pipeline(
-            capture_source,
-            screen_output_path.clone(),
-            start_time,
-            start_gate.clone(),
-            segment_fragmented,
-            use_oop_muxer,
-            shared_pause_state.clone(),
-            output_size,
-            quality,
-            video_encoder,
-            video_bitrate,
-            #[cfg(windows)]
-            encoder_preferences.clone(),
-        );
-        #[cfg(windows)]
-        let screen = crate::output_pipeline::with_studio_screen_clock(screen);
-        let screen = screen
-            .instrument(error_span!("screen-out"))
-            .await
-            .context("screen pipeline setup")?;
-
-        (
-            screen,
-            system_audio,
-            Some(display),
-            Some((screen_info.width, screen_info.height)),
-        )
-    };
-
-    #[cfg(target_os = "macos")]
-    let camera = if camera_only || audio_only {
-        None
-    } else if let Some(camera_input) = camera_input {
-        let pipeline = if segment_fragmented {
-            let fragments_dir = dir.join("camera");
-            OutputPipeline::builder(fragments_dir)
-                .with_video::<sources::NativeCamera>(camera_input)
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .build::<MacOSFragmentedM4SCameraMuxer>(MacOSFragmentedM4SCameraMuxerConfig {
-                    shared_pause_state: shared_pause_state.clone(),
-                    ..Default::default()
-                })
-                .instrument(error_span!("camera-out"))
-                .await
-        } else {
-            OutputPipeline::builder(dir.join("camera.mp4"))
-                .with_video::<sources::NativeCamera>(camera_input)
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .build::<AVFoundationCameraMuxer>(AVFoundationCameraMuxerConfig {
-                    compatibility_quality: matches!(quality, crate::StudioQuality::Compatibility),
-                    ..Default::default()
-                })
-                .instrument(error_span!("camera-out"))
-                .await
-        };
-        Some(pipeline.context("camera pipeline setup")?)
-    } else {
-        None
-    };
-
-    #[cfg(windows)]
-    let camera = if camera_only || audio_only {
-        None
-    } else if let Some(camera_input) = camera_input {
-        let pipeline = if segment_fragmented {
-            let fragments_dir = dir.join("camera");
-            OutputPipeline::builder(fragments_dir)
-                .with_video::<sources::NativeCamera>(camera_input)
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .build::<WindowsFragmentedM4SCameraMuxer>(WindowsFragmentedM4SCameraMuxerConfig {
-                    shared_pause_state: shared_pause_state.clone(),
-                    finish_wait: Some(encoder_preferences.finish_wait()),
-                    offload_segment_bookkeeping: true,
-                    ..Default::default()
-                })
-                .instrument(error_span!("camera-out"))
-                .await
-        } else {
-            OutputPipeline::builder(dir.join("camera.mp4"))
-                .with_video::<sources::NativeCamera>(camera_input)
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .build::<WindowsCameraMuxer>(WindowsCameraMuxerConfig {
-                    encoder_preferences: encoder_preferences.clone(),
-                    ..Default::default()
-                })
-                .instrument(error_span!("camera-out"))
-                .await
-        };
-        Some(pipeline.context("camera pipeline setup")?)
-    } else {
-        None
-    };
-
-    #[cfg(target_os = "linux")]
-    let camera = if camera_only || audio_only {
-        None
-    } else if let Some(camera_input) = camera_input {
-        let pipeline = if segment_fragmented {
-            OutputPipeline::builder(dir.join("camera"))
-                .with_video::<sources::Camera>(camera_input)
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .build::<crate::ffmpeg::SegmentedVideoMuxer>(
-                    crate::ffmpeg::SegmentedVideoMuxerConfig {
-                        timed_fragments: true,
-                        segment_duration: Duration::from_secs(2),
-                        shared_pause_state: shared_pause_state.clone(),
-                        ..Default::default()
-                    },
+            let track_ctx = make_track_ctx(start_time);
+            let camera_fut =
+                camera_input.map(|input| build_camera_pipeline(track_ctx.clone(), input).boxed());
+            let mic_fut = base_inputs.mic_feed.clone().map(|mic_feed| {
+                build_microphone_pipeline(track_ctx.clone(), mic_feed, base_inputs.stereo_mic)
+                    .boxed()
+            });
+            let system_audio_fut = system_audio
+                .map(|source| build_system_audio_pipeline(track_ctx.clone(), source).boxed());
+            let screen_fut = async {
+                match ScreenCaptureMethod::make_studio_mode_pipeline(
+                    capture_source,
+                    screen_output_path.clone(),
+                    start_time,
+                    start_gate.clone(),
+                    segment_fragmented,
+                    use_oop_muxer,
+                    shared_pause_state.clone(),
+                    output_size,
+                    quality,
+                    video_encoder,
+                    video_bitrate,
                 )
-                .instrument(error_span!("camera-out"))
+                .instrument(error_span!("screen-out"))
                 .await
-        } else {
-            OutputPipeline::builder(dir.join("camera.mp4"))
-                .with_video::<sources::Camera>(camera_input)
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .build::<crate::ffmpeg::Mp4Muxer>(())
-                .instrument(error_span!("camera-out"))
-                .await
+                .context("screen pipeline setup")
+                {
+                    Ok(screen) => ScreenBranchOutcome::ok(
+                        screen,
+                        None,
+                        (Some(display), Some((screen_info.width, screen_info.height))),
+                    ),
+                    Err(error) => ScreenBranchOutcome::err(error),
+                }
+            };
+            Box::pin(build_segment_tracks_parallel(
+                screen_fut.boxed(),
+                camera_fut,
+                mic_fut,
+                system_audio_fut,
+            ))
+            .await?
         };
-        Some(pipeline.context("camera pipeline setup")?)
-    } else {
-        None
+
+        #[cfg(not(target_os = "linux"))]
+        let tracks = {
+            let track_ctx = make_track_ctx(start_time);
+            let camera_fut =
+                camera_input.map(|input| build_camera_pipeline(track_ctx.clone(), input).boxed());
+            let mic_fut = base_inputs.mic_feed.clone().map(|mic_feed| {
+                build_microphone_pipeline(track_ctx.clone(), mic_feed, base_inputs.stereo_mic)
+                    .boxed()
+            });
+            #[cfg(windows)]
+            let system_audio_fut = base_inputs.capture_system_audio.then(|| {
+                build_system_audio_pipeline(
+                    track_ctx.clone(),
+                    screen_capture::SystemAudioSourceConfig,
+                )
+                .boxed()
+            });
+            #[cfg(target_os = "macos")]
+            let system_audio_fut: Option<TrackBuildFuture> = None;
+
+            #[cfg(target_os = "macos")]
+            let screen_system_audio_ctx = track_ctx.clone();
+
+            let screen_fut = {
+                let base_inputs = &base_inputs;
+                let capture_target = &capture_target;
+                let screen_output_path = &screen_output_path;
+                let start_gate = &start_gate;
+                let shared_pause_state = &shared_pause_state;
+                #[cfg(windows)]
+                let encoder_preferences = &encoder_preferences;
+                #[cfg(target_os = "macos")]
+                let screen_frames = &screen_frames;
+                async move {
+                    let screen_config = match ScreenCaptureConfig::<ScreenCaptureMethod>::init(
+                        display,
+                        crop,
+                        !custom_cursor_capture
+                            && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
+                        effective_max_fps,
+                        max_capture_size,
+                        start_time.system_time(),
+                        base_inputs.capture_system_audio,
+                        crate::window_only_target(capture_target, base_inputs.window_only),
+                        #[cfg(windows)]
+                        d3d_device,
+                        #[cfg(target_os = "macos")]
+                        shareable_content,
+                        #[cfg(target_os = "macos")]
+                        base_inputs.excluded_windows.clone(),
+                        #[cfg(target_os = "macos")]
+                        true,
+                    )
+                    .await
+                    .context("screen capture init")
+                    {
+                        Ok(config) => config,
+                        Err(error) => return ScreenBranchOutcome::err(error),
+                    };
+
+                    let screen_info = screen_config.info();
+                    let output_size = calculate_gpu_compatible_size(
+                        screen_info.width,
+                        screen_info.height,
+                        H264_MAX_DIMENSION,
+                    );
+
+                    let (capture_source, system_audio_source) =
+                        match screen_config.to_sources().await {
+                            Ok(sources) => sources,
+                            Err(error) => return ScreenBranchOutcome::err(error),
+                        };
+
+                    #[cfg(target_os = "macos")]
+                    let video_encoder = if screen_frames.switched_to_software() {
+                        VideoEncoderChoice::Automatic
+                    } else {
+                        video_encoder
+                    };
+                    #[cfg(target_os = "macos")]
+                    screen_frames.register(capture_source.frame_accounting());
+
+                    let screen = ScreenCaptureMethod::make_studio_mode_pipeline(
+                        capture_source,
+                        screen_output_path.clone(),
+                        start_time,
+                        start_gate.clone(),
+                        segment_fragmented,
+                        use_oop_muxer,
+                        shared_pause_state.clone(),
+                        output_size,
+                        quality,
+                        video_encoder,
+                        video_bitrate,
+                        #[cfg(windows)]
+                        encoder_preferences.clone(),
+                    );
+                    #[cfg(windows)]
+                    let screen = crate::output_pipeline::with_studio_screen_clock(screen);
+                    let screen = match screen
+                        .instrument(error_span!("screen-out"))
+                        .await
+                        .context("screen pipeline setup")
+                    {
+                        Ok(screen) => screen,
+                        Err(error) => return ScreenBranchOutcome::err(error),
+                    };
+
+                    #[cfg(target_os = "macos")]
+                    let system_audio = if let Some(system_audio_source) = system_audio_source {
+                        // Screen and system audio share a ScreenCaptureKit capturer on macOS,
+                        // so keep system audio startup ordered after screen in this branch.
+                        match build_system_audio_pipeline(
+                            screen_system_audio_ctx,
+                            system_audio_source,
+                        )
+                        .await
+                        {
+                            Ok(pipeline) => Some(pipeline),
+                            Err(error) => {
+                                return ScreenBranchOutcome::err_with_screen(screen, error);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    #[cfg(windows)]
+                    let system_audio = {
+                        let _ = system_audio_source;
+                        None
+                    };
+
+                    ScreenBranchOutcome::ok(
+                        screen,
+                        system_audio,
+                        (Some(display), Some((screen_info.width, screen_info.height))),
+                    )
+                }
+            };
+
+            Box::pin(build_segment_tracks_parallel(
+                screen_fut.boxed(),
+                camera_fut,
+                mic_fut,
+                system_audio_fut,
+            ))
+            .await?
+        };
+
+        tracks
     };
 
-    let microphone = if let Some(mic_feed) = base_inputs.mic_feed {
-        let pipeline = if segment_fragmented {
-            let output_path = dir.join("audio-input.m4a");
-            OutputPipeline::builder(output_path)
-                .with_audio_source::<sources::StudioMicrophone>(sources::StudioMicrophoneConfig {
-                    lock: mic_feed,
-                    stereo: base_inputs.stereo_mic,
-                })
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
-                    FragmentedAudioMuxerConfig {
-                        shared_pause_state: shared_pause_state.clone(),
-                        write_behind: cfg!(target_os = "macos"),
-                    },
-                    #[cfg(windows)]
-                    &encoder_preferences,
-                ))
-                .instrument(error_span!("mic-out"))
-                .await
-        } else {
-            OutputPipeline::builder(dir.join("audio-input.ogg"))
-                .with_audio_source::<sources::StudioMicrophone>(sources::StudioMicrophoneConfig {
-                    lock: mic_feed,
-                    stereo: base_inputs.stereo_mic,
-                })
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .build::<OggMuxer>(OggMuxerConfig {
-                    write_behind: cfg!(target_os = "macos"),
-                })
-                .instrument(error_span!("mic-out"))
-                .await
-        };
-        Some(pipeline.context("microphone pipeline setup")?)
-    } else {
-        None
-    };
-
-    let system_audio = if let Some(system_audio_source) = system_audio {
-        // System audio is intermittent (WASAPI loopback only delivers while
-        // sound plays), so its first packet is not a "source ready" marker:
-        // anchor the track at the recording epoch. This keeps a late first
-        // sound from becoming the latest start_time and cutting the head off
-        // the display/mic/camera tracks at playback.
-        let pipeline = if segment_fragmented {
-            let output_path = dir.join("system_audio.m4a");
-            OutputPipeline::builder(output_path)
-                .with_audio_source::<screen_capture::SystemAudioSource>(system_audio_source)
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .with_audio_anchor(AudioAnchor::PipelineEpoch)
-                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
-                    FragmentedAudioMuxerConfig {
-                        shared_pause_state: shared_pause_state.clone(),
-                        write_behind: cfg!(target_os = "macos"),
-                    },
-                    #[cfg(windows)]
-                    &encoder_preferences,
-                ))
-                .instrument(error_span!("system-audio-out"))
-                .await
-        } else {
-            OutputPipeline::builder(dir.join("system_audio.ogg"))
-                .with_audio_source::<screen_capture::SystemAudioSource>(system_audio_source)
-                .with_timestamps(start_time)
-                .with_start_gate(start_gate.clone())
-                .with_audio_anchor(AudioAnchor::PipelineEpoch)
-                .build::<OggMuxer>(OggMuxerConfig {
-                    write_behind: cfg!(target_os = "macos"),
-                })
-                .instrument(error_span!("system-audio-out"))
-                .await
-        };
-        Some(pipeline.context("system audio pipeline setup")?)
-    } else {
-        None
-    };
+    let SegmentTrackPipelines {
+        screen,
+        system_audio,
+        camera,
+        microphone,
+        meta: (cursor_display, screen_frame_size),
+    } = tracks;
 
     #[cfg(target_os = "linux")]
     let custom_cursor_capture = custom_cursor_capture || wayland_cursor.is_some();
 
-    let cursor = if camera_only || audio_only {
-        None
+    let cursor_result = if camera_only || audio_only {
+        Ok(None)
     } else {
         (custom_cursor_capture || keyboard_capture)
             .then(move || {
@@ -4840,7 +5234,15 @@ async fn create_segment_pipeline(
                     actor: cursor,
                 })
             })
-            .transpose()?
+            .transpose()
+    };
+
+    let cursor = match cursor_result {
+        Ok(cursor) => cursor,
+        Err(error) => {
+            stop_partial_segment_pipelines(Some(screen), system_audio, camera, microphone).await;
+            return Err(error.into());
+        }
     };
 
     info!("pipeline playing");
@@ -9614,6 +10016,536 @@ mod tests {
             chrono::NaiveDateTime::parse_from_str(date_time, "%Y-%m-%d at %H.%M.%S").is_ok(),
             "{name}"
         );
+    }
+
+    struct StopTrackingVideoSourceConfig {
+        inner: ChannelVideoSourceConfig<TestVideoFrame>,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct StopTrackingVideoSource {
+        inner: ChannelVideoSource<TestVideoFrame>,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl crate::output_pipeline::VideoSource for StopTrackingVideoSource {
+        type Config = StopTrackingVideoSourceConfig;
+        type Frame = TestVideoFrame;
+
+        async fn setup(
+            config: Self::Config,
+            video_tx: futures::channel::mpsc::Sender<Self::Frame>,
+            ctx: &mut crate::output_pipeline::SetupCtx,
+        ) -> anyhow::Result<Self> {
+            let inner = ChannelVideoSource::setup(config.inner, video_tx, ctx).await?;
+            Ok(Self {
+                inner,
+                stopped: config.stopped,
+            })
+        }
+
+        fn video_info(&self) -> VideoInfo {
+            self.inner.video_info()
+        }
+
+        fn stop(&mut self) -> futures::future::BoxFuture<'_, anyhow::Result<()>> {
+            let stopped = self.stopped.clone();
+            async move {
+                stopped.store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
+            .boxed()
+        }
+    }
+
+    struct StopTrackingAudioSourceConfig {
+        inner: ChannelAudioSourceConfig,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct StopTrackingAudioSource {
+        inner: ChannelAudioSource,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl AudioSource for StopTrackingAudioSource {
+        type Config = StopTrackingAudioSourceConfig;
+
+        fn setup(
+            config: Self::Config,
+            audio_tx: futures::channel::mpsc::Sender<crate::output_pipeline::AudioFrame>,
+            ctx: &mut crate::output_pipeline::SetupCtx,
+        ) -> impl std::future::Future<Output = anyhow::Result<Self>> + 'static {
+            let stopped = config.stopped;
+            let setup = ChannelAudioSource::setup(config.inner, audio_tx, ctx);
+            async move {
+                let inner = setup.await?;
+                Ok(Self { inner, stopped })
+            }
+        }
+
+        fn audio_info(&self) -> cap_media_info::AudioInfo {
+            self.inner.audio_info()
+        }
+
+        fn stop(&mut self) -> impl std::future::Future<Output = anyhow::Result<()>> + Send {
+            let stopped = self.stopped.clone();
+            async move {
+                stopped.store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
+        }
+    }
+
+    async fn tracking_video_pipeline(
+        path: PathBuf,
+        timestamps: Timestamps,
+        start_gate: Option<RecordingStartGate>,
+        rx: flume::Receiver<TestVideoFrame>,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    ) -> anyhow::Result<OutputPipeline> {
+        OutputPipeline::builder(path)
+            .with_video::<StopTrackingVideoSource>(StopTrackingVideoSourceConfig {
+                inner: ChannelVideoSourceConfig::new(test_video_info(), rx),
+                stopped,
+            })
+            .with_timestamps(timestamps)
+            .with_start_gate(start_gate)
+            .build::<SuccessfulVideoMuxer>(())
+            .await
+    }
+
+    async fn tracking_audio_pipeline(
+        path: PathBuf,
+        timestamps: Timestamps,
+        start_gate: Option<RecordingStartGate>,
+        rx: futures::channel::mpsc::Receiver<crate::output_pipeline::AudioFrame>,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    ) -> anyhow::Result<OutputPipeline> {
+        OutputPipeline::builder(path)
+            .with_audio_source::<StopTrackingAudioSource>(StopTrackingAudioSourceConfig {
+                inner: ChannelAudioSourceConfig::new(test_audio_info(), rx),
+                stopped,
+            })
+            .with_timestamps(timestamps)
+            .with_start_gate(start_gate)
+            .build::<FailingAudioMuxer>(FailingAudioMuxerConfig {
+                fail_after_frame: u64::MAX,
+            })
+            .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn parallel_segment_track_setup_runs_concurrently_and_synchronizes_on_start_gate() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let timestamps = Timestamps::now();
+        let start_gate = RecordingStartGate::new();
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+
+        let (screen_tx, screen_rx) = flume::bounded(8);
+        let (camera_tx, camera_rx) = flume::bounded(8);
+        let (mut mic_tx, mic_rx) = futures::channel::mpsc::channel(8);
+        let (mut sys_tx, sys_rx) = futures::channel::mpsc::channel(8);
+
+        let screen_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let camera_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mic_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sys_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let screen_fut = {
+            let barrier = barrier.clone();
+            let path = temp_dir.path().join("display.mp4");
+            let gate = start_gate.clone();
+            let stopped = screen_stopped.clone();
+            async move {
+                barrier.wait().await;
+                match tracking_video_pipeline(path, timestamps, Some(gate), screen_rx, stopped)
+                    .await
+                {
+                    Ok(screen) => ScreenBranchOutcome::ok(screen, None, ()),
+                    Err(error) => ScreenBranchOutcome::err(error),
+                }
+            }
+        };
+        let camera_fut = {
+            let barrier = barrier.clone();
+            let path = temp_dir.path().join("camera.mp4");
+            let gate = start_gate.clone();
+            let stopped = camera_stopped.clone();
+            async move {
+                barrier.wait().await;
+                tracking_video_pipeline(path, timestamps, Some(gate), camera_rx, stopped).await
+            }
+            .boxed()
+        };
+        let mic_fut = {
+            let barrier = barrier.clone();
+            let path = temp_dir.path().join("audio-input.ogg");
+            let gate = start_gate.clone();
+            let stopped = mic_stopped.clone();
+            async move {
+                barrier.wait().await;
+                tracking_audio_pipeline(path, timestamps, Some(gate), mic_rx, stopped).await
+            }
+            .boxed()
+        };
+        let sys_fut = {
+            let barrier = barrier.clone();
+            let path = temp_dir.path().join("system_audio.ogg");
+            let gate = start_gate.clone();
+            let stopped = sys_stopped.clone();
+            async move {
+                barrier.wait().await;
+                tracking_audio_pipeline(path, timestamps, Some(gate), sys_rx, stopped).await
+            }
+            .boxed()
+        };
+
+        let built = tokio::time::timeout(
+            Duration::from_secs(5),
+            build_segment_tracks_parallel(
+                screen_fut,
+                Some(camera_fut),
+                Some(mic_fut),
+                Some(sys_fut),
+            ),
+        )
+        .await
+        .expect("all 4 track builders must reach the concurrency barrier simultaneously")
+        .expect("parallel segment track build succeeds");
+
+        let pipeline = Pipeline {
+            start_time: timestamps,
+            start_gate: Some(start_gate.clone()),
+            screen: built.screen,
+            microphone: built.microphone,
+            camera: built.camera,
+            cursor: None,
+            system_audio: built.system_audio,
+            track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
+            watcher_task: None,
+            stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            system_audio_required: false,
+        };
+
+        let arm_at = Timestamps::now();
+        let pre_arm = Timestamp::Instant(
+            arm_at
+                .instant()
+                .checked_sub(Duration::from_millis(50))
+                .unwrap(),
+        );
+        let post_arm = Timestamp::Instant(arm_at.instant() + Duration::from_millis(20));
+
+        screen_tx
+            .send(TestVideoFrame { timestamp: pre_arm })
+            .unwrap();
+        camera_tx
+            .send(TestVideoFrame { timestamp: pre_arm })
+            .unwrap();
+        mic_tx
+            .try_send(crate::output_pipeline::AudioFrame::new(
+                test_audio_info().empty_frame(960),
+                pre_arm,
+            ))
+            .unwrap();
+        sys_tx
+            .try_send(crate::output_pipeline::AudioFrame::new(
+                test_audio_info().empty_frame(960),
+                pre_arm,
+            ))
+            .unwrap();
+
+        assert!(start_gate.arm_at(arm_at));
+
+        screen_tx
+            .send(TestVideoFrame {
+                timestamp: post_arm,
+            })
+            .unwrap();
+        camera_tx
+            .send(TestVideoFrame {
+                timestamp: post_arm,
+            })
+            .unwrap();
+        mic_tx
+            .try_send(crate::output_pipeline::AudioFrame::new(
+                test_audio_info().empty_frame(960),
+                post_arm,
+            ))
+            .unwrap();
+        sys_tx
+            .try_send(crate::output_pipeline::AudioFrame::new(
+                test_audio_info().empty_frame(960),
+                post_arm,
+            ))
+            .unwrap();
+
+        let wait_first = |mut watch: watch::Receiver<Option<Timestamp>>| async move {
+            loop {
+                if let Some(ts) = *watch.borrow_and_update() {
+                    return ts;
+                }
+                watch.changed().await.unwrap();
+            }
+        };
+        let (screen_first, camera_first, mic_first, sys_first) = tokio::time::timeout(
+            Duration::from_secs(5),
+            futures::future::join4(
+                wait_first(pipeline.screen.first_timestamp_watch()),
+                wait_first(pipeline.camera.as_ref().unwrap().first_timestamp_watch()),
+                wait_first(
+                    pipeline
+                        .microphone
+                        .as_ref()
+                        .unwrap()
+                        .first_timestamp_watch(),
+                ),
+                wait_first(
+                    pipeline
+                        .system_audio
+                        .as_ref()
+                        .unwrap()
+                        .first_timestamp_watch(),
+                ),
+            ),
+        )
+        .await
+        .expect("all 4 tracks admit post-arm frames");
+
+        assert!(screen_first.signed_duration_since_secs(arm_at) >= 0.0);
+        assert!(camera_first.signed_duration_since_secs(arm_at) >= 0.0);
+        assert!(mic_first.signed_duration_since_secs(arm_at) >= 0.0);
+        assert!(sys_first.signed_duration_since_secs(arm_at) >= 0.0);
+
+        let stopped = pipeline.stop().await.unwrap();
+        assert!(stopped.all_tracks_stopped);
+        assert!(stopped.media_error.is_none());
+        assert_eq!(stopped.pipeline.screen.video_frame_count, 1);
+        assert_eq!(stopped.pipeline.camera.unwrap().video_frame_count, 1);
+        assert!(screen_stopped.load(std::sync::atomic::Ordering::Acquire));
+        assert!(camera_stopped.load(std::sync::atomic::Ordering::Acquire));
+        assert!(mic_stopped.load(std::sync::atomic::Ordering::Acquire));
+        assert!(sys_stopped.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn parallel_segment_track_setup_cleans_up_siblings_when_a_track_fails() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let timestamps = Timestamps::now();
+        let closed_gate = RecordingStartGate::new();
+
+        {
+            let (_screen_tx, screen_rx) = flume::bounded(4);
+            let (_mic_tx, mic_rx) = futures::channel::mpsc::channel(4);
+            let (_sys_tx, sys_rx) = futures::channel::mpsc::channel(4);
+            let screen_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mic_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let sys_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            #[cfg(target_os = "macos")]
+            let scope = crate::output_pipeline::PipelineBuildScope::new_macos_segment();
+            #[cfg(not(target_os = "macos"))]
+            let scope = crate::output_pipeline::PipelineBuildScope::new();
+
+            let err = crate::output_pipeline::finish_pipeline_startup(&scope, {
+                let dir = temp_dir.path().to_path_buf();
+                let gate = closed_gate.clone();
+                let screen_stopped = screen_stopped.clone();
+                let mic_stopped = mic_stopped.clone();
+                let sys_stopped = sys_stopped.clone();
+                async move {
+                    let screen_fut = {
+                        let path = dir.join("a-display.mp4");
+                        let gate = gate.clone();
+                        async move {
+                            match tracking_video_pipeline(
+                                path,
+                                timestamps,
+                                Some(gate),
+                                screen_rx,
+                                screen_stopped,
+                            )
+                            .await
+                            {
+                                Ok(screen) => ScreenBranchOutcome::ok(screen, None, ()),
+                                Err(error) => ScreenBranchOutcome::err(error),
+                            }
+                        }
+                    };
+                    let camera_fut =
+                        async move { Err::<OutputPipeline, _>(anyhow!("camera init boom")) }
+                            .boxed();
+                    let mic_fut = {
+                        let path = dir.join("a-mic.ogg");
+                        let gate = gate.clone();
+                        async move {
+                            tracking_audio_pipeline(
+                                path,
+                                timestamps,
+                                Some(gate),
+                                mic_rx,
+                                mic_stopped,
+                            )
+                            .await
+                        }
+                        .boxed()
+                    };
+                    let sys_fut = {
+                        let path = dir.join("a-sys.ogg");
+                        async move {
+                            tracking_audio_pipeline(
+                                path,
+                                timestamps,
+                                Some(gate),
+                                sys_rx,
+                                sys_stopped,
+                            )
+                            .await
+                        }
+                        .boxed()
+                    };
+                    build_segment_tracks_parallel(
+                        screen_fut,
+                        Some(camera_fut),
+                        Some(mic_fut),
+                        Some(sys_fut),
+                    )
+                    .await
+                }
+            })
+            .await
+            .err()
+            .expect("camera failure must fail parallel build");
+
+            assert!(err.to_string().contains("camera init boom"), "{err:#}");
+            assert!(
+                err.downcast_ref::<crate::output_pipeline::PipelineStartupCleanupUnconfirmed>()
+                    .is_none(),
+                "cleanup must confirm quiescence: {err:#}"
+            );
+            assert!(screen_stopped.load(std::sync::atomic::Ordering::Acquire));
+            assert!(mic_stopped.load(std::sync::atomic::Ordering::Acquire));
+            assert!(sys_stopped.load(std::sync::atomic::Ordering::Acquire));
+        }
+
+        {
+            let (_screen_tx, screen_rx) = flume::bounded(4);
+            let (_camera_tx, camera_rx) = flume::bounded(4);
+            let (_mic_tx, mic_rx) = futures::channel::mpsc::channel(4);
+            let screen_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let camera_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mic_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            let screen_fut = {
+                let path = temp_dir.path().join("b-display.mp4");
+                let stopped = screen_stopped.clone();
+                async move {
+                    let screen =
+                        tracking_video_pipeline(path, timestamps, None, screen_rx, stopped)
+                            .await
+                            .unwrap();
+                    ScreenBranchOutcome::<()>::err_with_screen(
+                        screen,
+                        anyhow!("coupled system audio boom"),
+                    )
+                }
+            };
+            let camera_fut = {
+                let path = temp_dir.path().join("b-camera.mp4");
+                let stopped = camera_stopped.clone();
+                async move {
+                    tracking_video_pipeline(path, timestamps, None, camera_rx, stopped).await
+                }
+                .boxed()
+            };
+            let mic_fut = {
+                let path = temp_dir.path().join("b-mic.ogg");
+                let stopped = mic_stopped.clone();
+                async move { tracking_audio_pipeline(path, timestamps, None, mic_rx, stopped).await }
+                    .boxed()
+            };
+
+            let err =
+                build_segment_tracks_parallel(screen_fut, Some(camera_fut), Some(mic_fut), None)
+                    .await
+                    .err()
+                    .expect("coupled system audio failure must fail build");
+
+            assert!(
+                err.to_string().contains("coupled system audio boom"),
+                "{err:#}"
+            );
+            assert!(screen_stopped.load(std::sync::atomic::Ordering::Acquire));
+            assert!(camera_stopped.load(std::sync::atomic::Ordering::Acquire));
+            assert!(mic_stopped.load(std::sync::atomic::Ordering::Acquire));
+        }
+
+        {
+            let (_mic_tx, mic_rx) = futures::channel::mpsc::channel(4);
+            let mic_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let screen_fut = async { ScreenBranchOutcome::<()>::err(anyhow!("screen init boom")) };
+            let camera_fut =
+                async { Err::<OutputPipeline, _>(anyhow!("camera secondary boom")) }.boxed();
+            let mic_fut = {
+                let path = temp_dir.path().join("c-mic.ogg");
+                let stopped = mic_stopped.clone();
+                async move { tracking_audio_pipeline(path, timestamps, None, mic_rx, stopped).await }
+                    .boxed()
+            };
+
+            let err =
+                build_segment_tracks_parallel(screen_fut, Some(camera_fut), Some(mic_fut), None)
+                    .await
+                    .err()
+                    .expect("screen failure must fail build");
+
+            assert!(err.to_string().contains("screen init boom"), "{err:#}");
+            assert!(mic_stopped.load(std::sync::atomic::Ordering::Acquire));
+        }
+
+        {
+            let (_screen_tx, screen_rx) = flume::bounded(4);
+            let (_mic_tx, mic_rx) = futures::channel::mpsc::channel(4);
+            let screen_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mic_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            let screen_fut = {
+                let path = temp_dir.path().join("d-display.mp4");
+                let stopped = screen_stopped.clone();
+                async move {
+                    let screen =
+                        tracking_video_pipeline(path, timestamps, None, screen_rx, stopped)
+                            .await
+                            .unwrap();
+                    ScreenBranchOutcome::ok(screen, None, ())
+                }
+            };
+            let camera_fut: TrackBuildFuture = async move {
+                panic!("simulated camera setup panic");
+            }
+            .boxed();
+            let mic_fut = {
+                let path = temp_dir.path().join("d-mic.ogg");
+                let stopped = mic_stopped.clone();
+                async move { tracking_audio_pipeline(path, timestamps, None, mic_rx, stopped).await }
+                    .boxed()
+            };
+
+            let err =
+                build_segment_tracks_parallel(screen_fut, Some(camera_fut), Some(mic_fut), None)
+                    .await
+                    .err()
+                    .expect("panicking camera task must fail build");
+
+            assert!(
+                err.to_string()
+                    .contains("camera pipeline setup task failed"),
+                "{err:#}"
+            );
+            assert!(screen_stopped.load(std::sync::atomic::Ordering::Acquire));
+            assert!(mic_stopped.load(std::sync::atomic::Ordering::Acquire));
+        }
     }
 }
 

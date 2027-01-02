@@ -8,8 +8,8 @@ use std::{
 };
 
 use cap_muxer_protocol::{
-    Frame, InitVideo, PACKET_FLAG_KEYFRAME, Packet, STREAM_INDEX_VIDEO, StartParams, write_frame,
-    write_packet,
+    Frame, InitVideo, PACKET_FLAG_KEYFRAME, Packet, STREAM_INDEX_VIDEO, StartParams, read_frame,
+    write_frame, write_packet,
 };
 use ffmpeg::{codec, format, frame};
 
@@ -138,4 +138,94 @@ fn an_orphaned_muxer_finishes_its_open_fragment() {
         ["segment_001.m4s", "segment_002.m4s", "segment_003.m4s"],
         "every fragment, including the one open when the recorder died, is finished"
     );
+}
+
+#[test]
+fn ready_handshake_emits_ready_frame_on_stdout_and_eof_on_init_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("display");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cap-muxer"))
+        .env("CAP_MUXER_LOG", "info")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    write_frame(
+        &mut stdin,
+        &Frame::InitVideo(InitVideo {
+            codec: "libx264".into(),
+            width: WIDTH,
+            height: HEIGHT,
+            frame_rate_num: FPS,
+            frame_rate_den: 1,
+            time_base_num: 1,
+            time_base_den: FPS,
+            extradata: Vec::new(),
+            segment_duration_ms: 1000,
+        }),
+    )
+    .unwrap();
+    write_frame(
+        &mut stdin,
+        &Frame::Start(StartParams {
+            output_directory: output.to_string_lossy().into_owned(),
+            init_segment_name: "init.mp4".into(),
+            media_segment_pattern: "segment_$Number%03d$.m4s".into(),
+        }),
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    assert!(matches!(read_frame(&mut stdout).unwrap(), Frame::Ready));
+    drop(stdout);
+
+    write_frame(&mut stdin, &Frame::Finish).unwrap();
+    stdin.flush().unwrap();
+    drop(stdin);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+
+    let mut failing = Command::new(env!("CARGO_BIN_EXE_cap-muxer"))
+        .env("CAP_MUXER_LOG", "info")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = failing.stdin.take().unwrap();
+    let mut stdout = failing.stdout.take().unwrap();
+    write_frame(
+        &mut stdin,
+        &Frame::InitVideo(InitVideo {
+            codec: "nonexistent_test_codec".into(),
+            width: WIDTH,
+            height: HEIGHT,
+            frame_rate_num: FPS,
+            frame_rate_den: 1,
+            time_base_num: 1,
+            time_base_den: FPS,
+            extradata: Vec::new(),
+            segment_duration_ms: 1000,
+        }),
+    )
+    .unwrap();
+    write_frame(
+        &mut stdin,
+        &Frame::Start(StartParams {
+            output_directory: directory.path().join("bad").to_string_lossy().into_owned(),
+            init_segment_name: "init.mp4".into(),
+            media_segment_pattern: "segment_$Number%03d$.m4s".into(),
+        }),
+    )
+    .unwrap();
+    let _ = stdin.flush();
+    assert!(matches!(
+        read_frame(&mut stdout),
+        Err(cap_muxer_protocol::ProtocolError::Io(err))
+            if err.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
+    drop(stdin);
+    assert_eq!(failing.wait().unwrap().code(), Some(30));
 }

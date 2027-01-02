@@ -7,6 +7,7 @@ pub const PROTOCOL_VERSION: u16 = 1;
 pub const FRAME_KIND_INIT_VIDEO: u8 = 0x10;
 pub const FRAME_KIND_INIT_AUDIO: u8 = 0x11;
 pub const FRAME_KIND_START: u8 = 0x20;
+pub const FRAME_KIND_READY: u8 = 0x21;
 pub const FRAME_KIND_PACKET: u8 = 0x30;
 pub const FRAME_KIND_FINISH: u8 = 0x40;
 pub const FRAME_KIND_ABORT: u8 = 0x41;
@@ -44,6 +45,7 @@ pub enum Frame {
     InitVideo(InitVideo),
     InitAudio(InitAudio),
     Start(StartParams),
+    Ready,
     Packet(Packet),
     Finish,
     Abort(String),
@@ -96,6 +98,7 @@ impl Frame {
             Frame::InitVideo(_) => FRAME_KIND_INIT_VIDEO,
             Frame::InitAudio(_) => FRAME_KIND_INIT_AUDIO,
             Frame::Start(_) => FRAME_KIND_START,
+            Frame::Ready => FRAME_KIND_READY,
             Frame::Packet(_) => FRAME_KIND_PACKET,
             Frame::Finish => FRAME_KIND_FINISH,
             Frame::Abort(_) => FRAME_KIND_ABORT,
@@ -174,7 +177,7 @@ fn encode_body(frame: &Frame) -> Vec<u8> {
             body.write_u64::<LittleEndian>(p.duration).unwrap();
             write_bytes(&mut body, &p.data).unwrap();
         }
-        Frame::Finish => {}
+        Frame::Ready | Frame::Finish => {}
         Frame::Abort(reason) => {
             write_string(&mut body, reason).unwrap();
         }
@@ -327,6 +330,7 @@ pub fn read_frame<R: Read>(r: &mut R) -> Result<Frame, ProtocolError> {
                 media_segment_pattern,
             }))
         }
+        FRAME_KIND_READY => Ok(Frame::Ready),
         FRAME_KIND_PACKET => {
             let mut packet = read_packet_header(&mut body_reader)?;
             packet.data = read_bytes(&mut body_reader)?;
@@ -747,5 +751,26 @@ mod tests {
             Frame::Abort(reason) => assert_eq!(reason, "encoder died"),
             other => panic!("expected Abort, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn round_trips_ready_frame() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &Frame::Ready).unwrap();
+        assert_eq!(buf.len(), 16);
+        assert_eq!(&buf[0..4], &MAGIC.to_le_bytes());
+        assert_eq!(&buf[4..6], &PROTOCOL_VERSION.to_le_bytes());
+        assert_eq!(buf[6], FRAME_KIND_READY);
+        assert_eq!(buf[7], 0);
+        assert_eq!(&buf[8..12], &0u32.to_le_bytes());
+        let decoded = read_frame(&mut Cursor::new(&buf)).unwrap();
+        assert!(matches!(decoded, Frame::Ready));
+    }
+
+    #[test]
+    fn rejects_stray_bytes_as_ready_frame() {
+        let stray = b"ffmpeg warning: unexpected stdout line\n";
+        let err = read_frame(&mut Cursor::new(stray.as_slice())).unwrap_err();
+        assert!(matches!(err, ProtocolError::BadMagic(..)));
     }
 }

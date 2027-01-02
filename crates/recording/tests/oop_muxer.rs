@@ -69,6 +69,36 @@ fn subprocess_spawns_and_finishes_cleanly_without_packets() {
     assert_eq!(report.packets_written, 0);
 }
 
+#[test]
+fn subprocess_ready_handshake_succeeds_and_reports_bad_init_during_spawn() {
+    use cap_recording::oop_muxer::MuxerSubprocessError;
+
+    let bin = setup_muxer_binary();
+    let temp_dir = TempDir::new().unwrap();
+
+    for i in 0..3 {
+        let output_dir = temp_dir.path().join(format!("video-{i}"));
+        let config = minimal_video_config(&output_dir, Vec::new());
+        let subprocess =
+            MuxerSubprocess::spawn(bin.clone(), config, None).expect("spawn cap-muxer subprocess");
+        let report = subprocess.finish().expect("finish cap-muxer subprocess");
+        assert_eq!(report.exit_code, Some(0));
+    }
+
+    let mut invalid_config = minimal_video_config(&temp_dir.path().join("invalid"), Vec::new());
+    invalid_config.video_init.as_mut().unwrap().codec = "nonexistent_codec_xyz".to_string();
+    let err = MuxerSubprocess::spawn(bin, invalid_config, None)
+        .err()
+        .expect("invalid codec must fail immediately during init");
+    match err {
+        MuxerSubprocessError::ExitDuringInit(reason) => {
+            assert!(reason.contains("exit_code=30"), "{reason}");
+            assert!(reason.contains("video codec not found"), "{reason}");
+        }
+        other => panic!("expected ExitDuringInit, got {other:?}"),
+    }
+}
+
 fn empty_audio_init() -> AudioStreamInit {
     AudioStreamInit {
         codec: "aac".into(),
@@ -218,6 +248,14 @@ fn subprocess_exits_after_finish_or_abort_without_waiting_for_stdin_eof() {
 }
 
 #[cfg(unix)]
+fn ready_frame_shell_command() -> String {
+    let mut bytes = Vec::with_capacity(16);
+    cap_muxer_protocol::write_frame(&mut bytes, &cap_muxer_protocol::Frame::Ready).unwrap();
+    let escaped: String = bytes.iter().map(|b| format!("\\{b:03o}")).collect();
+    format!("printf '{escaped}'")
+}
+
+#[cfg(unix)]
 #[test]
 fn finish_waits_for_a_muxer_that_takes_more_than_five_seconds_to_exit() {
     use cap_muxer_protocol::{Frame, read_frame};
@@ -227,7 +265,12 @@ fn finish_waits_for_a_muxer_that_takes_more_than_five_seconds_to_exit() {
 
     let directory = TempDir::new().unwrap();
     let binary = directory.path().join("slow-exit-muxer");
-    std::fs::write(&binary, "#!/bin/sh\ncat > \"$0.received\"\nsleep 6\n").unwrap();
+    let ready = ready_frame_shell_command();
+    std::fs::write(
+        &binary,
+        format!("#!/bin/sh\n{ready}\ncat > \"$0.received\"\nsleep 6\n"),
+    )
+    .unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = minimal_video_config(&directory.path().join("video"), Vec::new());
     let mut subprocess = MuxerSubprocess::spawn(binary, config, None).unwrap();
@@ -264,7 +307,12 @@ fn finish_preserves_packets_when_a_slow_muxer_takes_more_than_five_seconds() {
 
     let directory = TempDir::new().unwrap();
     let binary = directory.path().join("slow-muxer");
-    std::fs::write(&binary, "#!/bin/sh\nsleep 6\ncat > \"$0.received\"\n").unwrap();
+    let ready = ready_frame_shell_command();
+    std::fs::write(
+        &binary,
+        format!("#!/bin/sh\n{ready}\nsleep 6\ncat > \"$0.received\"\n"),
+    )
+    .unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = minimal_video_config(&directory.path().join("video"), Vec::new());
     let mut subprocess = MuxerSubprocess::spawn(binary, config, None).unwrap();
