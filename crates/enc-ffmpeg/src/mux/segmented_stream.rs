@@ -215,7 +215,7 @@ pub(crate) fn notify_segment(sender: &SegmentSender, event: SegmentCompletedEven
 }
 
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
-    atomic_write_json_unless(path, data, || false)
+    atomic_write_json_unless(path, data, || false).map(|_| ())
 }
 
 /// Writes like [`atomic_write_json`], but drops the write instead of
@@ -225,7 +225,7 @@ fn atomic_write_json_unless<T: Serialize>(
     path: &Path,
     data: &T,
     cancelled: impl Fn() -> bool,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     let temp_path = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(data)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -239,22 +239,29 @@ fn atomic_write_json_unless<T: Serialize>(
         if let Err(error) = std::fs::remove_file(&temp_path) {
             tracing::debug!(%error, path = %temp_path.display(), "Could not remove an unpublished manifest");
         }
-        return Ok(());
+        return Ok(false);
     }
 
     std::fs::rename(&temp_path, path)?;
 
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = std::fs::File::open(parent)
-        && let Err(e) = dir.sync_all()
-    {
-        tracing::warn!(
-            "Directory fsync failed after rename for {}: {e}",
-            parent.display()
-        );
-    }
+    let synced = match path.parent() {
+        Some(parent) => match std::fs::File::open(parent) {
+            Ok(dir) => match dir.sync_all() {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(
+                        "Directory fsync failed after rename for {}: {e}",
+                        parent.display()
+                    );
+                    false
+                }
+            },
+            Err(_) => false,
+        },
+        None => true,
+    };
 
-    Ok(())
+    Ok(synced)
 }
 
 fn sync_file(path: &Path) {
@@ -351,8 +358,8 @@ struct SegmentLedger {
     segment_tx: SegmentSender,
     init_notified: bool,
     cancelled: Arc<AtomicBool>,
-    last_in_progress_manifest_attempt: Mutex<Option<Instant>>,
-    last_successful_manifest_signature: Mutex<Option<ManifestSignature>>,
+    last_in_progress_manifest_attempt: Box<Mutex<Option<(Instant, ManifestSignature)>>>,
+    last_successful_manifest_signature: Box<Mutex<Option<ManifestSignature>>>,
 }
 
 impl MuxTarget for SegmentMux {
@@ -966,8 +973,8 @@ impl SegmentedVideoEncoder {
                 segment_tx: segment_tx.clone(),
                 init_notified: false,
                 cancelled: Arc::default(),
-                last_in_progress_manifest_attempt: Mutex::new(None),
-                last_successful_manifest_signature: Mutex::new(None),
+                last_in_progress_manifest_attempt: Box::new(Mutex::new(None)),
+                last_successful_manifest_signature: Box::new(Mutex::new(None)),
             }),
             initial_manifest_pending: true,
             encoder_tail_lost: false,
@@ -1539,6 +1546,25 @@ impl SegmentMux {
     }
 }
 
+fn manifest_write_due(
+    signature: ManifestSignature,
+    last_success: Option<ManifestSignature>,
+    last_attempt: Option<(Instant, ManifestSignature)>,
+    now: Instant,
+) -> bool {
+    if last_success == Some(signature) {
+        return false;
+    }
+    let Some((attempted_at, attempt_signature)) = last_attempt else {
+        return true;
+    };
+    let elapsed = now.saturating_duration_since(attempted_at) >= IN_PROGRESS_MANIFEST_MIN_INTERVAL;
+    if last_success.is_none() {
+        return signature != attempt_signature || elapsed;
+    }
+    elapsed
+}
+
 impl SegmentLedger {
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
@@ -1636,7 +1662,8 @@ impl SegmentLedger {
     }
 
     fn write_in_progress_manifest(&self) -> bool {
-        *lock(&self.last_in_progress_manifest_attempt) = Some(Instant::now());
+        *lock(&self.last_in_progress_manifest_attempt) =
+            Some((Instant::now(), self.manifest_signature()));
         let mut segments: Vec<SegmentEntry> = self
             .completed_segments
             .iter()
@@ -1679,18 +1706,19 @@ impl SegmentLedger {
         };
 
         let manifest_path = self.base_path.join("manifest.json");
-        if let Err(e) = atomic_write_json_unless(&manifest_path, &manifest, || self.is_cancelled())
-        {
-            tracing::warn!(
-                "Failed to write in-progress manifest to {}: {e}",
-                manifest_path.display()
-            );
-            false
-        } else if !self.is_cancelled() {
-            *lock(&self.last_successful_manifest_signature) = Some(self.manifest_signature());
-            true
-        } else {
-            false
+        match atomic_write_json_unless(&manifest_path, &manifest, || self.is_cancelled()) {
+            Ok(true) => {
+                *lock(&self.last_successful_manifest_signature) = Some(self.manifest_signature());
+                true
+            }
+            Ok(false) => false,
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to write in-progress manifest to {}: {e}",
+                    manifest_path.display()
+                );
+                false
+            }
         }
     }
 
@@ -1706,15 +1734,10 @@ impl SegmentLedger {
 
     fn write_in_progress_manifest_throttled(&self) -> bool {
         let signature = self.manifest_signature();
-        if *lock(&self.last_successful_manifest_signature) == Some(signature) {
-            return false;
-        }
+        let last_success = *lock(&self.last_successful_manifest_signature);
         let last_attempt = *lock(&self.last_in_progress_manifest_attempt);
-        let due = last_attempt.is_none_or(|attempted_at| {
-            Instant::now().saturating_duration_since(attempted_at)
-                >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
-        });
-        due && self.write_in_progress_manifest()
+        manifest_write_due(signature, last_success, last_attempt, Instant::now())
+            && self.write_in_progress_manifest()
     }
 
     fn finalize_pending_tmp_files(&self) {
@@ -4647,8 +4670,8 @@ mod tests {
             segment_tx: SegmentSender::default(),
             init_notified: false,
             cancelled: Arc::default(),
-            last_in_progress_manifest_attempt: Mutex::new(None),
-            last_successful_manifest_signature: Mutex::new(None),
+            last_in_progress_manifest_attempt: Box::new(Mutex::new(None)),
+            last_successful_manifest_signature: Box::new(Mutex::new(None)),
         }
     }
 
@@ -4694,8 +4717,9 @@ mod tests {
         push_dummy_segment(&mut ledger, 2);
         ledger.flush_pending_segments();
         assert_eq!(std::fs::read(&manifest_path).unwrap(), first);
-        *lock(&ledger.last_in_progress_manifest_attempt) =
-            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *lock(&ledger.last_in_progress_manifest_attempt) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|attempted_at| (attempted_at, first_signature));
         *lock(&ledger.last_successful_manifest_signature) = Some(first_signature);
         ledger.flush_pending_segments();
         let retried = std::fs::read(&manifest_path).unwrap();
@@ -4738,14 +4762,16 @@ mod tests {
         );
         writes += u32::from(flush(&mut ledger));
         assert_eq!(writes, 1);
-        *lock(&ledger.last_in_progress_manifest_attempt) =
-            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *lock(&ledger.last_in_progress_manifest_attempt) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|attempted_at| (attempted_at, written_signature));
         *lock(&ledger.last_successful_manifest_signature) = Some(written_signature);
         writes += u32::from(flush(&mut ledger));
         assert_eq!(writes, 2);
         let written_signature = ledger.manifest_signature();
-        *lock(&ledger.last_in_progress_manifest_attempt) =
-            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        *lock(&ledger.last_in_progress_manifest_attempt) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|attempted_at| (attempted_at, written_signature));
         *lock(&ledger.last_successful_manifest_signature) = Some(written_signature);
         writes += u32::from(flush(&mut ledger));
         assert_eq!(writes, 2);
@@ -4757,18 +4783,69 @@ mod tests {
         let base_path = temp.path().to_path_buf();
         let mut ledger = dummy_ledger(base_path.clone());
         push_dummy_segment(&mut ledger, 1);
+        ledger.flush_pending_segments();
+        let success = *lock(&ledger.last_successful_manifest_signature);
+        assert!(success.is_some());
+        push_dummy_segment(&mut ledger, 2);
+        let attempt_signature = ledger.manifest_signature();
         std::fs::create_dir(base_path.join("manifest.json.tmp")).unwrap();
+        *lock(&ledger.last_in_progress_manifest_attempt) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|attempted_at| (attempted_at, attempt_signature));
         ledger.flush_pending_segments();
         let attempt = *lock(&ledger.last_in_progress_manifest_attempt);
         assert!(attempt.is_some());
-        assert_eq!(*lock(&ledger.last_successful_manifest_signature), None);
+        assert_eq!(*lock(&ledger.last_successful_manifest_signature), success);
         ledger.flush_pending_segments();
         assert_eq!(*lock(&ledger.last_in_progress_manifest_attempt), attempt);
-        *lock(&ledger.last_in_progress_manifest_attempt) =
-            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+        let past_attempt = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|attempted_at| (attempted_at, attempt_signature));
+        *lock(&ledger.last_in_progress_manifest_attempt) = past_attempt;
         ledger.flush_pending_segments();
-        assert_ne!(*lock(&ledger.last_in_progress_manifest_attempt), attempt);
-        assert_eq!(*lock(&ledger.last_successful_manifest_signature), None);
+        assert_ne!(
+            *lock(&ledger.last_in_progress_manifest_attempt),
+            past_attempt
+        );
+        assert_eq!(*lock(&ledger.last_successful_manifest_signature), success);
+    }
+
+    #[test]
+    fn manifest_write_due_covers_never_succeeded_and_backoff() {
+        let now = Instant::now();
+        let signature = (1, 2, Duration::from_secs(2), 10, 1);
+        let other = (0, 1, Duration::ZERO, 0, 0);
+        let past = now
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .unwrap();
+        assert!(manifest_write_due(signature, None, None, now));
+        assert!(manifest_write_due(signature, None, Some((now, other)), now));
+        assert!(!manifest_write_due(
+            signature,
+            None,
+            Some((now, signature)),
+            now
+        ));
+        assert!(manifest_write_due(
+            signature,
+            None,
+            Some((past, signature)),
+            now
+        ));
+        assert!(!manifest_write_due(signature, Some(signature), None, now));
+        assert!(!manifest_write_due(
+            signature,
+            Some(other),
+            Some((now, other)),
+            now
+        ));
+        assert!(manifest_write_due(
+            signature,
+            Some(other),
+            Some((past, other)),
+            now
+        ));
+        assert!(manifest_write_due(signature, Some(other), None, now));
     }
 
     #[test]

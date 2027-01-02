@@ -20,6 +20,10 @@ const IN_PROGRESS_MANIFEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
 type ManifestSignature = (usize, u32, Duration, u64, usize);
 
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
+    atomic_write_json_synced(path, data).map(|_| ())
+}
+
+fn atomic_write_json_synced<T: Serialize>(path: &Path, data: &T) -> std::io::Result<bool> {
     let temp_path = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(data)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -30,17 +34,24 @@ fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()>
 
     std::fs::rename(&temp_path, path)?;
 
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = std::fs::File::open(parent)
-        && let Err(e) = dir.sync_all()
-    {
-        tracing::warn!(
-            "Directory fsync failed after rename for {}: {e}",
-            parent.display()
-        );
-    }
+    let synced = match path.parent() {
+        Some(parent) => match std::fs::File::open(parent) {
+            Ok(dir) => match dir.sync_all() {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(
+                        "Directory fsync failed after rename for {}: {e}",
+                        parent.display()
+                    );
+                    false
+                }
+            },
+            Err(_) => false,
+        },
+        None => true,
+    };
 
-    Ok(())
+    Ok(synced)
 }
 
 fn sync_file(path: &Path) {
@@ -105,8 +116,27 @@ pub struct FragmentManifestTracker {
     codec_info: CodecInfo,
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     init_notified: bool,
-    last_in_progress_manifest_attempt: Mutex<Option<Instant>>,
+    last_in_progress_manifest_attempt: Mutex<Option<(Instant, ManifestSignature)>>,
     last_successful_manifest_signature: Mutex<Option<ManifestSignature>>,
+}
+
+fn manifest_write_due(
+    signature: ManifestSignature,
+    last_success: Option<ManifestSignature>,
+    last_attempt: Option<(Instant, ManifestSignature)>,
+    now: Instant,
+) -> bool {
+    if last_success == Some(signature) {
+        return false;
+    }
+    let Some((attempted_at, attempt_signature)) = last_attempt else {
+        return true;
+    };
+    let elapsed = now.saturating_duration_since(attempted_at) >= IN_PROGRESS_MANIFEST_MIN_INTERVAL;
+    if last_success.is_none() {
+        return signature != attempt_signature || elapsed;
+    }
+    elapsed
 }
 
 impl FragmentManifestTracker {
@@ -262,7 +292,8 @@ impl FragmentManifestTracker {
         *self
             .last_in_progress_manifest_attempt
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((Instant::now(), self.manifest_signature()));
         let mut segments: Vec<SegmentEntry> = self
             .completed_segments
             .iter()
@@ -304,8 +335,8 @@ impl FragmentManifestTracker {
         };
 
         let manifest_path = self.base_path.join("manifest.json");
-        match atomic_write_json(&manifest_path, &manifest) {
-            Ok(()) => {
+        match atomic_write_json_synced(&manifest_path, &manifest) {
+            Ok(true) => {
                 *self
                     .last_successful_manifest_signature
                     .lock()
@@ -313,6 +344,7 @@ impl FragmentManifestTracker {
                     Some(self.manifest_signature());
                 true
             }
+            Ok(false) => false,
             Err(e) => {
                 tracing::warn!(
                     "Failed to write in-progress manifest to {}: {e}",
@@ -339,18 +371,12 @@ impl FragmentManifestTracker {
             .last_successful_manifest_signature
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if last_success == Some(signature) {
-            return false;
-        }
         let last_attempt = *self
             .last_in_progress_manifest_attempt
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let due = last_attempt.is_none_or(|attempted_at| {
-            Instant::now().saturating_duration_since(attempted_at)
-                >= IN_PROGRESS_MANIFEST_MIN_INTERVAL
-        });
-        due && self.write_in_progress_manifest()
+        manifest_write_due(signature, last_success, last_attempt, Instant::now())
+            && self.write_in_progress_manifest()
     }
 
     pub fn finalize(&mut self, _end_timestamp: Duration) {
@@ -720,8 +746,9 @@ mod tests {
         *tracker
             .last_in_progress_manifest_attempt
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|attempted_at| (attempted_at, initial_signature));
         *tracker
             .last_successful_manifest_signature
             .lock()
@@ -735,8 +762,9 @@ mod tests {
         *tracker
             .last_in_progress_manifest_attempt
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Instant::now().checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now()
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .map(|attempted_at| (attempted_at, written_signature));
         *tracker
             .last_successful_manifest_signature
             .lock()
@@ -758,5 +786,43 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(base.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["is_complete"], false);
+    }
+
+    #[test]
+    fn manifest_write_due_covers_never_succeeded_and_backoff() {
+        let now = Instant::now();
+        let signature = (1, 2, Duration::from_secs(2), 10, 1);
+        let other = (0, 1, Duration::ZERO, 0, 0);
+        let past = now
+            .checked_sub(IN_PROGRESS_MANIFEST_MIN_INTERVAL + Duration::from_secs(1))
+            .unwrap();
+        assert!(manifest_write_due(signature, None, None, now));
+        assert!(manifest_write_due(signature, None, Some((now, other)), now));
+        assert!(!manifest_write_due(
+            signature,
+            None,
+            Some((now, signature)),
+            now
+        ));
+        assert!(manifest_write_due(
+            signature,
+            None,
+            Some((past, signature)),
+            now
+        ));
+        assert!(!manifest_write_due(signature, Some(signature), None, now));
+        assert!(!manifest_write_due(
+            signature,
+            Some(other),
+            Some((now, other)),
+            now
+        ));
+        assert!(manifest_write_due(
+            signature,
+            Some(other),
+            Some((past, other)),
+            now
+        ));
+        assert!(manifest_write_due(signature, Some(other), None, now));
     }
 }
