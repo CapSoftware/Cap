@@ -1,6 +1,16 @@
 import { createHash } from "node:crypto";
 import { Organisation, Storage, User, Video } from "@cap/web-domain";
-import { Cause, Effect, Exit, Layer, Option } from "effect";
+import {
+	Cause,
+	Clock,
+	Effect,
+	Exit,
+	Fiber,
+	Layer,
+	Option,
+	TestClock,
+	TestContext,
+} from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@cap/env", () => ({
@@ -29,6 +39,7 @@ import {
 	getGoogleDriveRecordingDownload,
 	getGoogleDriveRecordingResponse,
 	isGoogleDriveStorageFull,
+	refreshGoogleDriveAccessToken,
 	syncGoogleDriveVideoNames,
 } from "../../../../packages/web-backend/src/Storage/GoogleDrive";
 import { getGoogleDriveVideoNames } from "../../../../packages/web-backend/src/Storage/google-drive-names";
@@ -2803,5 +2814,72 @@ describe("Google Drive storage quota", () => {
 		);
 		expect(reads()).toBe(3);
 		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("complete");
+	});
+});
+
+describe("Google Drive token refresh lease", () => {
+	it("fails instead of waiting forever when the lease cannot be claimed", async () => {
+		let claims = 0;
+		const exit = await Effect.runPromise(
+			Effect.gen(function* () {
+				const refresh = yield* Effect.fork(
+					refreshGoogleDriveAccessToken(makeConfig(), {
+						cacheKey: "unclaimable",
+						getInitialAccessTokenCache: () => Effect.succeed(Option.none()),
+						getAccessTokenCache: () => Effect.succeed(Option.none()),
+						claimRefreshLease: () =>
+							Effect.sync(() => {
+								claims++;
+								return false;
+							}),
+						saveAccessTokenCache: () => Effect.succeed(false),
+						releaseRefreshLease: () => Effect.void,
+					}),
+				);
+				yield* TestClock.adjust("10 minutes");
+				const settled = yield* Fiber.poll(refresh);
+				yield* Fiber.interrupt(refresh);
+				return Option.getOrUndefined(settled);
+			}).pipe(Effect.provide(TestContext.TestContext)),
+		);
+
+		expect(exit && Exit.isFailure(exit)).toBe(true);
+		expect(claims).toBe(2);
+	});
+
+	it("uses the token of the peer that claims an abandoned lease first", async () => {
+		const peerToken = {
+			accessToken: "peer-token",
+			expiresAt: new Date(Date.now() + 3_600_000),
+		};
+		let claims = 0;
+		const token = await Effect.runPromise(
+			Effect.gen(function* () {
+				const refresh = yield* Effect.fork(
+					refreshGoogleDriveAccessToken(makeConfig(), {
+						cacheKey: "claimed-by-peer",
+						getInitialAccessTokenCache: () => Effect.succeed(Option.none()),
+						getAccessTokenCache: () =>
+							Clock.currentTimeMillis.pipe(
+								Effect.map((now) =>
+									now >= 30_000 ? Option.some(peerToken) : Option.none(),
+								),
+							),
+						claimRefreshLease: () =>
+							Effect.sync(() => {
+								claims++;
+								return false;
+							}),
+						saveAccessTokenCache: () => Effect.succeed(false),
+						releaseRefreshLease: () => Effect.void,
+					}),
+				);
+				yield* TestClock.adjust("10 minutes");
+				return yield* Fiber.join(refresh);
+			}).pipe(Effect.provide(TestContext.TestContext)),
+		);
+
+		expect(token).toBe(peerToken.accessToken);
+		expect(claims).toBe(2);
 	});
 });
