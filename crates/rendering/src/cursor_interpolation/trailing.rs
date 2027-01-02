@@ -91,7 +91,15 @@ impl Path {
     }
 
     fn position_at(&self, t: f64) -> (f64, f64) {
-        let next = self.samples.partition_point(|sample| sample.t <= t);
+        self.position_after(t, self.samples.partition_point(|sample| sample.t <= t))
+    }
+
+    fn position_near(&self, t: f64, hint: &mut usize) -> (f64, f64) {
+        *hint = partition_point_near(&self.samples, *hint, |sample| sample.t <= t);
+        self.position_after(t, *hint)
+    }
+
+    fn position_after(&self, t: f64, next: usize) -> (f64, f64) {
         let Some(index) = next.checked_sub(1) else {
             return (self.samples[0].x, self.samples[0].y);
         };
@@ -131,6 +139,23 @@ impl Path {
     }
 }
 
+/// `items.partition_point(pred)` for a sorted slice, first checking `hint`
+/// and the few indices after it, where a caller stepping 1 ms at a time
+/// almost always finds the answer.
+fn partition_point_near<T>(items: &[T], hint: usize, pred: impl Fn(&T) -> bool) -> usize {
+    let mut index = hint.min(items.len());
+    for _ in 0..4 {
+        if index > 0 && !pred(&items[index - 1]) {
+            break;
+        }
+        if index == items.len() || !pred(&items[index]) {
+            return index;
+        }
+        index += 1;
+    }
+    items.partition_point(pred)
+}
+
 type Knot = (f64, f64);
 
 /// Planned lead in ms, piecewise linear between knots in time order: the
@@ -154,8 +179,20 @@ impl<'a> Lead<'a> {
     }
 
     fn planned_at(&self, t: f64) -> f64 {
-        let next = self.committed.partition_point(|knot| knot.0 <= t)
-            + self.extra.partition_point(|knot| knot.0 <= t);
+        self.planned_after(
+            t,
+            self.committed.partition_point(|knot| knot.0 <= t)
+                + self.extra.partition_point(|knot| knot.0 <= t),
+        )
+    }
+
+    fn at_near(&self, t: f64, hint: &mut (usize, usize)) -> f64 {
+        hint.0 = partition_point_near(self.committed, hint.0, |knot| knot.0 <= t);
+        hint.1 = partition_point_near(self.extra, hint.1, |knot| knot.0 <= t);
+        self.planned_after(t, hint.0 + hint.1).max(0.0)
+    }
+
+    fn planned_after(&self, t: f64, next: usize) -> f64 {
         let Some(a) = next.checked_sub(1).and_then(|index| self.knot(index)) else {
             return 0.0;
         };
@@ -324,10 +361,13 @@ impl Spring<'_> {
         let mut t = from;
         let mut bucket = f64::NAN;
         let (mut tension, mut friction, mut omega, mut critical) = (0.0, 0.0, 0.0, 0.0);
+        let (mut sample_hint, mut knot_hint) = (0, (0, 0));
         while t < to {
             let next = to.min(t.floor() + 1.0);
             let dt = next - t;
-            let (tx, ty) = self.path.position_at(next + lead.at(next));
+            let (tx, ty) = self
+                .path
+                .position_near(next + lead.at_near(next, &mut knot_hint), &mut sample_hint);
             if self.mass <= 0.0 || self.tension <= 0.0 {
                 state = State::resting_at((tx, ty));
             } else if !(state.x == tx && state.y == ty && state.vx == 0.0 && state.vy == 0.0) {
@@ -429,6 +469,16 @@ struct GroupPlan<'a> {
     speed: &'a [SpeedBump],
     window_start: f64,
     committed_states: Option<Vec<State>>,
+    tried: Vec<TriedLead>,
+}
+
+/// A `try_lead` result, kept because the searches over leads and speeds
+/// often ask for the same one again.
+struct TriedLead {
+    lead_ms: f64,
+    speed: f64,
+    give_up_above: f64,
+    choice: Option<Choice>,
 }
 
 impl<'a> GroupPlan<'a> {
@@ -454,6 +504,7 @@ impl<'a> GroupPlan<'a> {
                 .max(group.start - APPROACH_WINDOW_MS - MAX_LEAD_MS)
                 .floor(),
             committed_states: None,
+            tried: Vec::new(),
         }
     }
 
@@ -614,6 +665,31 @@ impl<'a> GroupPlan<'a> {
     /// tolerance, with a lead of `lead_ms` at `speed`. Stops once past
     /// `give_up_above`.
     fn try_lead(&mut self, lead_ms: f64, speed: f64, give_up_above: f64) -> Option<Choice> {
+        // A run that never gave up is the same under any limit it stays
+        // within, so only a run cut short needs the exact limit to match.
+        let reusable = |tried: &TriedLead| {
+            tried.lead_ms.to_bits() == lead_ms.to_bits()
+                && tried.speed.to_bits() == speed.to_bits()
+                && tried.choice.as_ref().is_none_or(|choice| {
+                    tried.give_up_above.to_bits() == give_up_above.to_bits()
+                        || (choice.error_ratio <= tried.give_up_above
+                            && choice.error_ratio <= give_up_above)
+                })
+        };
+        if let Some(tried) = self.tried.iter().find(|tried| reusable(tried)) {
+            return tried.choice.clone();
+        }
+        let choice = self.run_lead(lead_ms, speed, give_up_above);
+        self.tried.push(TriedLead {
+            lead_ms,
+            speed,
+            give_up_above,
+            choice: choice.clone(),
+        });
+        choice
+    }
+
+    fn run_lead(&mut self, lead_ms: f64, speed: f64, give_up_above: f64) -> Option<Choice> {
         let (knots, changes_from) = self.lead_knots(lead_ms)?;
         let bump = (speed > 1.0).then(|| SpeedBump::new(self.group, self.anchor_ms, speed));
         let start = changes_from
@@ -662,12 +738,14 @@ impl<'a> GroupPlan<'a> {
             let count = (self.group.start.ceil() - self.window_start + 1.0).max(1.0) as usize;
             let mut states = Vec::with_capacity(count);
             states.push(first);
-            let mut state = first;
-            for index in 1..count {
-                let at = self.window_start + index as f64;
-                state = self.spring.run(lead, speed, at - 1.0, at, state, |_, _| {});
-                states.push(state);
-            }
+            self.spring.run(
+                lead,
+                speed,
+                self.window_start,
+                self.window_start + (count - 1) as f64,
+                first,
+                |_, state| states.push(state),
+            );
             self.committed_states = Some(states);
         }
         let states = self.committed_states.as_ref().unwrap();
@@ -1183,6 +1261,107 @@ mod tests {
             path.last_rest_ending_by(500.0),
             Some((f64::NEG_INFINITY, 100.0))
         );
+    }
+
+    #[test]
+    fn a_hinted_partition_point_matches_the_full_search() {
+        let times: Vec<f64> = (0..300)
+            .map(|index| (index / 3) as f64 * 7.0 + (index % 3 == 2) as u8 as f64)
+            .collect();
+        for hint in [0, 1, 5, 150, 298, 299, 300, 400] {
+            for step in -20..2200 {
+                let t = step as f64 * 0.5;
+                assert_eq!(
+                    partition_point_near(&times, hint, |&time| time <= t),
+                    times.partition_point(|&time| time <= t),
+                    "{hint} {t}"
+                );
+            }
+        }
+        assert_eq!(
+            partition_point_near(&[] as &[f64], 3, |&time| time <= 1.0),
+            0
+        );
+    }
+
+    #[test]
+    fn a_reused_lead_trial_matches_running_it_again() {
+        let samples: Vec<(f64, f64, f64)> = (0..=375)
+            .map(|index| {
+                let t = index as f64 * 8.0;
+                (t, (t / 3000.0) * 600.0, (t / 400.0).sin() * 40.0)
+            })
+            .chain((0..=250).map(|index| {
+                let t = 4000.0 + index as f64 * 8.0;
+                (t, 600.0 - (t - 4000.0) * 0.2, 30.0)
+            }))
+            .collect();
+        let path = path(&samples);
+        let spring = Spring {
+            path: &path,
+            tension: 125.0,
+            friction: 12.0,
+            mass: 1.5,
+        };
+        let group = Group {
+            start: 4400.0,
+            end: 4600.0,
+            points: vec![(4400.0, 0.001), (4500.0, 0.001), (4600.0, 0.001)],
+        };
+        let plan_from = |anchor_ms: f64| {
+            GroupPlan::new(
+                &spring,
+                &group,
+                anchor_ms,
+                0.0,
+                State::resting_at(path.position_at(anchor_ms)),
+                &[],
+                &[],
+            )
+        };
+        let fresh = |anchor_ms: f64, lead_ms: f64, speed: f64, give_up_above: f64| {
+            format!(
+                "{:?}",
+                plan_from(anchor_ms).run_lead(lead_ms, speed, give_up_above)
+            )
+        };
+
+        for (lead_ms, speed) in [(0.0, 1.0), (40.0, 1.0), (40.0, 2.0)] {
+            let full = fresh(0.0, lead_ms, speed, f64::INFINITY);
+            let cut_short = fresh(0.0, lead_ms, speed, 1.0);
+            assert_ne!(full, cut_short);
+            let error_ratio = plan_from(0.0)
+                .run_lead(lead_ms, speed, f64::INFINITY)
+                .unwrap()
+                .error_ratio;
+
+            let mut plan = plan_from(0.0);
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, 1.0)),
+                cut_short
+            );
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, 1.0)),
+                cut_short
+            );
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, f64::INFINITY)),
+                full
+            );
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, error_ratio * 2.0)),
+                fresh(0.0, lead_ms, speed, error_ratio * 2.0)
+            );
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, 2.0)),
+                fresh(0.0, lead_ms, speed, 2.0)
+            );
+        }
+
+        let mut plan = plan_from(group.start);
+        assert!(plan.try_lead(40.0, 1.0, 1.0).is_none());
+        assert!(plan.try_lead(40.0, 1.0, f64::INFINITY).is_none());
+        assert_eq!(fresh(group.start, 40.0, 1.0, f64::INFINITY), "None");
     }
 
     #[test]
