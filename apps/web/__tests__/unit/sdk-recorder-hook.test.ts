@@ -133,6 +133,24 @@ const start = async () => {
 };
 
 describe("SDK React recorder ownership", () => {
+	it("does not start a microphone-only take when camera access fails", async () => {
+		const denied = new DOMException("Camera access denied", "NotAllowedError");
+		const capture = vi
+			.spyOn(navigator.mediaDevices, "getUserMedia")
+			.mockRejectedValueOnce(denied);
+		await render({ createUpload, mode: "camera" });
+
+		await act(async () => {
+			await expect(value().start()).rejects.toBe(denied);
+		});
+		expect(value().phase).toBe("error");
+		expect(capture).toHaveBeenCalledOnce();
+
+		await start();
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
+	});
+
 	it.each([
 		["server", { apiBase: "https://other.cap.test" }],
 		["camera", { camera: { enabled: true, deviceId: "second-camera" } }],
