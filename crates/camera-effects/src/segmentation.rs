@@ -154,6 +154,25 @@ fn infer(
 }
 
 fn populate_rgb_planes(input: &mut [f32], rgba: &[u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if rgba.len() >= MODEL_CHANNEL_SIZE * 4 && input.len() >= MODEL_CHANNEL_SIZE * 3 {
+        let (red, rest) = input.split_at_mut(MODEL_CHANNEL_SIZE);
+        let (green, blue) = rest.split_at_mut(MODEL_CHANNEL_SIZE);
+        for (i, pixel) in rgba.as_chunks::<4>().0[..MODEL_CHANNEL_SIZE]
+            .iter()
+            .enumerate()
+        {
+            let p = u32::from_le_bytes(*pixel);
+            red[i] = (p & 255) as f32 / 255.;
+            green[i] = ((p >> 8) & 255) as f32 / 255.;
+            blue[i] = ((p >> 16) & 255) as f32 / 255.;
+        }
+        return;
+    }
+    populate_rgb_planes_scalar(input, rgba);
+}
+
+fn populate_rgb_planes_scalar(input: &mut [f32], rgba: &[u8]) {
     let (red, rest) = input.split_at_mut(MODEL_CHANNEL_SIZE);
     let (green, blue) = rest.split_at_mut(MODEL_CHANNEL_SIZE);
 
@@ -569,5 +588,50 @@ mod tests {
         assert_eq!(input[0], 0.0);
         assert_eq!(input[MODEL_CHANNEL_SIZE], 1.0);
         assert_eq!(input[2 * MODEL_CHANNEL_SIZE], 128.0 / 255.0);
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+    #[test]
+    fn normalized_channels_match_on_partial_and_full_frames() {
+        let pixels: Vec<u8> = (0..4 * MODEL_CHANNEL_SIZE + 9)
+            .map(|i| (i.wrapping_mul(71) ^ (i >> 9)) as u8)
+            .collect();
+        for n in [0, 3, 4, 31, 4355, pixels.len() - 9, pixels.len()] {
+            let mut expected = vec![-1.; 3 * MODEL_CHANNEL_SIZE];
+            let mut actual = expected.clone();
+            populate_rgb_planes_scalar(&mut expected, &pixels[..n]);
+            populate_rgb_planes(&mut actual, &pixels[..n]);
+            assert_eq!(expected, actual);
+        }
+    }
+    #[test]
+    #[ignore = "optimized benchmark"]
+    fn bench_camera_planes() {
+        let rgba: Vec<u8> = (0..4 * MODEL_CHANNEL_SIZE)
+            .map(|i| (i.wrapping_mul(71) ^ (i >> 9)) as u8)
+            .collect();
+        let mut input = vec![0.; 3 * MODEL_CHANNEL_SIZE];
+        let mut times = [[std::time::Duration::ZERO; 2]; 17];
+        for (i, pair) in times.iter_mut().enumerate() {
+            for j in 0..2 {
+                let n = (i + j) % 2;
+                let run = [populate_rgb_planes_scalar, populate_rgb_planes][n];
+                let start = Instant::now();
+                for _ in 0..60 {
+                    run(black_box(&mut input), black_box(&rgba));
+                    black_box(&input);
+                }
+                pair[n] = start.elapsed();
+            }
+        }
+        for (n, name) in ["scalar", "current"].into_iter().enumerate() {
+            let mut times = times.map(|pair| pair[n]);
+            times.sort_unstable();
+            eprintln!("{name} {:?}", times[8]);
+        }
     }
 }
