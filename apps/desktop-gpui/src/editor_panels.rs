@@ -3190,16 +3190,13 @@ impl EditorWindow {
         }
         self.history.pause();
         self.field_editing = Some(key);
-        self.caption_text_base = match key {
-            FieldKey::CaptionText(index) => self.source_caption_of_track(index),
-            _ => None,
-        };
+        self.caption_text_base =
+            matches!(key, FieldKey::CaptionText(_)).then(|| Box::new(self.project.clone()));
     }
 
-    pub(crate) fn source_caption_of_track(
-        &self,
-        index: usize,
-    ) -> Option<cap_project::CaptionSegment> {
+    /// The source caption track item `index` is drawn from, as it was when
+    /// the caption text field edit began (refinements since included).
+    fn caption_text_base_of(&self, index: usize) -> Option<cap_project::CaptionSegment> {
         let item = self
             .project
             .timeline
@@ -3207,7 +3204,8 @@ impl EditorWindow {
             .caption_segments
             .get(index)?;
         let source_id = crate::transcription::source_caption_id(&item.id);
-        self.project
+        self.caption_text_base
+            .as_ref()?
             .captions
             .as_ref()?
             .segments
@@ -3327,7 +3325,7 @@ impl EditorWindow {
                 });
             }
             FieldKey::CaptionText(index) => {
-                let base = self.caption_text_base.clone();
+                let base = self.caption_text_base_of(index);
                 self.edit_caption_segment(
                     "caption-text",
                     index,

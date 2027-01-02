@@ -2289,7 +2289,7 @@ pub struct EditorWindow {
     pub(crate) fields: HashMap<crate::editor_panels::FieldKey, Entity<ui::TextInputState>>,
     /// Whether a field is currently holding a `history.pause()`, and which.
     pub(crate) field_editing: Option<crate::editor_panels::FieldKey>,
-    pub(crate) caption_text_base: Option<cap_project::CaptionSegment>,
+    pub(crate) caption_text_base: Option<Box<ProjectConfiguration>>,
     _text_events: Vec<gpui::Subscription>,
 
     // -- Config sidebar (E5a) -------------------------------------------------
@@ -3796,36 +3796,16 @@ impl EditorWindow {
             self.canvas_mouse_up(window, cx);
             self.end_timeline_gesture(window, cx);
         }
-        let open_caption = match self.field_editing {
-            Some(crate::editor_panels::FieldKey::CaptionText(index)) => Some(index),
-            _ => None,
-        };
-        let words_of = |caption: Option<cap_project::CaptionSegment>| {
-            caption.map(|caption| {
-                caption
-                    .words
-                    .into_iter()
-                    .map(|word| (word.text, word.start.to_bits(), word.end.to_bits()))
-                    .collect::<Vec<_>>()
-            })
-        };
-        let open_words_before =
-            words_of(open_caption.and_then(|index| self.source_caption_of_track(index)));
         let landed = landing.land(&mut self.project);
         self.history.amend_all(|entry| {
             landing.land(entry);
         });
+        if let Some(base) = self.caption_text_base.as_mut() {
+            landing.land(base);
+        }
         let Some(moved_cuts) = landed else {
             return;
         };
-        // A caption field still open on a caption the refinement retimed
-        // keeps the refined timings from here on.
-        if let Some(index) = open_caption {
-            let after = self.source_caption_of_track(index);
-            if words_of(after.clone()) != open_words_before {
-                self.caption_text_base = after;
-            }
-        }
         self.caption_sync_signature = self.caption_projection_signature();
         self.transcript.dirty = true;
         if moved_cuts > 0 {
