@@ -1059,19 +1059,20 @@ async function AuthorizedContent({
 		!hasActiveUpload &&
 		video.transcriptionStatus !== "COMPLETE" &&
 		video.transcriptionStatus !== "PROCESSING" &&
-		video.transcriptionStatus !== "SKIPPED" &&
 		video.transcriptionStatus !== "NO_AUDIO" &&
 		video.transcriptionStatus !== "ERROR"
 	) {
 		console.log("[ShareVideoPage] Starting transcription for video:", videoId);
-		transcribeVideo(videoId, video.owner.id, aiGenerationEnabled).catch(
-			(error) => {
-				console.error(
-					`[ShareVideoPage] Error transcribing video ${videoId}:`,
-					error,
-				);
-			},
-		);
+		transcribeVideo(videoId, video.owner.id, aiGenerationEnabled, {
+			reopenSkipped: true,
+		}).catch((error) => {
+			console.error(
+				`[ShareVideoPage] Error transcribing video ${videoId}:`,
+				error,
+			);
+		});
+		if (video.transcriptionStatus === "SKIPPED")
+			video.transcriptionStatus = "PROCESSING";
 	}
 
 	const metadata = (video.metadata as VideoMetadata) || {};

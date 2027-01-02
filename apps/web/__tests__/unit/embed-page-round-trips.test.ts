@@ -357,7 +357,18 @@ describe("embed page server load", () => {
 			| undefined;
 		expect(callback).toBeDefined();
 		await callback?.();
-		expect(mocks.transcribe).toHaveBeenCalledWith("video-1", "owner", true);
+		expect(mocks.transcribe).toHaveBeenCalledWith("video-1", "owner", true, {
+			reopenSkipped: true,
+		});
+	});
+
+	it("transcribes a Cap that was skipped once transcripts are back on", async () => {
+		videoData = { ...recording, transcriptionStatus: "SKIPPED" };
+		await loadContent();
+		await mocks.after.mock.calls[0]?.[0]?.();
+		expect(mocks.transcribe).toHaveBeenCalledWith("video-1", "owner", true, {
+			reopenSkipped: true,
+		});
 	});
 
 	it("serves a regular Cap video from Cap tables only, with or without the old sdk flag", async () => {

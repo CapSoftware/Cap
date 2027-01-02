@@ -339,7 +339,6 @@ async function EmbedContent({
 		!rules.settings.disableTranscript &&
 		video.transcriptionStatus !== "COMPLETE" &&
 		video.transcriptionStatus !== "PROCESSING" &&
-		video.transcriptionStatus !== "SKIPPED" &&
 		video.transcriptionStatus !== "NO_AUDIO" &&
 		video.transcriptionStatus !== "ERROR";
 	if (shouldTranscribe) {
@@ -348,7 +347,9 @@ async function EmbedContent({
 				const enabled = videoOwner
 					? await isAiGenerationEnabled(videoOwner)
 					: false;
-				await transcribeVideo(video.id, video.ownerId, enabled);
+				await transcribeVideo(video.id, video.ownerId, enabled, {
+					reopenSkipped: true,
+				});
 			} catch (error) {
 				console.error(
 					`[EmbedVideoPage] Error transcribing video ${video.id}:`,

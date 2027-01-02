@@ -21,6 +21,9 @@ export type TranscribeVideoOptions = {
 	 * post-mux queue if that isn't possible.
 	 */
 	earlyFromSegments?: boolean;
+	/** Transcribe a Cap that was skipped. Only for callers that have checked
+	 * the rules of the spaces it is shared in. */
+	reopenSkipped?: boolean;
 };
 
 const TRANSCRIPTION_ALREADY_HANDLED_MESSAGE =
@@ -121,7 +124,7 @@ export async function transcribeVideo(
 	if (
 		video.transcriptionStatus === "COMPLETE" ||
 		video.transcriptionStatus === "PROCESSING" ||
-		video.transcriptionStatus === "SKIPPED" ||
+		(video.transcriptionStatus === "SKIPPED" && !options.reopenSkipped) ||
 		video.transcriptionStatus === "NO_AUDIO" ||
 		video.transcriptionStatus === "ERROR"
 	) {
@@ -174,6 +177,8 @@ export async function transcribeVideo(
 	const queuedAt = video.metadata?.transcribeOnView
 		? new Date().toISOString()
 		: null;
+	const previousStatus =
+		video.transcriptionStatus === "SKIPPED" ? "SKIPPED" : null;
 
 	try {
 		const transitionResult = await db()
@@ -186,7 +191,14 @@ export async function transcribeVideo(
 						}
 					: {}),
 			})
-			.where(and(eq(videos.id, videoId), isNull(videos.transcriptionStatus)));
+			.where(
+				and(
+					eq(videos.id, videoId),
+					previousStatus === "SKIPPED"
+						? eq(videos.transcriptionStatus, previousStatus)
+						: isNull(videos.transcriptionStatus),
+				),
+			);
 
 		if (getAffectedRows(transitionResult) === 0) {
 			return {
@@ -218,8 +230,13 @@ export async function transcribeVideo(
 
 		await db()
 			.update(videos)
-			.set({ transcriptionStatus: null })
-			.where(eq(videos.id, videoId));
+			.set({ transcriptionStatus: previousStatus })
+			.where(
+				and(
+					eq(videos.id, videoId),
+					eq(videos.transcriptionStatus, "PROCESSING"),
+				),
+			);
 
 		return {
 			success: false,
