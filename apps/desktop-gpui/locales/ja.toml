@@ -4917,6 +4917,18 @@ up_next_in = "{minutes}分後"
 value_placeholder = "語句または名前を入力"
 yes = "はい"
 
+[library.batch_export]
+choose_folder = "ここに書き出す"
+clear = "選択を解除"
+done = { other = "{count}件の録画を書き出しました" }
+export = "書き出す…"
+exporting = "{total}件中{current}件目を書き出し中：{name}"
+failed = { other = "{count}件失敗" }
+finish = "完了"
+selected = { other = "{count}件の録画を選択中" }
+show_folder = "フォルダを表示"
+skipped = { other = "{count}件スキップ" }
+
 [documents.transcript_toggle]
 hide = "文字起こしを隠す"
 show = "文字起こしを表示"

@@ -1269,7 +1269,7 @@ fn a_studio_recording_is_rendered_before_upload_only_when_it_has_no_export() {
     std::fs::write(&output, b"rendered").unwrap();
     assert!(!needs_render_before_upload(&project));
 
-    let profile = upload_render_profile();
+    let profile = default_export_profile();
     assert_eq!(profile.format, ExportFormat::Mp4);
     assert_eq!(
         export_output_path(&project, profile.format, &ExportDestination::ProjectFolder),

@@ -4917,6 +4917,18 @@ up_next_in = "In {minutes} Min."
 value_placeholder = "Wort oder Namen eingeben"
 yes = "ja"
 
+[library.batch_export]
+choose_folder = "Hier exportieren"
+clear = "Auswahl aufheben"
+done = { one = "{count} Aufnahme exportiert", other = "{count} Aufnahmen exportiert" }
+export = "Exportieren…"
+exporting = "Exportiere {current} von {total}: {name}"
+failed = { one = "{count} fehlgeschlagen", other = "{count} fehlgeschlagen" }
+finish = "Fertig"
+selected = { one = "{count} Aufnahme ausgewählt", other = "{count} Aufnahmen ausgewählt" }
+show_folder = "Ordner zeigen"
+skipped = { one = "{count} übersprungen", other = "{count} übersprungen" }
+
 [documents.transcript_toggle]
 hide = "Transkript ausblenden"
 show = "Transkript einblenden"

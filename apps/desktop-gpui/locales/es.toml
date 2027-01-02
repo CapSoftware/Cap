@@ -4917,6 +4917,18 @@ up_next_in = "En {minutes} min"
 value_placeholder = "Escribe una palabra o un nombre"
 yes = "sí"
 
+[library.batch_export]
+choose_folder = "Exportar aquí"
+clear = "Borrar"
+done = { one = "{count} grabación exportada", many = "{count} de grabaciones exportadas", other = "{count} grabaciones exportadas" }
+export = "Exportar…"
+exporting = "Exportando {current} de {total}: {name}"
+failed = { one = "{count} fallida", many = "{count} de fallidas", other = "{count} fallidas" }
+finish = "Listo"
+selected = { one = "{count} grabación seleccionada", many = "{count} de grabaciones seleccionadas", other = "{count} grabaciones seleccionadas" }
+show_folder = "Mostrar carpeta"
+skipped = { one = "{count} omitida", many = "{count} de omitidas", other = "{count} omitidas" }
+
 [documents.transcript_toggle]
 hide = "Ocultar transcripción"
 show = "Mostrar transcripción"
