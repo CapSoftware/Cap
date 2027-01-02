@@ -571,18 +571,24 @@ impl HoveredWindow {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum PinnedWindowProbe {
+    Closed,
+    Present(Option<HoveredWindow>),
+}
+
 fn probe_pinned_window(
     id: &WindowId,
     hovered: Option<&HoveredWindow>,
-    lookup: impl FnOnce(&WindowId) -> Option<HoveredWindow>,
-) -> Option<HoveredWindow> {
+    lookup: impl FnOnce(&WindowId) -> PinnedWindowProbe,
+) -> PinnedWindowProbe {
     // macOS probes the cursor from the same on-screen list as Window::from_id.
     // Other platforms can have different filtering rules for a cursor hit.
     if cfg!(target_os = "macos")
         && let Some(window) = hovered
         && &window.id == id
     {
-        return Some(window.clone());
+        return PinnedWindowProbe::Present(Some(window.clone()));
     }
     lookup(id)
 }
@@ -688,7 +694,17 @@ impl Global for TargetSelectGlobal {}
 
 impl TargetSelect {
     pub fn init(cx: &mut App) -> Entity<Self> {
-        let select = cx.new(|_| Self {
+        let select = Self::new_select(cx);
+        cx.set_global(TargetSelectGlobal(select.clone()));
+        #[cfg(target_os = "macos")]
+        cx.background_executor()
+            .spawn(async { import_legacy_area_selection() })
+            .detach();
+        select
+    }
+
+    fn new_select(cx: &mut App) -> Entity<Self> {
+        cx.new(|_| Self {
             mode: None,
             recording_mode: Mode::Instant,
             cursor_display: None,
@@ -701,13 +717,7 @@ impl TargetSelect {
             focus_window: saved_focus(),
             focus_center: crate::store::GeneralSettings::load().focus_center,
             _poll: None,
-        });
-        cx.set_global(TargetSelectGlobal(select.clone()));
-        #[cfg(target_os = "macos")]
-        cx.background_executor()
-            .spawn(async { import_legacy_area_selection() })
-            .detach();
-        select
+        })
     }
 
     pub fn global(cx: &App) -> Entity<Self> {
@@ -809,6 +819,21 @@ impl TargetSelect {
         false
     }
 
+    fn refresh_pinned_window(&mut self, requested: &WindowId, probe: PinnedWindowProbe) -> bool {
+        let pinned = match probe {
+            PinnedWindowProbe::Closed => None,
+            PinnedWindowProbe::Present(Some(window)) => Some(window),
+            PinnedWindowProbe::Present(None) => return false,
+        };
+        if self.pinned_window.as_ref().map(|window| &window.id) != Some(requested)
+            || self.pinned_window == pinned
+        {
+            return false;
+        }
+        self.pinned_window = pinned;
+        true
+    }
+
     fn start_polling(&mut self, cx: &mut Context<Self>) {
         self._poll = Some(cx.spawn(async move |this, cx| {
             let mut icon_retry = None;
@@ -836,10 +861,24 @@ impl TargetSelect {
                             .flatten()
                             .as_ref()
                             .and_then(HoveredWindow::from_window);
-                        let pinned = pinned.filter(|_| want_window).and_then(|id| {
-                            probe_pinned_window(&id, window.as_ref(), |id| {
-                                HoveredWindow::from_window(&scap_targets::Window::from_id(id)?)
-                            })
+                        // The pinned window is re-read too: it may have been
+                        // moved or resized, by the picker or by its app.
+                        let pinned = pinned.filter(|_| want_window).map(|id| {
+                            let probe = probe_pinned_window(&id, window.as_ref(), |id| {
+                                scap_targets::Window::from_id_direct(id).map_or(
+                                    PinnedWindowProbe::Closed,
+                                    |window| {
+                                        #[cfg(target_os = "macos")]
+                                        if window.raw_handle().owner_pid().is_none() {
+                                            return PinnedWindowProbe::Closed;
+                                        }
+                                        PinnedWindowProbe::Present(HoveredWindow::from_window(
+                                            &window,
+                                        ))
+                                    },
+                                )
+                            });
+                            (id, probe)
                         });
                         (display, window, pinned)
                     })
@@ -850,21 +889,15 @@ impl TargetSelect {
                         let (display, window, pinned) = probe;
                         let pointer_led =
                             window_shot_picker::pointer_led(this.mode, this.recording_mode);
-                        let pinned_moved = pinned.as_ref().is_some_and(|pinned| {
-                            this.pinned_window
-                                .as_ref()
-                                .is_some_and(|current| current.id == pinned.id && current != pinned)
-                        });
-                        if pinned_moved {
-                            this.pinned_window = pinned;
-                        }
+                        let pinned_changed = pinned
+                            .is_some_and(|(id, probe)| this.refresh_pinned_window(&id, probe));
                         let microphone_fill = crate::ui::MicrophoneLevel::capture_fill(cx);
                         // The mic level stays out of `changed`: only the overlays
                         // drawing the meter repaint for it, below.
                         // The first window probe is a change on its own: it lets
                         // the window picker draw the desktop's tint.
                         let first_probe = want_window && !this.window_probed;
-                        let changed = pinned_moved
+                        let changed = pinned_changed
                             || first_probe
                             || this.cursor_display != display
                             || (!pointer_led && this.hovered_window != window);
@@ -2249,6 +2282,9 @@ impl OverlayWindow {
             }
         }
         if let ScreenCaptureTarget::Window { id } = &target {
+            #[cfg(windows)]
+            let window = scap_targets::Window::from_id_direct(id);
+            #[cfg(not(windows))]
             let window = scap_targets::Window::from_id(id);
             let expected_title = crate::main_window::auto_window_title();
             let actual_title = window.as_ref().and_then(scap_targets::Window::name);
@@ -7473,6 +7509,101 @@ fn request_media_access(permission: crate::permissions::OSPermission, cx: &mut A
 mod tests {
     use super::*;
 
+    fn hovered_window(id: &str) -> HoveredWindow {
+        HoveredWindow {
+            id: id.parse().unwrap(),
+            app_name: "Test app".into(),
+            display_id: "1".parse().unwrap(),
+            bounds: rect(100., 100., 800., 600.),
+        }
+    }
+
+    #[gpui::test]
+    fn closing_the_pinned_window_returns_to_the_hovered_window(cx: &mut gpui::TestAppContext) {
+        let select = cx.update(TargetSelect::new_select);
+        select.update(cx, |select, _| {
+            let pinned = hovered_window("1");
+            let hovered = hovered_window("2");
+            for hovered in [Some(hovered), None] {
+                select.pinned_window = Some(pinned.clone());
+                select.hovered_window = hovered.clone();
+
+                assert!(select.refresh_pinned_window(&pinned.id, PinnedWindowProbe::Closed));
+                assert!(select.pinned_window.is_none());
+                assert_eq!(select.active_window(), hovered.as_ref());
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_live_pinned_window_without_metadata_keeps_its_selection(cx: &mut gpui::TestAppContext) {
+        let select = cx.update(TargetSelect::new_select);
+        select.update(cx, |select, _| {
+            let pinned = hovered_window("1");
+            select.pinned_window = Some(pinned.clone());
+            select.hovered_window = Some(hovered_window("2"));
+
+            assert!(!select.refresh_pinned_window(&pinned.id, PinnedWindowProbe::Present(None)));
+            assert_eq!(select.active_window(), Some(&pinned));
+
+            let restored = HoveredWindow {
+                bounds: rect(200., 150., 640., 480.),
+                ..pinned.clone()
+            };
+            assert!(select.refresh_pinned_window(
+                &pinned.id,
+                PinnedWindowProbe::Present(Some(restored.clone())),
+            ));
+            assert_eq!(select.active_window(), Some(&restored));
+        });
+    }
+
+    #[gpui::test]
+    fn the_pinned_window_follows_moves_without_repainting_unchanged_probes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let select = cx.update(TargetSelect::new_select);
+        select.update(cx, |select, _| {
+            let pinned = hovered_window("1");
+            select.pinned_window = Some(pinned.clone());
+            assert!(!select.refresh_pinned_window(
+                &pinned.id,
+                PinnedWindowProbe::Present(Some(pinned.clone())),
+            ));
+
+            let moved = HoveredWindow {
+                display_id: "2".parse().unwrap(),
+                bounds: rect(200., 150., 640., 480.),
+                ..pinned.clone()
+            };
+            assert!(select.refresh_pinned_window(
+                &pinned.id,
+                PinnedWindowProbe::Present(Some(moved.clone())),
+            ));
+            assert_eq!(select.active_window(), Some(&moved));
+        });
+    }
+
+    #[gpui::test]
+    fn late_window_probes_do_not_replace_a_newer_selection(cx: &mut gpui::TestAppContext) {
+        let select = cx.update(TargetSelect::new_select);
+        select.update(cx, |select, _| {
+            let old = hovered_window("1");
+            let new = hovered_window("2");
+            for current in [Some(new), None] {
+                for result in [
+                    PinnedWindowProbe::Present(Some(old.clone())),
+                    PinnedWindowProbe::Present(None),
+                    PinnedWindowProbe::Closed,
+                ] {
+                    select.pinned_window = current.clone();
+                    assert!(!select.refresh_pinned_window(&old.id, result));
+                    assert_eq!(select.pinned_window, current);
+                }
+            }
+        });
+    }
+
     #[test]
     fn pinned_probe_uses_only_a_current_matching_hover() {
         let hovered = HoveredWindow {
@@ -7482,10 +7613,14 @@ mod tests {
             bounds: rect(100., 20., 600., 300.),
         };
         let other = "43".parse().unwrap();
-        let probe = probe_pinned_window(&hovered.id, Some(&hovered), |_| None);
+        let probe = probe_pinned_window(&hovered.id, Some(&hovered), |_| PinnedWindowProbe::Closed);
         assert_eq!(
-            probe.as_ref(),
-            cfg!(target_os = "macos").then_some(&hovered)
+            probe,
+            if cfg!(target_os = "macos") {
+                PinnedWindowProbe::Present(Some(hovered.clone()))
+            } else {
+                PinnedWindowProbe::Closed
+            }
         );
 
         let moved = HoveredWindow {
@@ -7496,10 +7631,13 @@ mod tests {
         for hit in [Some(&hovered), None] {
             let probe = probe_pinned_window(&moved.id, hit, |id| {
                 assert_eq!(id, &moved.id);
-                Some(moved.clone())
+                PinnedWindowProbe::Present(Some(moved.clone()))
             });
-            assert_eq!(probe.as_ref(), Some(&moved));
-            assert_eq!(probe_pinned_window(&moved.id, hit, |_| None), None);
+            assert_eq!(probe, PinnedWindowProbe::Present(Some(moved.clone())));
+            assert_eq!(
+                probe_pinned_window(&moved.id, hit, |_| PinnedWindowProbe::Closed),
+                PinnedWindowProbe::Closed
+            );
         }
     }
 
