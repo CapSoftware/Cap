@@ -430,14 +430,23 @@ impl TranscriptState {
             self.active = None;
             self.hovered_cut = None;
             // A filler the user chose to keep stays kept through edits
-            // elsewhere: each choice follows its word into the new transcript.
+            // elsewhere: it follows its row into the new transcript when every
+            // word of the row is still there with the same text and start.
             let ignored = self.doc.as_deref().map_or_else(HashSet::new, |old| {
                 self.cleanup
                     .ignored
                     .iter()
-                    .filter_map(|&word| {
-                        let before = old.words.get(word)?;
-                        word_edit::locate(&doc.words, word, &before.text, before.start)
+                    .filter_map(|&start| {
+                        let kept = old.fillers.iter().find(|row| row.words.start == start)?;
+                        let first = kept_word_in(old, &doc, kept.words.start)?;
+                        let words = first..first + kept.words.len();
+                        (kept
+                            .words
+                            .clone()
+                            .zip(words.clone())
+                            .all(|(before, after)| kept_word_in(old, &doc, before) == Some(after))
+                            && doc.fillers.iter().any(|row| row.words == words))
+                        .then_some(first)
                     })
                     .collect()
             });
@@ -622,6 +631,13 @@ pub(crate) fn has_words(project: &cap_project::ProjectConfiguration) -> bool {
             .iter()
             .any(|segment| !segment.words.is_empty())
     })
+}
+
+/// Where word `word` of `old` is in `new`: the same text at the same start.
+fn kept_word_in(old: &TranscriptDoc, new: &TranscriptDoc, word: usize) -> Option<usize> {
+    let before = old.words.get(word)?;
+    word_edit::locate(&new.words, word, &before.text, before.start)
+        .filter(|&after| (new.words[after].start - before.start).abs() < 1e-6)
 }
 
 fn timeline_key(

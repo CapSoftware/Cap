@@ -3423,9 +3423,9 @@ fn kept_fillers_stay_kept_through_other_edits(cx: &mut gpui::TestAppContext) {
     let words = [
         ("We", 1.0, 1.3),
         ("um,", 1.5, 1.8),
-        ("sorted.", 3.2, 3.6),
-        ("The", 5.0, 5.3),
-        ("uh,", 5.6, 5.9),
+        ("sorted.", 1.9, 2.2),
+        ("Click", 2.3, 2.4),
+        ("um,", 2.5, 2.7),
         ("toggle.", 7.8, 8.2),
     ];
     let durations = [10.0];
@@ -3439,40 +3439,34 @@ fn kept_fillers_stay_kept_through_other_edits(cx: &mut gpui::TestAppContext) {
         state
             .live_fillers()
             .iter()
-            .map(|(_, filler)| doc.words[filler.words.start].text.clone())
+            .map(|(_, filler)| {
+                let word = &doc.words[filler.words.start];
+                (word.text.clone(), word.start)
+            })
             .collect::<Vec<_>>()
     };
-    assert_eq!(live(&state), ["um,", "uh,"]);
-    let um = state.doc.as_ref().unwrap().fillers[0].words.start;
-    state.ignore_filler(um);
-    assert_eq!(live(&state), ["uh,"]);
+    let um = |start: f64| ("um,".to_string(), start);
+    assert_eq!(live(&state), [um(1.5), um(2.5)]);
+    let first = state.doc.as_ref().unwrap().fillers[0].words.start;
+    state.ignore_filler(first);
+    assert_eq!(live(&state), [um(2.5)]);
 
     // A word added before the kept filler moves its index; a spelling fix
     // after it changes only the text.
-    project.captions = Some(captions(&[
-        ("Today", 0.5, 0.8),
-        ("We", 1.0, 1.3),
-        ("um,", 1.5, 1.8),
-        ("sorted.", 3.2, 3.6),
-        ("The", 5.0, 5.3),
-        ("uh,", 5.6, 5.9),
-        ("toggled.", 7.8, 8.2),
-    ]));
+    let mut edited = vec![("Today", 0.5, 0.8)];
+    edited.extend_from_slice(&words[..5]);
+    edited.push(("toggled.", 7.8, 8.2));
+    project.captions = Some(captions(&edited));
     state.dirty = true;
     assert!(state.refresh(&project, &durations));
-    assert_eq!(live(&state), ["uh,"]);
+    assert_eq!(live(&state), [um(2.5)]);
 
-    // A kept filler that is itself rewritten is a new word.
-    project.captions = Some(captions(&[
-        ("Today", 0.5, 0.8),
-        ("We", 1.0, 1.3),
-        ("erm,", 1.5, 1.8),
-        ("sorted.", 3.2, 3.6),
-        ("The", 5.0, 5.3),
-        ("uh,", 5.6, 5.9),
-        ("toggled.", 7.8, 8.2),
-    ]));
+    // A kept filler that is itself rewritten is a new row, and its Keep
+    // does not move to the other filler nearby.
+    edited[2] = ("erm,", 1.5, 1.8);
+    project.captions = Some(captions(&edited));
     state.dirty = true;
     assert!(state.refresh(&project, &durations));
+    assert_eq!(live(&state), [("erm,".to_string(), 1.5), um(2.5)]);
     assert!(state.cleanup.ignored.is_empty());
 }
