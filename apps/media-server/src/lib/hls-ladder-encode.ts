@@ -24,6 +24,7 @@ import {
 } from "./media-common";
 import { ProbeBusyError, probeFastestFrameRate } from "./media-probe";
 import {
+	firstDecodableAudioTrack,
 	getProcessTimeoutMs,
 	requireVideoSourceTraits,
 	runTranscodeCommand,
@@ -130,6 +131,7 @@ export async function encodeHlsLadder(
 	const wantsAudio =
 		sourceHasAudio(metadata) && (options.includeAudio ?? !range);
 	const muxAudioWithVideo = wantsAudio && !range;
+	const audioTrack = firstDecodableAudioTrack(metadata);
 
 	await ensureTempDir();
 	const dir = join(getTempDir(), `ladder-${randomUUID()}`);
@@ -157,6 +159,7 @@ export async function encodeHlsLadder(
 		outputDir: dir,
 		videoCodec: metadata.videoCodec,
 		hasAudio: muxAudioWithVideo,
+		audioTrack,
 		sourceFps: hlsLadderSourceFps(metadata.fps, fastestFps),
 		rungs,
 		range,
@@ -234,20 +237,22 @@ export async function encodeHlsLadder(
 				? // The whole video's audio rides with the first slice, so encoding it
 					// would hold that slice to the speed of one AAC encode (about 90 s
 					// for an hour). Stereo AAC-LC is copied instead, in seconds.
-					sourceAudioCopiesToHls(inputPath, signal).then(async (copies) =>
-						runTranscodeCommand(
-							buildHlsAudioArgs({
-								inputPath,
-								outputDir: dir,
-								maxOutputSeconds,
-								copy: copies && !(await isTrimmed()),
-							}),
-							join(dir, audioPlaylistName),
-							metadata.duration * 1_000_000,
-							getProcessTimeoutMs(metadata.duration, PROCESS_TIMEOUT_MS),
-							undefined,
-							signal,
-						),
+					sourceAudioCopiesToHls(inputPath, signal, audioTrack).then(
+						async (copies) =>
+							runTranscodeCommand(
+								buildHlsAudioArgs({
+									inputPath,
+									outputDir: dir,
+									audioTrack,
+									maxOutputSeconds,
+									copy: copies && !(await isTrimmed()),
+								}),
+								join(dir, audioPlaylistName),
+								metadata.duration * 1_000_000,
+								getProcessTimeoutMs(metadata.duration, PROCESS_TIMEOUT_MS),
+								undefined,
+								signal,
+							),
 					)
 				: Promise.resolve();
 		const video = encodeVideo();

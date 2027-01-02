@@ -11,7 +11,10 @@ import {
 	withMediaOperation,
 } from "./media-operations";
 import { spawn } from "./media-spawn";
-import { materializeStreamingInput } from "./media-video";
+import {
+	discardUndecodableAudioArgs,
+	materializeStreamingInput,
+} from "./media-video";
 import { registerSubprocess, terminateProcess } from "./subprocess";
 import { ensureTempDir, getTempDir } from "./temp-files";
 
@@ -20,6 +23,12 @@ export interface AudioExtractionOptions {
 	codec?: "libmp3lame";
 	bitrate?: string;
 	timeoutMs?: number;
+	undecodableAudioTracks?: number[];
+}
+
+export interface AudioTracks {
+	hasAudio: boolean;
+	undecodableAudioTracks: number[];
 }
 
 export interface StreamingExtractResult {
@@ -34,7 +43,12 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const AUDIO_PROBE_MAX_ATTEMPTS = 3;
 const AUDIO_PROBE_RETRY_BASE_MS = 250;
 const AUDIO_PROBE_SCHEMA = z.object({
-	streams: z.array(z.object({ codec_type: z.string().optional() })),
+	streams: z.array(
+		z.object({
+			codec_type: z.string().optional(),
+			codec_tag_string: z.string().optional(),
+		}),
+	),
 });
 
 const DEFAULT_OPTIONS: Required<AudioExtractionOptions> = {
@@ -42,6 +56,7 @@ const DEFAULT_OPTIONS: Required<AudioExtractionOptions> = {
 	codec: "libmp3lame",
 	bitrate: "128k",
 	timeoutMs: EXTRACT_TIMEOUT_MS,
+	undecodableAudioTracks: [],
 };
 
 export { canAcceptNewAudioOperation, getActiveAudioOperationCount };
@@ -120,6 +135,7 @@ function getAudioExtractArgs(
 ): string[] {
 	return [
 		"ffmpeg",
+		...discardUndecodableAudioArgs(options),
 		"-i",
 		videoUrl,
 		"-vn",
@@ -149,7 +165,13 @@ function getAudioProbeArgs(inputPath: string): string[] {
 			"0",
 		);
 	}
-	args.push("-show_entries", "stream=codec_type", "-of", "json", inputPath);
+	args.push(
+		"-show_entries",
+		"stream=codec_type,codec_tag_string",
+		"-of",
+		"json",
+		inputPath,
+	);
 	return args;
 }
 
@@ -197,7 +219,7 @@ async function probeAudioTracks(
 	sourceUrl: string,
 	setCurrentCancel: (cancel: () => Promise<void> | void) => void,
 	isCancelled: () => boolean,
-): Promise<boolean> {
+): Promise<AudioTracks> {
 	let lastError: Error | undefined;
 
 	for (let attempt = 0; attempt < AUDIO_PROBE_MAX_ATTEMPTS; attempt++) {
@@ -230,13 +252,22 @@ async function probeAudioTracks(
 
 			if (exitCode === 0) {
 				const { streams } = AUDIO_PROBE_SCHEMA.parse(JSON.parse(stdoutText));
-				const trackTypes = streams.map((stream) => stream.codec_type);
 				// Only the audio matters here: extraction drops any video (-vn),
 				// so an audio-only source is read like any other.
-				if (trackTypes.length === 0) {
+				if (streams.length === 0) {
 					throw new Error("No media stream found");
 				}
-				return trackTypes.includes("audio");
+				const audioTracks = streams.filter(
+					(stream) => stream.codec_type === "audio",
+				);
+				const undecodable = audioTracks.flatMap((track, index) =>
+					track.codec_tag_string === "apac" ? [index] : [],
+				);
+				return {
+					hasAudio: audioTracks.length > 0,
+					undecodableAudioTracks:
+						undecodable.length < audioTracks.length ? undecodable : [],
+				};
 			}
 
 			lastError = new Error(
@@ -255,6 +286,12 @@ async function probeAudioTracks(
 }
 
 export async function checkHasAudioTrack(videoUrl: string): Promise<boolean> {
+	return (await inspectAudioTracks(videoUrl)).hasAudio;
+}
+
+export async function inspectAudioTracks(
+	videoUrl: string,
+): Promise<AudioTracks> {
 	if (!canAcceptNewAudioOperation()) {
 		throw new Error("Server is busy, please try again later");
 	}

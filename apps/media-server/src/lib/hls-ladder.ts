@@ -208,6 +208,7 @@ export interface HlsLadderArgsInput {
 	outputDir: string;
 	videoCodec: string;
 	hasAudio: boolean;
+	audioTrack?: number;
 	sourceFps: number;
 	rungs: HlsLadderRung[];
 	decodeThreads: string;
@@ -389,7 +390,7 @@ export function buildHlsLadderArgs(input: HlsLadderArgsInput): string[] {
 	if (input.hasAudio) {
 		args.push(
 			"-map",
-			"0:a:0",
+			`0:a:${input.audioTrack ?? 0}`,
 			"-c:a",
 			"aac",
 			"-b:a",
@@ -544,6 +545,7 @@ export function hlsRenditionsAreAligned(
 export function buildHlsAudioArgs(input: {
 	inputPath: string;
 	outputDir: string;
+	audioTrack?: number;
 	extraInputArgs?: string[];
 	maxOutputSeconds?: number | null;
 	// Stereo AAC-LC from the source, kept as it is (see sourceAudioCopiesToHls).
@@ -557,7 +559,7 @@ export function buildHlsAudioArgs(input: {
 		input.inputPath,
 		"-vn",
 		"-map",
-		"0:a:0",
+		`0:a:${input.audioTrack ?? 0}`,
 		...(input.copy
 			? ["-c:a", "copy"]
 			: [
