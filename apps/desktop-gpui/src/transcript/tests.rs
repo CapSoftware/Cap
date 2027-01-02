@@ -3461,6 +3461,20 @@ fn kept_fillers_stay_kept_through_other_edits(cx: &mut gpui::TestAppContext) {
     assert!(state.refresh(&project, &durations));
     assert_eq!(live(&state), [um(2.5)]);
 
+    // Refined timings move every word a little.
+    let retimed: Vec<(&str, f64, f64)> = edited
+        .iter()
+        .map(|&(text, start, end)| (text, start + 0.25, end + 0.25))
+        .collect();
+    project.captions = Some(captions(&retimed));
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(live(&state), [um(2.75)]);
+    project.captions = Some(captions(&edited));
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(live(&state), [um(2.5)]);
+
     // A kept filler that is itself rewritten is a new row, and its Keep
     // does not move to the other filler nearby.
     edited[2] = ("erm,", 1.5, 1.8);

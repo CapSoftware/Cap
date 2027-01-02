@@ -430,21 +430,18 @@ impl TranscriptState {
             self.active = None;
             self.hovered_cut = None;
             // A filler the user chose to keep stays kept through edits
-            // elsewhere: it follows its row into the new transcript when every
-            // word of the row is still there with the same text and start.
+            // elsewhere and retiming: it follows its row into the new
+            // transcript when the row's words are outside the edited stretch.
             let ignored = self.doc.as_deref().map_or_else(HashSet::new, |old| {
+                let follow = unedited_words(old, &doc);
                 self.cleanup
                     .ignored
                     .iter()
                     .filter_map(|&start| {
                         let kept = old.fillers.iter().find(|row| row.words.start == start)?;
-                        let first = kept_word_in(old, &doc, kept.words.start)?;
+                        let first = follow(kept.words.start)?;
                         let words = first..first + kept.words.len();
-                        (kept
-                            .words
-                            .clone()
-                            .zip(words.clone())
-                            .all(|(before, after)| kept_word_in(old, &doc, before) == Some(after))
+                        (kept.words.clone().all(|word| follow(word).is_some())
                             && doc.fillers.iter().any(|row| row.words == words))
                         .then_some(first)
                     })
@@ -633,11 +630,32 @@ pub(crate) fn has_words(project: &cap_project::ProjectConfiguration) -> bool {
     })
 }
 
-/// Where word `word` of `old` is in `new`: the same text at the same start.
-fn kept_word_in(old: &TranscriptDoc, new: &TranscriptDoc, word: usize) -> Option<usize> {
-    let before = old.words.get(word)?;
-    word_edit::locate(&new.words, word, &before.text, before.start)
-        .filter(|&after| (new.words[after].start - before.start).abs() < 1e-6)
+/// Where each word of `old` is in `new`, for the words before and after the
+/// one stretch an edit changed: the longest run of equal words at each end.
+fn unedited_words(old: &TranscriptDoc, new: &TranscriptDoc) -> impl Fn(usize) -> Option<usize> {
+    let same = |a: &model::Word, b: &model::Word| a.text == b.text;
+    let prefix = old
+        .words
+        .iter()
+        .zip(&new.words)
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    let suffix = old.words[prefix..]
+        .iter()
+        .rev()
+        .zip(new.words[prefix..].iter().rev())
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    let (old_len, new_len) = (old.words.len(), new.words.len());
+    move |word| {
+        if word < prefix {
+            Some(word)
+        } else if word >= old_len - suffix && word < old_len {
+            Some(word + new_len - old_len)
+        } else {
+            None
+        }
+    }
 }
 
 fn timeline_key(
