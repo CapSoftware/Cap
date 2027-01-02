@@ -3242,21 +3242,6 @@ pub fn sync_caption_words_with_text(
         .collect()
 }
 
-/// `effective_to_output` / `effective_to_output_end` in caption projection:
-/// where gapless time `effective` lands in output time once fullscreen text
-/// holds are put back, as a range's start (`at_end` false) or its end.
-fn effective_to_output(holds: &[(f64, f64)], effective: f64, at_end: bool) -> f64 {
-    let mut output = effective;
-    for (start, end) in holds {
-        if output > *start || (!at_end && output == *start) {
-            output += end - start;
-        } else {
-            break;
-        }
-    }
-    output
-}
-
 /// Shortest output length, in seconds, a tied caption is clamped to; less
 /// and the edit leaves its timing where it was.
 pub const MIN_TIED_CAPTION_SECS: f64 = 1e-3;
@@ -3279,55 +3264,6 @@ fn f32_at_or_before(time: f64) -> f32 {
     }
 }
 
-/// The timeline piece caption track item `item_id` is drawn through, and
-/// that piece's output range, when `caption` is tied to a clip. Projection
-/// draws a tied caption through each piece of its clip its text or words
-/// overlap, in timeline order, and names the n-th item `<id>::edl<n>` (no
-/// suffix when there is one), so the id says which piece it is. A tied caption
-/// reads only its own clip, so it stays inside this piece: a resize or move
-/// stops at its edges instead of reaching another clip.
-fn tied_caption_piece(
-    timeline: &TimelineConfiguration,
-    recording_durations: &[f64],
-    caption: &CaptionSegment,
-    item_id: &str,
-) -> Option<((f64, f64), usize)> {
-    let clip = caption.recording_clip?;
-    let nth = item_id
-        .rsplit_once("::edl")
-        .and_then(|(_, index)| index.parse::<usize>().ok())
-        .unwrap_or(0);
-    let mappings = build_source_to_edited_mappings(timeline, recording_durations);
-    let (piece, mapping) = mappings
-        .iter()
-        .enumerate()
-        .filter(|(piece, mapping)| {
-            let overlaps = |start: f64, end: f64| {
-                start.max(mapping.source_start) < end.min(mapping.source_end)
-            };
-            timeline.segments[*piece].recording_clip == clip
-                && if caption.words.is_empty() {
-                    overlaps(f64::from(caption.start), f64::from(caption.end))
-                } else {
-                    caption.words.iter().any(|word| {
-                        let end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
-                        overlaps(f64::from(word.start), f64::from(end))
-                    })
-                }
-        })
-        .nth(nth)?;
-    let holds = timeline.hold_windows();
-    let edited_end =
-        mapping.edited_start + (mapping.source_end - mapping.source_start) / mapping.timescale;
-    Some((
-        (
-            effective_to_output(&holds, mapping.edited_start, false),
-            effective_to_output(&holds, edited_end, true),
-        ),
-        piece,
-    ))
-}
-
 /// The output range caption track item `index` may be dragged within: the
 /// piece of its clip it is drawn through, when its caption is tied to a clip.
 /// `None` for an untied caption, which may go anywhere.
@@ -3345,7 +3281,9 @@ pub fn tied_caption_window(
         .segments
         .iter()
         .find(|segment| segment.id == source_id)?;
-    tied_caption_piece(timeline, recording_durations, caption, &item.id).map(|(window, _)| window)
+    timeline
+        .tied_caption_piece(recording_durations, caption, &item.id)
+        .map(|(window, _)| window)
 }
 
 /// `updateSelectedCaption`'s source write-through (`CaptionsTab.tsx:257-315`):
@@ -3364,21 +3302,10 @@ pub fn write_caption_edit_to_source(
     let Some(track_segment) = timeline.caption_segments.get(index) else {
         return;
     };
-    let track_id = track_segment.id.clone();
-    let source_id = source_caption_id(&track_id).to_string();
-    let (track_start, track_end, track_text) = (
-        track_segment.start,
-        track_segment.end,
-        track_segment.text.clone(),
-    );
-
     let Some(captions) = project.captions.as_mut() else {
         return;
     };
-    let timeline = project
-        .timeline
-        .as_ref()
-        .expect("timeline presence was just checked");
+    let source_id = source_caption_id(&track_segment.id);
     let Some(source) = captions
         .segments
         .iter_mut()
@@ -3387,13 +3314,129 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
+    let manual = is_manual_caption(source);
+    let was_blank = source.words.is_empty();
+    let text_edit = captions.source_timed
+        && !manual
+        && if was_blank {
+            track_segment.text != source.text
+        } else {
+            track_segment.text != caption_text_from_words(&track_segment.words)
+        };
+    if track_segment.display_offsets.is_none() && !text_edit {
+        write_caption_timing_to_source(source, track_segment, timeline, recording_durations);
+    }
+    source.text.clone_from(&track_segment.text);
+    if !manual {
+        let cleared = &track_segment.cleared_word_times;
+        if text_edit
+            && cleared.is_empty()
+            && source.text.trim().is_empty()
+            && let Some((start, end)) = source.word_bounds()
+            && start < end
+        {
+            // Segment bounds can include silence that must not become speech on retyping.
+            source.start = start;
+            source.end = end;
+        }
+        let replacement =
+            if text_edit && !source.text.trim().is_empty() && track_segment.id == source.id {
+                caption_replacement_range(source, track_segment, timeline, recording_durations)
+            } else {
+                None
+            };
+        let (start, end) = replacement.unwrap_or((f64::from(source.start), f64::from(source.end)));
+        let existing: &[CaptionWord] =
+            if replacement.is_some() && track_segment.words.len() != source.words.len() {
+                &[]
+            } else {
+                &source.words
+            };
+        let mut words = sync_caption_words_with_text(&source.text, existing, start, end);
+        let restoring = text_edit
+            && !cleared.is_empty()
+            && words.len() <= cleared.len()
+            && cleared
+                .iter()
+                .all(|&[from, to]| start <= f64::from(from) && from < to && f64::from(to) <= end);
+        if restoring && words.len() == cleared.len() {
+            for (word, &[from, to]) in words.iter_mut().zip(cleared) {
+                (word.start, word.end) = (from, to);
+            }
+        }
+        let previous_words = std::mem::replace(&mut source.words, words);
+        let keep_word_times = restoring && source.words.len() < cleared.len();
+        if captions.source_timed
+            && (was_blank != source.words.is_empty()
+                || (text_edit && !cleared.is_empty() && previous_words.len() != source.words.len()))
+            && let Some(timeline) = &mut project.timeline
+        {
+            timeline.rebase_caption_text_timing(
+                source,
+                &previous_words,
+                keep_word_times,
+                recording_durations,
+            );
+        }
+    }
+}
+
+fn caption_replacement_range(
+    source: &CaptionSegment,
+    track: &CaptionTrackSegment,
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+) -> Option<(f64, f64)> {
+    let index = track
+        .display_offsets
+        .map(|o| o.clip_index)
+        .or(track.projected_clip)?;
+    let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    let mapping = mappings.get(index)?;
+    let mut end = mapping.source_end;
+    if source.recording_clip.is_none()
+        && let Some(media_end) =
+            media_end_before_next_clip(timeline.segments[index].recording_clip, recording_durations)
+    {
+        end = end.min(media_end);
+    }
+
+    // Reversing rounded output times can push a boundary word into a neighbouring clip.
+    let lo = f32_at_or_after(mapping.source_start);
+    let hi = f32_at_or_before(end);
+    let overlap = |start: f32, end: f32| {
+        let start = start.max(lo);
+        let end = end.min(hi);
+        (start < end).then_some((f64::from(start), f64::from(end)))
+    };
+    if source.words.is_empty() || !track.cleared_word_times.is_empty() {
+        return overlap(source.start, source.end);
+    }
+    let mut words = source.words.iter().filter_map(|word| {
+        overlap(
+            word.start,
+            word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
+        )
+    });
+    let (start, first_end) = words.next()?;
+    let end = words.next_back().map_or(first_end, |(_, end)| end);
+    (start < end).then_some((start, end))
+}
+
+fn write_caption_timing_to_source(
+    source: &mut CaptionSegment,
+    track: &CaptionTrackSegment,
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+) {
+    let (track_start, track_end) = (track.start, track.end);
     if source.recording_clip.is_some() {
         // A tied caption stays on the piece of its clip this item is drawn
         // through and keeps its tie, so neither it nor its words ever show
         // over another clip. The editor stops a drag at the piece's edges;
         // anything past them is clamped.
         if let Some(((window_start, window_end), piece)) =
-            tied_caption_piece(timeline, recording_durations, source, &track_id)
+            timeline.tied_caption_piece(recording_durations, source, &track.id)
         {
             let (start, end) = (
                 track_start.clamp(window_start, window_end),
@@ -3450,15 +3493,6 @@ pub fn write_caption_edit_to_source(
                 recording_durations,
             );
         }
-    }
-    source.text = track_text;
-    if !is_manual_caption(source) {
-        source.words = sync_caption_words_with_text(
-            &source.text,
-            &source.words,
-            f64::from(source.start),
-            f64::from(source.end),
-        );
     }
 }
 
@@ -3668,6 +3702,10 @@ pub fn apply_caption_result(
         segments.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
 
+    project.trimmed_captions.clear();
+    for track in &mut timeline.caption_segments {
+        track.display_offsets = None;
+    }
     timeline.caption_segments =
         derive_caption_track_segments(&segments, timeline, recording_durations);
 
@@ -4200,6 +4238,43 @@ mod tests {
     }
 
     #[test]
+    fn adding_a_word_to_a_moved_caption_keeps_its_audio_timing_on_reload() {
+        let mut project = ProjectConfiguration {
+            timeline: Some(timeline(serde_json::json!({
+                "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                "zoomSegments": []
+            }))),
+            captions: Some(CaptionsData {
+                segments: vec![caption("spoken", 1., 3., &[("hello", 1., 3.)])],
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let durations = [10.];
+        cap_project::synchronize_captions(&mut project, &durations);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (4., 6.);
+        assert!(project.save_caption_display_timing(0, &durations));
+        project.timeline.as_mut().unwrap().caption_segments[0].text = "hello world".into();
+        write_caption_edit_to_source(&mut project, 0, &durations);
+
+        let dir = tempfile::tempdir().unwrap();
+        project.write(dir.path()).unwrap();
+        let mut loaded = ProjectConfiguration::load(dir.path()).unwrap();
+        cap_project::synchronize_captions(&mut loaded, &durations);
+
+        let source = &loaded.captions.as_ref().unwrap().segments[0];
+        assert_eq!((source.start, source.end), (1., 3.));
+        assert_eq!(source.words.len(), 2);
+        assert_eq!((source.words[1].start, source.words[1].end), (2., 3.));
+        let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(track.text, "hello world");
+        assert_eq!((track.start, track.end), (4., 6.));
+        assert_eq!((track.words[1].start, track.words[1].end), (5., 6.));
+    }
+
+    #[test]
     fn caption_text_edits_survive_source_write_and_reload() {
         for text in ["hello new world", "hello"] {
             let mut project = ProjectConfiguration {
@@ -4340,6 +4415,25 @@ mod tests {
             assert_eq!(after[1].1, "World!");
             assert_eq!((after[1].2, after[1].3), (before[1].2, before[1].3));
         }
+
+        let mut moved = split_project(caption(
+            "spoken",
+            0.25,
+            2.5,
+            &[("hello", 0.25, 0.5), ("world", 2.25, 2.5)],
+        ));
+        cap_project::synchronize_captions(&mut moved, &durations);
+        let first = &mut moved.timeline.as_mut().unwrap().caption_segments[0];
+        (first.start, first.end) = (0.5, 0.75);
+        assert!(moved.save_caption_display_timing(0, &durations));
+        let before = track(&moved);
+        edit(&mut moved, 0, "Hello!");
+        let after = track(&moved);
+        assert_eq!(after[0].1, "Hello!");
+        assert_eq!((after[0].2, after[0].3), (0.5, 0.75));
+        assert_eq!(after[1], before[1]);
+        let word = &moved.captions.as_ref().unwrap().segments[0].words[0];
+        assert_eq!((word.start, word.end), (0.25, 0.5));
 
         // Cleared, then the old text typed back before the track is derived
         // again (the editor derives only when the source changed).
@@ -5079,6 +5173,38 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn tied_caption_drag_stops_at_the_same_title_edge_as_save() {
+        let durations = [100., 10.];
+        let mut tied = caption("spoken", 100.25, 101.125, &[("hello", 100.25, 101.125)]);
+        tied.recording_clip = Some(1);
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments": [{"recordingSegment": 1, "timescale": 1., "start": 0.1, "end": 1.3}],
+                "zoomSegments": [],
+                "textSegments": [{"start": 1.2, "end": 3.2, "layout": "fullscreen"}]
+            }),
+            vec![tied],
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        let window = tied_caption_window(&project, 0, &durations).unwrap();
+        let item = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        let bounds = crate::editor_edits::window_move_bounds(
+            window,
+            (item.start, item.end),
+            crate::editor_edits::DragBounds { min: -3., max: 3. },
+        );
+        let delta = bounds.clamp(2. - item.start);
+        item.start += delta;
+        item.end += delta;
+        let dropped = (item.start, item.end);
+        assert!(project.save_caption_display_timing(0, &durations));
+        cap_project::synchronize_captions(&mut project, &durations);
+        let saved = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(dropped, (saved.start, saved.end));
+        assert_eq!(saved.end, 1.2);
     }
 
     // A typed caption tied to its clip stops at the edge of that clip's piece
@@ -5998,6 +6124,31 @@ mod tests {
                 .map(|word| word.text)
                 .collect();
         assert_eq!(words, ["fresh", "take"]);
+    }
+
+    #[test]
+    fn regenerating_captions_with_reused_ids_resets_timing_but_keeps_style() {
+        let mut project = ProjectConfiguration::default();
+        let generate = |project: &mut ProjectConfiguration, text| {
+            apply_caption_result(
+                project,
+                vec![caption("segment-0", 1., 2., &[(text, 1., 2.)])],
+                "en",
+                &[10.],
+                10.,
+            );
+        };
+        generate(&mut project, "before");
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        track.fade_duration_override = Some(0.25);
+        (track.start, track.end) = (3., 4.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        generate(&mut project, "after");
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(track.text, "after");
+        assert_eq!((track.start, track.end), (1., 2.));
+        assert!(track.display_offsets.is_none());
+        assert_eq!(track.fade_duration_override, Some(0.25));
     }
 
     #[test]

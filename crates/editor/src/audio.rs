@@ -2282,6 +2282,7 @@ fn audio_project_key(project: &ProjectConfiguration) -> Option<Vec<u8>> {
         clip_alignment_version: _,
         text_size_version: _,
         text_anim_version: _,
+        trimmed_captions: _,
         auto_zoom_version: _,
         auto_zoom_pending: _,
         screen_motion_version: _,

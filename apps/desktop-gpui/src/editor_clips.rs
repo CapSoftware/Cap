@@ -139,6 +139,18 @@ pub(crate) fn segment_description(segments: &[TimelineSegment], index: usize) ->
 // Reorder (`ClipsSidebar.tsx:639-713`, `ED/clip-transitions.ts:277-306`)
 // ---------------------------------------------------------------------------
 
+fn moved_clip_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
 /// `transitionsAfterClipMove` (`ED/clip-transitions.ts:277-306`): a transition
 /// survives the move only if the two clips it joined are still adjacent in the
 /// new order, in which case it follows them to their new boundary.
@@ -148,17 +160,7 @@ pub(crate) fn transitions_after_clip_move(
     from: usize,
     to: usize,
 ) -> (Vec<ClipTransition>, Vec<ClipTransition>) {
-    let position = |index| {
-        if index == from {
-            to
-        } else if from < index && index <= to {
-            index - 1
-        } else if to <= index && index < from {
-            index + 1
-        } else {
-            index
-        }
-    };
+    let position = |index| moved_clip_index(index, from, to);
     let mut kept = Vec::new();
     let mut dropped = Vec::new();
     for transition in transitions {
@@ -401,6 +403,29 @@ pub(crate) fn clip_destination(count: usize, from: usize, insertion: usize) -> O
     (to != from).then_some(to)
 }
 
+pub(crate) fn move_project_clip(
+    project: &mut cap_project::ProjectConfiguration,
+    from: usize,
+    insertion: usize,
+) -> bool {
+    let Some(timeline) = project.timeline.as_mut() else {
+        return false;
+    };
+    let Some(to) = clip_destination(timeline.segments.len(), from, insertion) else {
+        return false;
+    };
+    if !move_clip(timeline, from, insertion) {
+        return false;
+    }
+    for saved in &mut project.trimmed_captions {
+        if let Some(offset) = &mut saved.track.display_offsets {
+            offset.clip_index = moved_clip_index(offset.clip_index, from, to);
+            saved.track.projected_clip = Some(offset.clip_index);
+        }
+    }
+    true
+}
+
 /// `moveClip` (`ClipsSidebar.tsx:639-690`): reorder `timeline.segments`,
 /// remapping the transitions that survive and -- for each one that does not --
 /// rippling video effects across the boundary the removed overlap used to
@@ -426,6 +451,14 @@ pub(crate) fn move_clip(
         timeline.segments[from..=to].rotate_left(1);
     } else {
         timeline.segments[to..=from].rotate_right(1);
+    }
+    for track in &mut timeline.caption_segments {
+        if let Some(clip) = &mut track.projected_clip {
+            *clip = moved_clip_index(*clip, from, to);
+        }
+        if let Some(offset) = &mut track.display_offsets {
+            offset.clip_index = moved_clip_index(offset.clip_index, from, to);
+        }
     }
     timeline.transitions = kept;
     true
@@ -865,10 +898,7 @@ impl EditorWindow {
         }
 
         self.edit_project("clip-reorder", window, cx, move |project| {
-            project
-                .timeline
-                .as_mut()
-                .is_some_and(|timeline| move_clip(timeline, from, insertion))
+            move_project_clip(project, from, insertion)
         });
         self.set_selection(None, cx);
     }

@@ -153,6 +153,7 @@ pub fn preset_config(project: &ProjectConfiguration) -> Value {
         map.insert("clips".into(), Value::Array(Vec::new()));
         map.remove("overlayOrder");
         map.remove("markers");
+        map.remove("trimmedCaptions");
         map.remove("autoZoomVersion");
         map.remove("autoZoomPending");
         map.remove("screenMotionVersion");

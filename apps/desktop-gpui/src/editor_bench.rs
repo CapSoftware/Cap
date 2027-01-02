@@ -203,6 +203,10 @@ fn seed_caption_fields(
     };
     timeline.caption_segments = (0..SEEDED_CAPTION_SEGMENTS)
         .map(|index| cap_project::CaptionTrackSegment {
+            projected_clip: None,
+            display_offsets: None,
+            cleared_word_times: Vec::new(),
+            split_word_times: Vec::new(),
             id: format!("bench-{index}"),
             start: index as f64 * step,
             end: (index as f64 + 0.8) * step,

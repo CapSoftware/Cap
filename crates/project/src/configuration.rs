@@ -2607,9 +2607,134 @@ pub enum TimelineFrameMapping<'a> {
     },
 }
 
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionStretch {
+    pub source: [f64; 2],
+    pub offsets: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_cut: Option<[f64; 2]>,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionDisplayOffsets {
+    pub clip_index: usize,
+    pub left: f64,
+    pub right: f64,
+    // Resizing to a clip boundary can intentionally leave both offsets at zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blank_span_edited: bool,
+    // Stretched pieces share a scale because reversing rounded display times can misclassify a word at a split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_padding: Option<[f64; 2]>,
+    // A sibling may disappear while a duration limit hides part of the original stretch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch: Option<CaptionStretch>,
+    // Recording-local word bounds keep the original stretch recoverable when a trim is undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_source: Option<[f64; 2]>,
+    // Split captions still share the unsplit word's duration limit when playback speed changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_word: Option<[f64; 2]>,
+    // A trim can hide the longest word while a shorter one still spans both pieces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_visible_word: Option<[f64; 2]>,
+    // A merge can replace an outer edge without changing the stretch inside the trimmed piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_offsets: Option<[f64; 2]>,
+    // A temporary project or clip boundary can clamp the displayed span without changing the saved edit.
+    #[serde(skip)]
+    pub applied: Option<[f64; 2]>,
+    // Inverting rounded display times can put a saved trim just inside the word it belongs to.
+    #[serde(skip)]
+    pub projected_source: Option<[f64; 2]>,
+}
+
+impl CaptionDisplayOffsets {
+    pub(crate) fn is_unadjusted(self) -> bool {
+        self.left == 0.
+            && self.right == 0.
+            && !self.blank_span_edited
+            && self.stretch.is_none()
+            && self.split_padding.is_none()
+            && self.trim_source.is_none()
+    }
+
+    pub fn visible(self) -> Self {
+        let [left, right] = self.applied.unwrap_or([self.left, self.right]);
+        Self {
+            left,
+            right,
+            applied: None,
+            ..self
+        }
+    }
+
+    pub fn piece(self, span: f64, from: f64, to: f64) -> Self {
+        let visible = self.visible();
+        if self.trim_source.is_some() {
+            return Self {
+                applied: Some([visible.at(from), visible.at(to)]),
+                ..self
+            };
+        }
+        let width = span + self.right - self.left;
+        let [before, after] = self.split_padding.unwrap_or_default();
+        let linked = self.left != self.right
+            || self.split_padding.is_some()
+            || (self.left - visible.left).abs() > 1e-9
+            || (self.right - visible.right).abs() > 1e-9;
+        Self {
+            left: self.at(from),
+            right: self.at(to),
+            projected_source: if from == 0. && to == 1. {
+                self.projected_source
+            } else {
+                None
+            },
+            applied: Some([visible.at(from), visible.at(to)]),
+            split_padding: (linked && self.stretch.is_none())
+                .then_some([before + width * from, after + width * (1. - to)]),
+            ..self
+        }
+    }
+
+    pub fn at(self, fraction: f64) -> f64 {
+        self.left + (self.right - self.left) * fraction
+    }
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimmedCaption {
+    // A playhead trim changes bounds in place. A split or deletion can change the owner index.
+    #[serde(default)]
+    pub clip_count: usize,
+    pub recording_clip: u32,
+    pub clip_range: [f64; 2],
+    // The child can move to another index, while the parent still identifies a surviving sibling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_range: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece_range: Option<[f64; 2]>,
+    pub track: CaptionTrackSegment,
+}
+
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
+    // An untouched neighbour supplies the original outer edge when two clips merge.
+    #[serde(skip)]
+    pub projected_clip: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_offsets: Option<CaptionDisplayOffsets>,
+    // A split can bisect the longest word. Its duration limit depends on playback speed even after clearing the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_word_times: Vec<[f32; 2]>,
+    // Trims and fullscreen holds can change which unsplit word limits both halves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_word_times: Vec<[f32; 2]>,
     pub id: String,
     pub start: f64,
     pub end: f64,
@@ -3844,6 +3969,8 @@ pub struct ProjectConfiguration {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlay_order_with_shapes: Vec<OverlayTrack>,
     pub captions: Option<CaptionsData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trimmed_captions: Vec<TrimmedCaption>,
     pub keyboard: Option<KeyboardData>,
     pub clips: Vec<ClipConfiguration>,
     pub annotations: Vec<Annotation>,
@@ -3968,6 +4095,7 @@ impl Default for ProjectConfiguration {
             overlay_order: Vec::new(),
             overlay_order_with_shapes: Vec::new(),
             captions: Default::default(),
+            trimmed_captions: Vec::new(),
             keyboard: Default::default(),
             clips: Default::default(),
             annotations: Default::default(),
@@ -4085,6 +4213,7 @@ impl ProjectConfiguration {
     }
 
     pub fn with_preset(&self, mut preset: Self) -> Self {
+        preset.trimmed_captions.clone_from(&self.trimmed_captions);
         let settings = preset.captions.take().map(|captions| captions.settings);
         preset.captions = match (self.captions.clone(), settings) {
             (Some(mut captions), settings) => {

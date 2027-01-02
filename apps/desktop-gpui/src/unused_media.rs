@@ -246,12 +246,35 @@ fn inside_cut(start: f64, end: f64, cuts: &[Cut]) -> bool {
 /// cut out of it. A caption tied to its clip (`recording_clip`) can sit past
 /// that clip's end on the shared clock, so it moves with its clip instead:
 /// back by the removed clips before it, or out with its clip.
-fn remap_captions(
+fn remap_captions<'a>(
     segments: &[CaptionSegment],
+    tracks: impl IntoIterator<Item = &'a mut cap_project::CaptionTrackSegment>,
     durations: &[f64],
     removed: &[usize],
 ) -> Vec<CaptionSegment> {
     let cuts = cuts(durations, removed);
+    let mut saved_times = std::collections::HashMap::new();
+    for track in tracks {
+        for times in [&mut track.cleared_word_times, &mut track.split_word_times] {
+            if !times.is_empty() {
+                saved_times
+                    .entry(cap_project::source_caption_id(&track.id))
+                    .or_insert_with(Vec::new)
+                    .push(times);
+            }
+        }
+    }
+    let mut remap_saved_times = |id: &str, at: &dyn Fn(f32) -> f32| {
+        if let Some(pieces) = saved_times.remove(id) {
+            for times in pieces {
+                times.retain_mut(|[start, end]| {
+                    *start = at(*start);
+                    *end = at(*end);
+                    *end > *start
+                });
+            }
+        }
+    };
     segments
         .iter()
         .filter_map(|caption| {
@@ -264,6 +287,7 @@ fn remap_captions(
                     .map(|(_, duration)| duration)
                     .sum();
                 let at = |time: f32| (f64::from(time) - shift) as f32;
+                remap_saved_times(&caption.id, &at);
                 return Some(CaptionSegment {
                     id: caption.id.clone(),
                     start: at(caption.start),
@@ -285,6 +309,7 @@ fn remap_captions(
                 return None;
             }
             let at = |time: f32| collapse(f64::from(time), &cuts) as f32;
+            remap_saved_times(&caption.id, &at);
             let words: Vec<CaptionWord> = caption
                 .words
                 .iter()
@@ -618,7 +643,49 @@ pub(crate) fn plan(snapshot: &Snapshot, probes: &[SegmentProbe]) -> Result<Plan,
     if let Some(captions) = new_config.captions.as_mut()
         && captions.source_timed
     {
-        captions.segments = remap_captions(&captions.segments, &old_durations, &removed);
+        let tracks = &mut new_config
+            .timeline
+            .as_mut()
+            .ok_or(Skip::Invalid)?
+            .caption_segments;
+        let rebase = |offset: &mut cap_project::CaptionDisplayOffsets, recording: u32| {
+            let Some(index) = remap_index(recording, &removed) else {
+                return;
+            };
+            let old_origin = old_durations.iter().take(recording as usize).sum();
+            let new_origin = new_durations.iter().take(index as usize).sum();
+            offset.rebase_trim_anchors(old_origin, new_origin);
+        };
+        if let Some(old) = config.timeline.as_ref() {
+            for track in tracks.iter_mut() {
+                if let Some(offset) = &mut track.display_offsets
+                    && let Some(clip) = old.segments.get(offset.clip_index)
+                {
+                    rebase(offset, clip.recording_clip);
+                }
+            }
+        }
+        new_config.trimmed_captions.retain_mut(|saved| {
+            let Some(index) = remap_index(saved.recording_clip, &removed) else {
+                return false;
+            };
+            if let Some(offset) = &mut saved.track.display_offsets {
+                rebase(offset, saved.recording_clip);
+            }
+            saved.recording_clip = index;
+            true
+        });
+        captions.segments = remap_captions(
+            &captions.segments,
+            tracks.iter_mut().chain(
+                new_config
+                    .trimmed_captions
+                    .iter_mut()
+                    .map(|saved| &mut saved.track),
+            ),
+            &old_durations,
+            &removed,
+        );
     }
 
     if new_config.validate().is_err() {

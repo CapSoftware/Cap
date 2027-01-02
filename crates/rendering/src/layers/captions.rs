@@ -1518,6 +1518,10 @@ mod tests {
 
     fn segment(start: f64, end: f64, words: Vec<CaptionWord>) -> CaptionTrackSegment {
         CaptionTrackSegment {
+            projected_clip: None,
+            display_offsets: None,
+            cleared_word_times: Vec::new(),
+            split_word_times: Vec::new(),
             id: "seg".to_string(),
             start,
             end,
@@ -2227,6 +2231,10 @@ mod gpu_tests {
                     .collect::<Vec<_>>();
                 let end = f64::from(words.last().map_or(start as f32, |word| word.end));
                 let segment = CaptionTrackSegment {
+                    projected_clip: None,
+                    display_offsets: None,
+                    cleared_word_times: Vec::new(),
+                    split_word_times: Vec::new(),
                     id: format!("caption-{index}"),
                     start,
                     end,

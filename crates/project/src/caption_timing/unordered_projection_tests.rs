@@ -228,6 +228,9 @@ fn baseline_projection(
             .iter()
             .map(clamp_caption_segment_words)
             .map(|segment| MappedCaption {
+                clip_index: 0,
+                projected_source: None,
+                clip_window: None,
                 id: segment.id,
                 start: f64::from(segment.start),
                 end: f64::from(segment.end),
@@ -328,6 +331,9 @@ fn baseline_projection(
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
                 mapped_caption_segments.push(MappedCaption {
+                    clip_index: 0,
+                    projected_source: None,
+                    clip_window: None,
                     id: caption.id.clone(),
                     start,
                     end,
@@ -344,6 +350,9 @@ fn baseline_projection(
                 };
                 let (start, end) = hold_adjusted(start, end);
                 mapped_caption_segments.push(MappedCaption {
+                    clip_index: 0,
+                    projected_source: None,
+                    clip_window: None,
                     id: caption.id.clone(),
                     start,
                     end,
@@ -383,6 +392,10 @@ fn baseline_derivation(
         .map(|segment| {
             let overrides = overrides_by_source_id.get(source_caption_id(&segment.id));
             CaptionTrackSegment {
+                projected_clip: None,
+                display_offsets: None,
+                cleared_word_times: Vec::new(),
+                split_word_times: Vec::new(),
                 id: segment.id,
                 start: segment.start,
                 end: segment.end,

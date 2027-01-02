@@ -3587,8 +3587,14 @@ impl EditorWindow {
             let Some(segment) = timeline.caption_segments.get_mut(index) else {
                 return false;
             };
+            let timing = (segment.start, segment.end);
             if !change(segment) {
                 return false;
+            }
+            if timing != (segment.start, segment.end)
+                && project.save_caption_display_timing(index, &recording_durations)
+            {
+                return true;
             }
             write(project, index, &recording_durations);
             true
