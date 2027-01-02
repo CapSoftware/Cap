@@ -63,32 +63,54 @@ export function buildMoveFolderDestinationRows(
 ): MoveFolderDestinationRow[] {
 	const foldersById = new Map(folders.map((folder) => [folder.id, folder]));
 
-	return folders
-		.map((folder) => {
-			const ancestors: MoveFolderDestination[] = [];
-			const seen = new Set<Folder.FolderId>([folder.id]);
-			let parentId = folder.parentId;
+	const resolved = new Map<Folder.FolderId, MoveFolderDestinationRow>();
+	const uniqueIds = foldersById.size === folders.length;
 
-			while (parentId && !seen.has(parentId)) {
-				seen.add(parentId);
-				const parent = foldersById.get(parentId);
-				if (!parent) break;
-				ancestors.unshift(parent);
-				parentId = parent.parentId;
-			}
+	function buildRow(
+		item: MoveFolderDestination,
+		parent: MoveFolderDestinationRow | undefined,
+		cacheable: boolean,
+	): MoveFolderDestinationRow {
+		const result = {
+			...item,
+			depth: parent ? parent.depth + 1 : 0,
+			path: parent ? `${parent.path} / ${item.name}` : item.name,
+			disabled: item.id === movingFolderId || (parent?.disabled ?? false),
+		};
+		if (cacheable) resolved.set(item.id, result);
+		return result;
+	}
 
-			return {
-				...folder,
-				depth: ancestors.length,
-				path: [...ancestors.map((ancestor) => ancestor.name), folder.name].join(
-					" / ",
-				),
-				disabled:
-					folder.id === movingFolderId ||
-					ancestors.some((ancestor) => ancestor.id === movingFolderId),
-			};
-		})
-		.sort((a, b) => a.path.localeCompare(b.path));
+	function resolve(folder: MoveFolderDestination): MoveFolderDestinationRow {
+		const cached = resolved.get(folder.id);
+		if (cached) return cached;
+		const knownParent = folder.parentId
+			? resolved.get(folder.parentId)
+			: undefined;
+		if (!folder.parentId || knownParent)
+			return buildRow(folder, knownParent, uniqueIds);
+
+		const chain: MoveFolderDestination[] = [];
+		const seen = new Set([folder.id]);
+		let parentId: Folder.FolderId | null = folder.parentId;
+		let row: MoveFolderDestinationRow | undefined;
+		while (parentId && !seen.has(parentId)) {
+			row = resolved.get(parentId);
+			if (row) break;
+			const parent = foldersById.get(parentId);
+			if (!parent) break;
+			chain.push(parent);
+			seen.add(parentId);
+			parentId = parent.parentId;
+		}
+
+		// A cycle has a different stopping point for every starting folder.
+		const cacheable = uniqueIds && !(parentId && seen.has(parentId));
+		for (const item of chain.reverse()) row = buildRow(item, row, cacheable);
+		return buildRow(folder, row, cacheable);
+	}
+
+	return folders.map(resolve).sort((a, b) => a.path.localeCompare(b.path));
 }
 
 const isNonEmptyString = (value: unknown): value is string =>
