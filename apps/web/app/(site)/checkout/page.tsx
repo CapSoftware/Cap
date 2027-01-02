@@ -17,7 +17,9 @@ import { customCheckoutEnabled } from "@/lib/checkout/enabled";
 import {
 	type CheckoutEnvironment,
 	isCheckoutPlan,
+	isYearlyOnlyPromotion,
 	parseCheckoutSeats,
+	parseCheckoutSource,
 	parsePromotionCode,
 	planPriceId,
 } from "@/lib/checkout/plans";
@@ -38,6 +40,7 @@ export default async function CheckoutPage(props: {
 		seats?: string | string[];
 		onboarding?: string | string[];
 		promo?: string | string[];
+		source?: string | string[];
 	}>;
 }) {
 	const [searchParams, user] = await Promise.all([
@@ -48,6 +51,13 @@ export default async function CheckoutPage(props: {
 
 	if (!publishableKey || !customCheckoutEnabled()) redirect("/pricing");
 	const seats = parseCheckoutSeats(first(searchParams.seats));
+	const requestedPlan = first(searchParams.plan);
+
+	// A paused plan is resumed from billing settings; a new checkout would
+	// be refused because the paused subscription is still live in Stripe.
+	if (user?.stripeSubscriptionStatus === "paused") {
+		redirect("/dashboard/settings/organization/billing");
+	}
 
 	if (user && userIsPro(user)) {
 		const promo = parsePromotionCode(first(searchParams.promo));
@@ -58,19 +68,29 @@ export default async function CheckoutPage(props: {
 				: Promise.resolve(null),
 		]);
 		return (
-			<ManagePlan plan={plan} requestedSeats={seats} capFriday={capFriday} />
+			<ManagePlan
+				plan={plan}
+				requestedSeats={seats}
+				requestedYearly={requestedPlan === "yearly"}
+				capFriday={capFriday}
+			/>
 		);
 	}
 
-	const requestedPlan = first(searchParams.plan);
-	const plan = isCheckoutPlan(requestedPlan) ? requestedPlan : "monthly";
+	const promo = parsePromotionCode(first(searchParams.promo));
+	const plan = isYearlyOnlyPromotion(promo)
+		? "yearly"
+		: isCheckoutPlan(requestedPlan)
+			? requestedPlan
+			: "monthly";
 	const onboarding = first(searchParams.onboarding) === "1" && Boolean(user);
+	const source = parseCheckoutSource(first(searchParams.source));
 	const environment: CheckoutEnvironment =
 		serverEnv().VERCEL_ENV === "production" ? "production" : "development";
 
 	// Not awaited: the page streams straight away and the session arrives in
 	// the same response, instead of a second request after hydration.
-	const session = createProCheckout({ plan, seats, onboarding }).catch(
+	const session = createProCheckout({ plan, seats, onboarding, source }).catch(
 		(): CreateCheckoutResult => ({ ok: false, reason: "unavailable" }),
 	);
 	preconnect("https://js.stripe.com");
@@ -83,7 +103,8 @@ export default async function CheckoutPage(props: {
 			plan={plan}
 			seats={seats}
 			onboarding={onboarding}
-			promo={parsePromotionCode(first(searchParams.promo))}
+			source={source}
+			promo={promo}
 			priceIds={{
 				monthly: planPriceId("monthly", environment),
 				yearly: planPriceId("yearly", environment),

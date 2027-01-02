@@ -13,6 +13,7 @@ import {
 } from "@/actions/organization/shareable-link-icon";
 import { FileInput } from "@/components/FileInput";
 import { UpgradeModal } from "@/components/UpgradeModal";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useDashboardContext } from "../../../Contexts";
 import { ProChip, SettingsRow } from "../_components/settings-ui";
 
@@ -54,9 +55,7 @@ export const ShareableLinkIcon = () => {
 		},
 		onError: (error) => {
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to upload shareable link icon",
+				getClientErrorMessage(error, "Failed to upload shareable link icon"),
 			);
 		},
 	});
@@ -70,9 +69,7 @@ export const ShareableLinkIcon = () => {
 		},
 		onError: (error) => {
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to remove shareable link icon",
+				getClientErrorMessage(error, "Failed to remove shareable link icon"),
 			);
 		},
 	});
@@ -98,9 +95,10 @@ export const ShareableLinkIcon = () => {
 				Boolean(organization?.settings?.shareableLinkUseOrganizationIcon),
 			);
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to update shareable link icon preference",
+				getClientErrorMessage(
+					error,
+					"Failed to update shareable link icon preference",
+				),
 			);
 		},
 	});

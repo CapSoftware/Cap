@@ -18,7 +18,9 @@ import {
 	type CheckoutEnvironment,
 	type CheckoutPlan,
 	isCheckoutPlan,
+	isYearlyOnlyPromotion,
 	parseCheckoutSeats,
+	parseCheckoutSource,
 	pickCheckoutCurrency,
 	planForPriceId,
 	planPriceId,
@@ -84,6 +86,7 @@ export async function createProCheckout(input: {
 	plan: string;
 	seats: number;
 	onboarding: boolean;
+	source?: string | null;
 }): Promise<CreateCheckoutResult> {
 	if (!customCheckoutEnabled()) return { ok: false, reason: "unavailable" };
 
@@ -92,6 +95,7 @@ export async function createProCheckout(input: {
 		: "monthly";
 	const seats = parseCheckoutSeats(input.seats);
 	const onboarding = input.onboarding === true;
+	const source = parseCheckoutSource(input.source);
 	const environment = checkoutEnvironment();
 	const requestHeaders = await headers();
 	const referralClickId = (await cookies()).get(DUB_CLICK_ID_COOKIE)?.value;
@@ -168,6 +172,7 @@ export async function createProCheckout(input: {
 						platform: "web",
 						checkoutUi: "elements",
 						isOnBoarding: onboarding ? "true" : "false",
+						...(source ? { checkoutSource: source } : {}),
 						...(user ? { dubCustomerId: user.id } : { guestCheckout: "true" }),
 						...referralDiscountMetadata(discount),
 					},
@@ -191,6 +196,7 @@ export async function createProCheckout(input: {
 				checkout_ui: "elements",
 				currency,
 				session_id: session.id,
+				...(source ? { checkout_source: source } : {}),
 			},
 		);
 
@@ -225,9 +231,14 @@ export async function changeProCheckoutPlan(input: {
 	try {
 		const session = await checkoutStripe().checkout.sessions.retrieve(
 			sessionId,
-			{ expand: ["line_items"] },
+			{ expand: ["line_items", "discounts.promotion_code"] },
 		);
 		const lineItem = session.line_items?.data[0];
+		const yearlyOnlyCode = session.discounts?.some(
+			(discount) =>
+				typeof discount.promotion_code === "object" &&
+				isYearlyOnlyPromotion(discount.promotion_code?.code),
+		);
 
 		// The client secret is the only credential a guest holds for their
 		// session, so it is what authorizes changing the plan on it.
@@ -238,7 +249,8 @@ export async function changeProCheckoutPlan(input: {
 			session.metadata?.checkoutUi !== "elements" ||
 			session.line_items?.data.length !== 1 ||
 			!lineItem ||
-			!planForPriceId(lineItem.price?.id, environment)
+			!planForPriceId(lineItem.price?.id, environment) ||
+			(yearlyOnlyCode && input.plan !== "yearly")
 		) {
 			return { ok: false };
 		}

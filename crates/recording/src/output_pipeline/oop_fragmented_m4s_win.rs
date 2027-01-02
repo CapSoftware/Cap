@@ -120,6 +120,7 @@ pub struct WindowsOOPFragmentedM4SMuxerConfig {
     pub segment_duration: Duration,
     pub preset: H264Preset,
     pub bpp: f32,
+    pub video_bitrate: Option<u32>,
     pub output_size: Option<(u32, u32)>,
     pub shared_pause_state: Option<SharedPauseState>,
     pub disk_space_callback: Option<DiskSpaceCallback>,
@@ -133,6 +134,7 @@ impl Default for WindowsOOPFragmentedM4SMuxerConfig {
             segment_duration: Duration::from_secs(2),
             preset: H264Preset::Ultrafast,
             bpp: H264EncoderBuilder::QUALITY_BPP,
+            video_bitrate: None,
             output_size: None,
             shared_pause_state: None,
             disk_space_callback: None,
@@ -188,7 +190,12 @@ impl Muxer for WindowsOOPFragmentedM4SMuxer {
             video_config,
             segment_duration: config.segment_duration,
             preset: config.preset,
-            bpp: config.bpp,
+            bpp: H264EncoderBuilder::bpp_for_video_bitrate(
+                config.bpp,
+                config.video_bitrate,
+                &video_config,
+                config.output_size,
+            ),
             output_size: config.output_size,
             state: None,
             pause,
@@ -467,13 +474,13 @@ impl WindowsOOPFragmentedM4SMuxer {
                             last_timestamp = Some(ts);
                             match frame.as_ffmpeg() {
                                 Ok(f) => {
-                                    last_ffmpeg_frame = Some(reference_video_frame(&f));
+                                    last_ffmpeg_frame = reference_video_frame(&f);
                                     (Some(f), ts)
                                 }
                                 Err(e) => {
                                     warn!("Windows OOP failed to convert D3D11 frame: {e:?}");
                                     duplicated_frames += 1;
-                                    (last_ffmpeg_frame.as_ref().map(reference_video_frame), ts)
+                                    (last_ffmpeg_frame.as_ref().and_then(reference_video_frame), ts)
                                 }
                             }
                         }
@@ -483,7 +490,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                             };
                             last_timestamp = Some(ts);
                             duplicated_frames += 1;
-                            (Some(reference_video_frame(f)), ts)
+                            (reference_video_frame(f), ts)
                         }
                         Paced::End => {
                             let drain_start = std::time::Instant::now();
@@ -709,8 +716,8 @@ mod tests {
         let mut original = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 16, 12);
         original.set_pts(Some(173));
         original.data_mut(0)[0] = 84;
-        let retained = reference_video_frame(&original);
-        let replay = reference_video_frame(&retained);
+        let retained = reference_video_frame(&original).unwrap();
+        let replay = reference_video_frame(&retained).unwrap();
 
         assert_eq!(retained.data(0).as_ptr(), original.data(0).as_ptr());
         assert_eq!(replay.data(0).as_ptr(), original.data(0).as_ptr());

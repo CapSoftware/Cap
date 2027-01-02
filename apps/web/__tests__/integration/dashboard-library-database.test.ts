@@ -29,6 +29,10 @@ vi.mock("@cap/database/auth/session", () => ({
 	},
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/headers", () => ({
+	cookies: async () => ({ get: () => undefined }),
+}));
+vi.mock("@/app/(org)/dashboard/caps/Caps", () => ({ Caps: () => null }));
 
 const databaseUrl = process.env.CAP_INFRA_TEST_DATABASE_URL;
 const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
@@ -196,6 +200,89 @@ describe.runIf(Boolean(databaseUrl))(
 			expect((await listCapIdsInView({ type: "personal" })).ids.sort()).toEqual(
 				[mine, kept].sort(),
 			);
+		});
+
+		it("shows a Cap as shared on My Caps only when it was shared with the organization", async () => {
+			const { CapsPageView } = await import(
+				"@/app/(org)/dashboard/caps/caps-page-data"
+			);
+			const { orgId, ownerId } = await createOrg();
+			const unshared = await createVideo(ownerId, orgId, { public: false });
+			const shared = await createVideo(ownerId, orgId, { public: false });
+			await database()
+				.insert(Db.sharedVideos)
+				.values({
+					id: id(),
+					videoId: shared,
+					organizationId: orgId as never,
+					sharedByUserId: ownerId as never,
+				});
+			fixture.sessionUserId = ownerId;
+
+			const page = await CapsPageView({ searchParams: {}, view: "library" });
+			const caps: { id: string; sharedOrganizations: { id: string }[] }[] =
+				page.props.data;
+
+			expect(
+				Object.fromEntries(
+					caps.map((cap) => [
+						cap.id,
+						cap.sharedOrganizations.map((org) => org.id),
+					]),
+				),
+			).toEqual({ [unshared]: [], [shared]: [orgId] });
+		});
+
+		it("counts comments and lists each shared organization once on My Caps", async () => {
+			const { CapsPageView } = await import(
+				"@/app/(org)/dashboard/caps/caps-page-data"
+			);
+			const { orgId, ownerId } = await createOrg();
+			const videoId = await createVideo(ownerId, orgId);
+			await database()
+				.insert(Db.sharedVideos)
+				.values({
+					id: id(),
+					videoId,
+					organizationId: orgId as never,
+					sharedByUserId: ownerId as never,
+				});
+			await database()
+				.insert(Db.comments)
+				.values(
+					(["text", "text", "text", "emoji", "emoji"] as const).map((type) => ({
+						id: id() as never,
+						type,
+						content: "hi",
+						authorId: ownerId as never,
+						videoId,
+					})),
+				);
+			fixture.sessionUserId = ownerId;
+
+			const page = await CapsPageView({ searchParams: {}, view: "library" });
+			const caps: {
+				id: string;
+				totalComments: number;
+				totalReactions: number;
+				sharedOrganizations: { id: string }[];
+			}[] = page.props.data;
+
+			expect(
+				caps.map((cap) => ({
+					id: cap.id,
+					totalComments: Number(cap.totalComments),
+					totalReactions: Number(cap.totalReactions),
+					sharedOrganizations: cap.sharedOrganizations.map((org) => org.id),
+				})),
+			).toEqual([
+				{
+					id: videoId,
+					totalComments: 3,
+					totalReactions: 2,
+					sharedOrganizations: [orgId],
+				},
+			]);
 		});
 
 		it("persists a custom space order for everyone and only lets managers change it", async () => {
@@ -396,6 +483,103 @@ describe.runIf(Boolean(databaseUrl))(
 				expect.any(String),
 				expect.any(String),
 			]);
+		});
+
+		it("lists a public space in the order its owner chose", async () => {
+			const { getPublicCollectionPageData } = await import(
+				"@/lib/public-collections"
+			);
+			const { orgId, ownerId } = await createOrg();
+			fixture.sessionUserId = "";
+			const spaceId = id();
+			await database()
+				.insert(Db.spaces)
+				.values({
+					id: spaceId as never,
+					name: "Launch",
+					organizationId: orgId as never,
+					createdById: ownerId as never,
+					public: true,
+					settings: { videoOrder: "custom" },
+				});
+			const videoIds: Video.VideoId[] = [];
+			for (let day = 1; day <= 3; day++) {
+				videoIds.push(
+					await createVideo(ownerId, orgId, {
+						public: true,
+						createdAt: new Date(`2026-04-0${day}T00:00:00Z`),
+					}),
+				);
+			}
+			const [v1, v2, v3] = videoIds as [
+				Video.VideoId,
+				Video.VideoId,
+				Video.VideoId,
+			];
+			for (const [videoId, position] of [
+				[v2, 0],
+				[v3, 1],
+				[v1, 2],
+			] as const) {
+				await database()
+					.insert(Db.spaceVideos)
+					.values({
+						id: id(),
+						spaceId: spaceId as never,
+						videoId,
+						addedById: ownerId as never,
+						position,
+					});
+			}
+			const listed = async () =>
+				(await getPublicCollectionPageData(spaceId, 1))?.videos.map(
+					(video) => video.id,
+				);
+
+			expect(await listed()).toEqual([v2, v3, v1]);
+
+			await database()
+				.update(Db.spaces)
+				.set({ settings: { videoOrder: "oldest" } })
+				.where(eq(Db.spaces.id, spaceId as never));
+			expect(await listed()).toEqual([v1, v2, v3]);
+		});
+
+		it("pages a public folder without repeating videos made in the same second", async () => {
+			const { getPublicCollectionPageData } = await import(
+				"@/lib/public-collections"
+			);
+			const { orgId, ownerId } = await createOrg();
+			fixture.sessionUserId = "";
+			const folderId = id();
+			await database()
+				.insert(Db.folders)
+				.values({
+					id: folderId as never,
+					name: "Imports",
+					organizationId: orgId as never,
+					createdById: ownerId as never,
+					public: true,
+				});
+			const createdAt = new Date("2026-05-01T09:00:00Z");
+			const videoIds: string[] = [];
+			for (let index = 0; index < 16; index++) {
+				videoIds.push(
+					await createVideo(ownerId, orgId, {
+						public: true,
+						folderId: folderId as never,
+						createdAt,
+					}),
+				);
+			}
+			const page = async (number: number) =>
+				(await getPublicCollectionPageData(folderId, number))?.videos.map(
+					(video) => video.id as string,
+				) ?? [];
+
+			const listed = [...(await page(1)), ...(await page(2))];
+
+			expect(listed).toEqual([...videoIds].sort().reverse());
 		});
 	},
 );

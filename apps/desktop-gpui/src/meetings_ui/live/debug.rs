@@ -147,12 +147,15 @@ fn active_meeting(title: &str, you: f32, others: f32) -> ActiveMeeting {
         engine: EngineStatus::default(),
         warning: None,
         resume_offer_until: None,
+        slept: false,
+        resumed_after_sleep: false,
         app_name: Some("Zoom".into()),
         event_id: None,
         health: Vec::new(),
         not_hearing: false,
         audio_failed: false,
         low_disk: false,
+        lid_closed: false,
     }
 }
 

@@ -77,6 +77,13 @@ vi.mock("@/lib/infra-credit-reversal", () => ({
 			),
 }));
 
+const mockRevokeProGift = vi.fn();
+vi.mock("@/lib/checkout/pro-gift-server", () => ({
+	emailProGiftLinks: vi.fn(),
+	recordProGiftClaim: vi.fn(),
+	revokeProGift: (...args: unknown[]) => mockRevokeProGift(...args),
+}));
+
 vi.mock("@cap/web-domain", () => ({
 	Organisation: { OrganisationId: { make: (v: string) => v } },
 	User: { UserId: { make: (v: string) => v } },
@@ -506,6 +513,7 @@ describe("Stripe webhook — developer credits", () => {
 
 	it("takes credit back when a charge is refunded", async () => {
 		const charge = { id: "ch_1", payment_intent: "pi_test_abc", amount: 2500 };
+		mockReverseRefund.mockResolvedValueOnce([{ state: "reversed" }]);
 		mockStripe.webhooks.constructEvent.mockReturnValue({
 			type: "charge.refunded",
 			data: { object: charge },
@@ -523,6 +531,7 @@ describe("Stripe webhook — developer credits", () => {
 
 	it("takes credit back when a payment is disputed", async () => {
 		const dispute = { id: "dp_1", payment_intent: "pi_test_abc", amount: 2500 };
+		mockReverseDispute.mockResolvedValueOnce({ state: "reversed" });
 		mockStripe.webhooks.constructEvent.mockReturnValue({
 			type: "charge.dispute.created",
 			data: { object: dispute },
@@ -595,9 +604,12 @@ describe("Stripe webhook — developer credits", () => {
 				data: { object: { id: "obj_1", payment_intent: "pi_subscription" } },
 			});
 
+			mockRevokeProGift.mockClear();
 			const res = await POST(makeWebhookRequest());
 
 			expect(res.status).toBe(200);
+			const unrelated = [outcome].flat().some((r) => r.state === "ignored");
+			expect(mockRevokeProGift).toHaveBeenCalledTimes(unrelated ? 1 : 0);
 		},
 	);
 

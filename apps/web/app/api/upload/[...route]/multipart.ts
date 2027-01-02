@@ -26,6 +26,14 @@ import {
 	decodeDesktopReuploadToken,
 } from "@/lib/desktop-reupload-token";
 import { startFaststartRemux } from "@/lib/faststart-remux";
+import {
+	FREE_PLAN_DURATION_GRACE_SECONDS,
+	getFreePlanDurationLimit,
+} from "@/lib/free-plan-duration";
+import {
+	measureFreePlanObject,
+	runAfterResponse,
+} from "@/lib/free-plan-measure-probe";
 import { invalidateGoogleDriveStorageQuotaCache } from "@/lib/google-drive-storage-quota";
 import {
 	getMediaProcessingRejection,
@@ -34,6 +42,14 @@ import {
 	toCompletedUploadContentType,
 	toStoredUploadContentType,
 } from "@/lib/media-processing-policy";
+import {
+	PROGRESSIVE_PREFETCH_PARTS,
+	PROGRESSIVE_PREFETCH_URL_EXPIRES_SECONDS,
+	progressiveArm,
+	progressivePrefetchKeys,
+	progressivePrefetchToken,
+	requestProgressivePrefetch,
+} from "@/lib/progressive-processing";
 import {
 	queueVideoTranscription,
 	shouldQueueTranscriptionAfterMultipartComplete,
@@ -46,19 +62,17 @@ import { runPromise } from "@/lib/server";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { stringOrNumberOptional } from "@/utils/zod";
 import { zValidator } from "@/utils/zod-validator";
+import { hasDotSegment } from "../utils";
 import {
-	getMultipartFileKey,
 	getSubpath,
 	isRawRecorderUpload,
+	resolveMultipartFileKey,
 } from "./multipart-utils";
 
 export const app = new Hono().use(withAuth);
 
 const MEDIA_SERVER_PRESIGNED_GET_EXPIRES_SECONDS = 3 * 60 * 60;
 const MEDIA_SERVER_PRESIGNED_PUT_EXPIRES_SECONDS = 3 * 60 * 60;
-// Clients stop at the cap and then finalize, so reported durations can land
-// slightly past the limit for honest recordings.
-const FREE_PLAN_DURATION_GRACE_SECONDS = 30;
 
 const runPromiseAnyEnv = runPromise as <A, E>(
 	effect: Effect.Effect<A, E, unknown>,
@@ -109,7 +123,13 @@ app.post(
 		const { contentType, replaceExisting, ...body } = c.req.valid("json");
 		const user = c.get("user");
 
-		const fileKey = getMultipartFileKey(user.id, body);
+		const resolved = resolveMultipartFileKey(user.id, body);
+		if ("error" in resolved)
+			return c.json({ error: resolved.error }, resolved.status);
+		const { fileKey } = resolved;
+		if (hasDotSegment(fileKey)) {
+			return c.json({ error: "Invalid file path" }, 400);
+		}
 		if (isNonMediaRawUploadKey(fileKey)) {
 			return c.json({ error: nonMediaUploadMessage }, 400);
 		}
@@ -268,6 +288,76 @@ app.post(
 						`Upload details: Bucket=${bucket.bucketName}, Key=${fileKey}, ContentType=${finalContentType}`,
 					);
 
+					const subpath = getSubpath(body);
+					const readPartUrl = bucket.multipart.getPresignedReadPartUrl;
+					if (
+						subpath &&
+						isRawRecorderUpload(subpath) &&
+						readPartUrl &&
+						bucket.provider === "s3" &&
+						Option.isNone(video.bucketId) &&
+						Option.isNone(video.storageIntegrationId) &&
+						progressiveArm(video.id) === "prefetch"
+					) {
+						const keys = progressivePrefetchKeys(
+							user.id,
+							video.id,
+							progressivePrefetchToken(UploadId),
+						);
+						const signing = {
+							expiresIn: PROGRESSIVE_PREFETCH_URL_EXPIRES_SECONDS,
+						};
+						const prefetchUrls = Effect.all({
+							partUrls: Effect.forEach(
+								Array.from(
+									{ length: PROGRESSIVE_PREFETCH_PARTS },
+									(_, index) => index + 1,
+								),
+								(partNumber) =>
+									readPartUrl(fileKey, UploadId, partNumber, signing),
+								{ concurrency: 16 },
+							),
+							outputPresignedUrl: bucket.getInternalPresignedPutUrl(
+								keys.output,
+								{ ContentType: "video/mp4" },
+								signing,
+							),
+							manifestPresignedUrl: bucket.getInternalPresignedPutUrl(
+								keys.manifest,
+								{ ContentType: "application/json" },
+								signing,
+							),
+						});
+						runAfterResponse(() =>
+							Promise.all([
+								runPromiseAnyEnv(prefetchUrls),
+								getFreePlanDurationLimit({
+									id: video.id,
+									ownerId: video.ownerId,
+									orgId: video.orgId,
+									source: video.source,
+									createdAt: video.createdAt,
+									metadata: Option.getOrNull(video.metadata),
+								}),
+							])
+								.then(([urls, maxOutputSeconds]) =>
+									requestProgressivePrefetch({
+										videoId: video.id,
+										userId: user.id,
+										inputExtension: `.${subpath.slice("raw-upload.".length)}`,
+										...urls,
+										...(maxOutputSeconds === null ? {} : { maxOutputSeconds }),
+									}),
+								)
+								.catch((error: unknown) => {
+									console.warn("Progressive prefetch did not start", {
+										videoId: video.id,
+										error,
+									});
+								}),
+						);
+					}
+
 					return { uploadId: UploadId, provider: bucket.provider };
 				}).pipe(
 					Effect.provide(makeCurrentUserLayer(user)),
@@ -320,7 +410,10 @@ app.post(
 		const { uploadId, partNumber, ...body } = c.req.valid("json");
 		const user = c.get("user");
 
-		const fileKey = getMultipartFileKey(user.id, body);
+		const resolved = resolveMultipartFileKey(user.id, body);
+		if ("error" in resolved)
+			return c.json({ error: resolved.error }, resolved.status);
+		const { fileKey } = resolved;
 
 		try {
 			try {
@@ -448,12 +541,15 @@ app.post(
 	(c) => {
 		const { uploadId, parts, ...body } = c.req.valid("json");
 		const user = c.get("user");
+		const resolved = resolveMultipartFileKey(user.id, body);
+		if ("error" in resolved)
+			return c.json({ error: resolved.error }, resolved.status);
+		const { fileKey } = resolved;
 
 		return Effect.gen(function* () {
 			const policy = yield* VideosPolicy;
 			const db = yield* Database;
 
-			const fileKey = getMultipartFileKey(user.id, body);
 			const subpath = getSubpath(body) ?? "result.mp4";
 			const replacesVideo =
 				body.replaceExisting === true && subpath === "result.mp4";
@@ -495,11 +591,9 @@ app.post(
 			// recorder upload must report a duration, and any reported duration
 			// over the limit is rejected regardless of subpath — renaming the
 			// subpath alone does not skip the gate. The duration is still
-			// client-reported — a tampered client can understate it, or omit it
-			// on a non-raw subpath — so this raises the bar rather than
-			// enforcing authoritatively; that would require measuring the media
-			// server-side during processing. Gated on the org owner's plan to
-			// match the recorder bootstrap.
+			// client-reported, so raw recorder uploads are measured again when
+			// they are processed (lib/free-plan-duration.ts). Gated on the org
+			// owner's plan to match the recorder bootstrap.
 			const reportedDuration =
 				typeof body.durationInSecs === "number" ? body.durationInSecs : null;
 			const missingRequiredDuration =
@@ -696,6 +790,13 @@ app.post(
 							queueVideoTranscription(videoId),
 						).pipe(Effect.catchAll(Effect.logWarning));
 					}
+					runAfterResponse(() =>
+						measureFreePlanObject(videoId, outputKey, {
+							anyAge: true,
+							fresh: true,
+							identity: head.ETag,
+						}),
+					);
 					return c.json({
 						success: true,
 						fileKey: outputKey,
@@ -873,6 +974,7 @@ app.post(
 								startFailureMessage:
 									"Video uploaded, but processing could not start.",
 								mode: "multipart",
+								prefetchToken: progressivePrefetchToken(uploadId),
 							}),
 						).pipe(
 							Effect.map(() => true),
@@ -882,6 +984,14 @@ app.post(
 									error,
 								).pipe(Effect.map(() => false)),
 							),
+						);
+
+						runAfterResponse(() =>
+							measureFreePlanObject(Video.VideoId.make(videoId), fileKey, {
+								anyAge: true,
+								fresh: true,
+								identity: objectIdentity,
+							}),
 						);
 
 						return c.json({
@@ -1059,6 +1169,15 @@ app.post(
 						);
 					}
 
+					if (subpath === "result.mp4")
+						runAfterResponse(() =>
+							measureFreePlanObject(Video.VideoId.make(videoId), fileKey, {
+								anyAge: true,
+								fresh: true,
+								identity: objectIdentity,
+							}),
+						);
+
 					return c.json({
 						location: result.Location,
 						objectIdentity,
@@ -1115,7 +1234,10 @@ app.post("/abort", abortRequestValidator, (c) => {
 	const { uploadId, ...body } = c.req.valid("json");
 	const user = c.get("user");
 
-	const fileKey = getMultipartFileKey(user.id, body);
+	const resolved = resolveMultipartFileKey(user.id, body);
+	if ("error" in resolved)
+		return c.json({ error: resolved.error }, resolved.status);
+	const { fileKey } = resolved;
 
 	const videoIdFromFileKey = fileKey.split("/")[1];
 	const videoIdRaw = "videoId" in body ? body.videoId : videoIdFromFileKey;

@@ -10,6 +10,7 @@ import { Comment, Policy, type Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { Effect, Exit } from "effect";
 import { revalidatePath } from "next/cache";
+import { REACTIONS } from "@/app/s/[videoId]/_components/toolbar-reactions";
 import {
 	COMMENT_RATE_LIMITED_MESSAGE,
 	isCommentRateLimited,
@@ -46,6 +47,14 @@ export async function newComment(data: {
 
 	if (!content || !videoId) {
 		throw new Error("Content and videoId are required");
+	}
+
+	if (
+		(type !== "text" && type !== "emoji") ||
+		(type === "emoji" &&
+			!REACTIONS.some((reaction) => reaction.emoji === content))
+	) {
+		throw new Error("Invalid comment");
 	}
 
 	if (await isCommentRateLimited(user.id)) {

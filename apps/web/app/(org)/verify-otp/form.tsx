@@ -28,6 +28,7 @@ export function VerifyOTPForm({
 		lastSent ? parseInt(lastSent, 10) : null,
 	);
 	const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+	const [refocusCode, setRefocusCode] = useState(false);
 	const router = useRouter();
 
 	useEffect(() => {
@@ -83,15 +84,19 @@ export function VerifyOTPForm({
 			if (otpCode.length !== 6) throw "Please enter a complete 6-digit code";
 			const nextPath = getNextPath();
 
-			await fetch(
+			const verification = await fetch(
 				`/api/auth/callback/email?email=${encodeURIComponent(normalizedEmail)}&token=${encodeURIComponent(otpCode)}&callbackUrl=${encodeURIComponent(nextPath)}`,
+				{ headers: { accept: "application/json" } },
 			);
+			if (verification.status === 429) {
+				throw "Too many sign-in attempts. Try the same code in a few minutes. If it expires, request a new one.";
+			}
 
 			const sessionRes = await fetch("/api/auth/session");
 			const session = await sessionRes.json();
 			if (!session?.user) {
 				setCode(["", "", "", "", "", ""]);
-				inputRefs.current[0]?.focus();
+				setRefocusCode(true);
 				throw "Invalid code. Please try again.";
 			}
 		},
@@ -108,6 +113,22 @@ export function VerifyOTPForm({
 			}
 		},
 	});
+
+	// The inputs are disabled until the failed attempt settles, and a
+	// disabled input cannot take focus. Focus the cleared boxes only if the
+	// user has not moved to another control meanwhile.
+	useEffect(() => {
+		if (!refocusCode || handleVerify.isPending) return;
+		setRefocusCode(false);
+		const active = document.activeElement;
+		if (
+			active &&
+			active !== document.body &&
+			!inputRefs.current.some((input) => input === active)
+		)
+			return;
+		inputRefs.current[0]?.focus();
+	}, [refocusCode, handleVerify.isPending]);
 
 	const handleResend = useMutation({
 		mutationFn: async () => {
@@ -129,6 +150,9 @@ export function VerifyOTPForm({
 				redirect: false,
 			});
 
+			if (result?.error === "EmailRateLimited") {
+				throw "Too many requests. Wait up to 10 minutes before requesting another code.";
+			}
 			if (result?.error) {
 				// NextAuth returns generic "EmailSignin" error for all email errors
 				throw "Please wait 30 seconds before requesting a new code";
@@ -154,6 +178,9 @@ export function VerifyOTPForm({
 	});
 
 	const isVerifying = handleVerify.isPending || handleVerify.isSuccess;
+	// A repeated `next` arrives as an array; keep the first, as
+	// `getSafeNextPath` does.
+	const backNext: string | undefined = Array.isArray(next) ? next[0] : next;
 
 	return (
 		<motion.div
@@ -162,7 +189,9 @@ export function VerifyOTPForm({
 			className="relative w-[calc(100%-5%)] p-[28px] max-w-[432px] bg-gray-3 border border-gray-5 rounded-2xl"
 		>
 			<Link
-				href="/login"
+				href={
+					backNext ? `/login?next=${encodeURIComponent(backNext)}` : "/login"
+				}
 				className="absolute top-5 left-5 z-20 flex gap-2 items-center py-1.5 px-3 text-gray-12 bg-transparent border border-gray-4 rounded-full hover:bg-gray-1 transition-colors duration-300"
 			>
 				<FontAwesomeIcon className="w-2" icon={faArrowLeft} />

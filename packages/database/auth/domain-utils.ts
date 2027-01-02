@@ -4,6 +4,14 @@ import { z } from "zod";
 
 const PRINTABLE_ASCII_EMAIL = /^[!-~]+$/;
 
+export function isEmailShape(value: string): boolean {
+	if (/\s/.test(value)) return false;
+	const at = value.indexOf("@");
+	if (at < 1 || at !== value.lastIndexOf("@")) return false;
+	const dot = value.indexOf(".", at + 2);
+	return dot !== -1 && dot < value.length - 1;
+}
+
 export function normalizeEmailAddress(email: string): string {
 	return email.normalize("NFKC").trim().toLowerCase();
 }
@@ -70,13 +78,17 @@ export function isEmailBlockedFromSignup(
 	if (!blockedConfig || blockedConfig.trim() === "") return false;
 	const normalized = normalizeEmailAddress(email);
 	const emailDomain = extractDomainFromEmail(normalized);
-	if (!emailDomain) return false;
+	const identifier = normalizeSignInEmail(normalized);
 	for (const raw of blockedConfig.split(",")) {
 		const entry = raw.trim().toLowerCase();
 		if (!entry) continue;
 		if (entry.includes("@")) {
-			if (entry === normalized) return true;
-		} else if (isValidDomain(entry) && entry === emailDomain.toLowerCase()) {
+			if (
+				entry === normalized ||
+				(identifier && normalizeSignInEmail(entry) === identifier)
+			)
+				return true;
+		} else if (isValidDomain(entry) && entry === emailDomain) {
 			return true;
 		}
 	}

@@ -56,6 +56,8 @@ pub fn google_events_request(
 pub fn google_calendar_list_request(page_token: Option<&str>) -> HttpRequestSpec {
     let mut spec = HttpRequestSpec::get(calendar_url(&["users", "me", "calendarList"]))
         .with_query("maxResults", "250")
+        .with_query("minAccessRole", "reader")
+        .with_query("showHidden", "true")
         .with_query("fields", CALENDAR_FIELDS);
     if let Some(token) = page_token.filter(|t| !t.is_empty()) {
         spec = spec.with_query("pageToken", token);
@@ -241,7 +243,7 @@ fn map_event(
         None,
     );
     let self_response = derive_self_response(organizer.as_ref(), &attendees, Response::Unknown);
-    Some(CalendarEvent {
+    let event = CalendarEvent {
         id,
         series_id: non_empty(e.recurring_event_id.as_deref()),
         calendar_id: calendar_id.to_string(),
@@ -259,7 +261,8 @@ fn map_event(
         status,
         web_url: non_empty(e.html_link.as_deref()),
         free: e.transparency.as_deref() == Some("transparent"),
-    })
+    };
+    Some(event.bounded())
 }
 
 pub(crate) fn array_field<'a>(value: &'a Value, name: &str) -> Result<&'a [Value], Error> {

@@ -10,11 +10,13 @@ import {
 	buildRemuxArgs,
 	chooseContainer,
 	isAudioCopyFailure,
+	mobileSafeH264LevelFor,
 	resolveFps,
 } from "../../loom-importer/media";
 import {
 	canSkipMissingSegments,
 	EmptyHlsPlaylistError,
+	firstSegmentPastEnd,
 	listMediaPlaylistResources,
 	parseHlsAttributes,
 	selectHlsTracks,
@@ -280,6 +282,93 @@ describe("media decisions", () => {
 		).toContain("-c copy");
 	});
 
+	test("rewrites the H.264 level only for MP4 when one is given", () => {
+		const args = buildRemuxArgs(
+			[],
+			"in.m3u8",
+			"out.mp4",
+			"mp4",
+			true,
+			"copy",
+			"4.2",
+		).join(" ");
+		expect(args).toContain(
+			"-c copy -bsf:v h264_metadata=level=4.2 -movflags +faststart",
+		);
+		expect(
+			buildRemuxArgs([], "in.m3u8", "out.mp4", "mp4", true).join(" "),
+		).not.toContain("h264_metadata");
+		expect(
+			buildRemuxArgs(
+				[],
+				"in.m3u8",
+				"out.webm",
+				"webm",
+				true,
+				"copy",
+				"4.2",
+			).join(" "),
+		).not.toContain("h264_metadata");
+	});
+
+	test("picks a phone-safe level for H.264 sources that claim too high a level", () => {
+		const stream = {
+			codec_name: "h264",
+			width: 1658,
+			height: 1078,
+			avg_frame_rate: "551970000/24317419",
+			r_frame_rate: "55/3",
+		};
+		expect(mobileSafeH264LevelFor({ ...stream, level: 61 })).toBe("4.2");
+		expect(mobileSafeH264LevelFor({ ...stream, level: 42 })).toBeNull();
+		expect(mobileSafeH264LevelFor({ ...stream, level: 31 })).toBeNull();
+		const uhd = { codec_name: "h264", width: 3840, height: 2160, level: 61 };
+		expect(mobileSafeH264LevelFor({ ...uhd, avg_frame_rate: "30/1" })).toBe(
+			"5.1",
+		);
+		expect(mobileSafeH264LevelFor({ ...uhd, avg_frame_rate: "60/1" })).toBe(
+			"5.2",
+		);
+		expect(
+			mobileSafeH264LevelFor({ ...uhd, level: 52, avg_frame_rate: "60/1" }),
+		).toBeNull();
+		expect(
+			mobileSafeH264LevelFor({ ...uhd, avg_frame_rate: "120/1" }),
+		).toBeNull();
+		expect(
+			mobileSafeH264LevelFor({ ...stream, avg_frame_rate: "120/1", level: 61 }),
+		).toBe("5.1");
+	});
+
+	test("leaves the level alone when the stream cannot be measured", () => {
+		const stream = {
+			codec_name: "h264",
+			width: 1658,
+			height: 1078,
+			avg_frame_rate: "30/1",
+			level: 61,
+		};
+		expect(mobileSafeH264LevelFor({ ...stream, codec_name: "vp9" })).toBeNull();
+		expect(mobileSafeH264LevelFor({ ...stream, level: undefined })).toBeNull();
+		expect(mobileSafeH264LevelFor({ ...stream, width: undefined })).toBeNull();
+		expect(
+			mobileSafeH264LevelFor({ ...stream, avg_frame_rate: "0/0" }),
+		).toBeNull();
+		expect(
+			mobileSafeH264LevelFor({ ...stream, avg_frame_rate: "90000/1" }),
+		).toBeNull();
+		expect(
+			mobileSafeH264LevelFor({
+				...stream,
+				avg_frame_rate: "0/0",
+				r_frame_rate: "90000/1",
+			}),
+		).toBeNull();
+		expect(mobileSafeH264LevelFor({ ...stream, r_frame_rate: "90000/1" })).toBe(
+			"4.2",
+		);
+	});
+
 	test("re-encodes AAC in an audio-only source when asked to", () => {
 		expect(
 			buildAudioOnlyArgs([], "in.m3u8", "out.mp4", "aac", 5).join(" "),
@@ -346,6 +435,29 @@ describe("Semaphore", () => {
 			}),
 		).rejects.toThrow("boom");
 		expect(await semaphore.run(async () => "ok")).toBe("ok");
+	});
+});
+
+describe("firstSegmentPastEnd", () => {
+	test("finds the first segment that starts after the length Loom reports", () => {
+		expect(firstSegmentPastEnd([6.033, 6, 6, 6, 2.27], 18)).toBe(3);
+		expect(firstSegmentPastEnd([6.033, 6, 6, 2.27], 12)).toBe(2);
+	});
+
+	test("allows only for the rounding of the stored length", () => {
+		expect(firstSegmentPastEnd([6, 6, 6, 6], 18.6)).toBe(4);
+		expect(firstSegmentPastEnd([6, 6, 6, 6], 18.5)).toBe(3);
+		expect(firstSegmentPastEnd([8.1, 0.3, 0.6], 9)).toBe(3);
+	});
+
+	test("never treats the first segment as past the end", () => {
+		expect(firstSegmentPastEnd([6, 6], 0.5)).toBe(1);
+	});
+
+	test("keeps every segment when the length is unknown", () => {
+		expect(firstSegmentPastEnd([6, 6, 6], undefined)).toBe(3);
+		expect(firstSegmentPastEnd([6, 6, 6], 0)).toBe(3);
+		expect(firstSegmentPastEnd([6, 6, 6], Number.NaN)).toBe(3);
 	});
 });
 

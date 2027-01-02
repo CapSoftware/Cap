@@ -123,6 +123,11 @@ impl Sim {
         self.record(a)
     }
 
+    fn call_still_on(&mut self) -> &mut Self {
+        let a = self.session.call_still_on_after_wake(self.m());
+        self.record(a)
+    }
+
     fn error(&mut self) -> &mut Self {
         let a = self.session.on_capture_error(self.m());
         self.record(a)
@@ -285,6 +290,382 @@ fn a_short_call_joined_before_a_minute_of_speech_never_ends_the_notes() {
     s.at(4 * MIN).quiet();
     assert_eq!(s.session.state(), SessionState::Recording);
     s.call_started("zoom").expect(&[(240_000, "joined zoom")]);
+}
+
+fn own(s: &mut Sim, own_call: OwnCall) -> &mut Sim {
+    s.session.set_own_call(own_call);
+    s
+}
+
+/// "Join and take notes" opened the link; `link_app` is the app it opens in.
+fn joining(link_app: Option<&str>) -> OwnCall {
+    OwnCall {
+        joining: true,
+        link_app: link_app.map(str::to_string),
+    }
+}
+
+/// A start linked to an event whose link opens in `link_app`.
+fn linked(link_app: &str) -> OwnCall {
+    OwnCall {
+        joining: false,
+        link_app: Some(link_app.to_string()),
+    }
+}
+
+#[test]
+fn join_and_take_notes_ends_with_its_short_call() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(20_000)
+        .call_started("zoom")
+        .expect(&[(20_000, "joined zoom")]);
+    s.speech(Source::Mic, 20_000)
+        .speech(Source::System, 20_000)
+        .take();
+    s.at(85_000)
+        .call_ended("zoom")
+        .expect(&[(85_000, "ending 105000")]);
+    s.at(105_000)
+        .expect(&[(105_000, "clear"), (105_000, "stop CallEnded")]);
+    // never left: the note keeps its call app ("Zoom" in its header and row)
+    assert_eq!(s.session.attached_app(), Some("zoom"));
+}
+
+#[test]
+fn a_short_call_in_the_linked_events_app_ends_the_notes() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, linked("zoom"));
+    s.at(MIN)
+        .call_started("slack")
+        .expect(&[(60_000, "joined slack")]);
+    s.speech(Source::Mic, 10_000).take();
+    s.at(90_000).call_ended("slack").expect(&[(90_000, "left")]);
+    s.at(2 * MIN)
+        .call_started("zoom")
+        .expect(&[(120_000, "joined zoom")]);
+    s.at(185_000)
+        .call_ended("zoom")
+        .expect(&[(185_000, "ending 205000")]);
+    s.at(205_000)
+        .expect(&[(205_000, "clear"), (205_000, "stop CallEnded")]);
+}
+
+#[test]
+fn the_meetings_own_call_retaking_the_microphone_keeps_recording() {
+    let mut s = Sim::new();
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(10_000).call_started("zoom").take();
+    s.at(MIN)
+        .call_ended("zoom")
+        .expect(&[(60_000, "ending 80000")]);
+    s.at(64_000)
+        .call_started("zoom")
+        .expect(&[(64_000, "clear")]);
+    s.at(3 * MIN).quiet();
+    assert_eq!(s.session.state(), SessionState::Recording);
+    assert_eq!(s.session.attached_app(), Some("zoom"));
+}
+
+#[test]
+fn a_second_call_app_never_ends_the_meeting_it_joined() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(10_000).call_started("zoom").take();
+    s.at(MIN).call_started("teams").quiet();
+    s.at(90_000).call_ended("teams").quiet();
+    assert_eq!(s.session.attached_app(), Some("zoom"));
+    assert_eq!(s.session.state(), SessionState::Recording);
+    s.at(2 * MIN)
+        .call_ended("zoom")
+        .expect(&[(120_000, "ending 140000")]);
+}
+
+#[test]
+fn the_meetings_own_call_still_ends_it_after_a_resume_from_sleep() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(10_000).call_started("zoom").take();
+    s.at(20_000).sleep().stopped(0);
+    s.at(30_000).wake().resume();
+    s.captured().take();
+    assert_eq!(s.session.state(), SessionState::Recording);
+    assert_eq!(s.session.attached_app(), Some("zoom"));
+    s.at(70_000)
+        .call_ended("zoom")
+        .expect(&[(70_000, "ending 90000")]);
+
+    // Slept before the call began: the call after the resume is still its.
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(5_000).sleep().stopped(0);
+    s.at(15_000).wake().resume().captured().take();
+    s.at(25_000)
+        .call_started("zoom")
+        .expect(&[(25_000, "joined zoom")]);
+    s.at(80_000)
+        .call_ended("zoom")
+        .expect(&[(80_000, "ending 100000")]);
+}
+
+#[test]
+fn a_new_start_forgets_the_last_meetings_own_call() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(10_000).stop(StopReason::User).stopped(0).take();
+    s.recording(None);
+    s.at(20_000)
+        .call_started("slack")
+        .expect(&[(20_000, "joined slack")]);
+    s.at(50_000).call_ended("slack").expect(&[(50_000, "left")]);
+    assert_eq!(s.session.state(), SessionState::Recording);
+}
+
+#[test]
+fn a_call_after_the_join_window_is_not_the_meetings_own_even_when_joining() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(6 * MIN).call_started("zoom").quiet();
+    s.at(7 * MIN).call_ended("zoom").quiet();
+    assert_eq!(s.session.state(), SessionState::Recording);
+}
+
+#[test]
+fn join_and_take_notes_never_joined_leaves_later_calls_to_the_speech_bar() {
+    let quiet_room = SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    };
+    // A huddle long after the join window is not the meeting's call at all.
+    let mut s = Sim::with(quiet_room.clone());
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(20 * MIN).call_started("slack").quiet();
+    s.speech(Source::Mic, 30_000).take();
+    s.at(21 * MIN).call_ended("slack").quiet();
+    assert_eq!(s.session.state(), SessionState::Recording);
+    assert_eq!(s.session.attached_app(), None);
+
+    // Another call app inside the window is joined late, as before; the
+    // link's app after it is the meeting's.
+    let mut s = Sim::with(quiet_room);
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(2 * MIN)
+        .call_started("slack")
+        .expect(&[(120_000, "joined slack")]);
+    s.at(150_000)
+        .call_ended("slack")
+        .expect(&[(150_000, "left")]);
+    s.at(3 * MIN)
+        .call_started("zoom")
+        .expect(&[(180_000, "joined zoom")]);
+    s.at(230_000)
+        .call_ended("zoom")
+        .expect(&[(230_000, "ending 250000")]);
+}
+
+#[test]
+fn a_browser_taking_the_call_after_join_is_the_meetings_own() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(15_000)
+        .call_started("chrome")
+        .expect(&[(15_000, "joined chrome")]);
+    s.at(80_000)
+        .call_ended("chrome")
+        .expect(&[(80_000, "ending 100000")]);
+}
+
+#[test]
+fn the_links_own_app_takes_the_call_over_from_a_browser() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    // a pre-join page in the browser takes the microphone first
+    s.at(10_000)
+        .call_started("chrome")
+        .expect(&[(10_000, "joined chrome")]);
+    s.at(30_000).call_started("zoom").quiet();
+    // the browser lets go while Zoom is on the call: the meeting is Zoom's
+    s.at(35_000)
+        .call_ended("chrome")
+        .expect(&[(35_000, "joined zoom")]);
+    assert_eq!(s.session.attached_app(), Some("zoom"));
+    s.at(90_000)
+        .call_ended("zoom")
+        .expect(&[(90_000, "ending 110000")]);
+}
+
+#[test]
+fn the_links_own_app_takes_the_call_over_from_a_browser_however_late() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(10_000).call_started("chrome").take();
+    s.at(6 * MIN).call_started("zoom").quiet();
+    s.at(7 * MIN)
+        .call_ended("chrome")
+        .expect(&[(420_000, "joined zoom")]);
+    assert_eq!(s.session.state(), SessionState::Recording);
+    s.at(8 * MIN)
+        .call_ended("zoom")
+        .expect(&[(480_000, "ending 500000")]);
+}
+
+#[test]
+fn another_call_in_the_links_app_leaves_a_browsers_meeting_alone() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(10_000).call_started("chrome").take();
+    s.at(20 * MIN).call_started("zoom").quiet();
+    s.at(22 * MIN).call_ended("zoom").quiet();
+    assert_eq!(s.session.attached_app(), Some("chrome"));
+    assert_eq!(s.session.state(), SessionState::Recording);
+    // the browser's own meeting ending is the meeting's end
+    s.at(30 * MIN)
+        .call_ended("chrome")
+        .expect(&[(1_800_000, "ending 1820000")]);
+}
+
+#[test]
+fn the_links_own_app_taking_over_clears_the_browsers_countdown() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("teams")));
+    s.at(10_000).call_started("edge").take();
+    s.at(30_000)
+        .call_ended("edge")
+        .expect(&[(30_000, "ending 50000")]);
+    s.at(35_000)
+        .call_started("teams")
+        .expect(&[(35_000, "clear"), (35_000, "joined teams")]);
+    s.at(3 * MIN).quiet();
+    assert_eq!(s.session.state(), SessionState::Recording);
+    s.call_ended("teams").expect(&[(180_000, "ending 200000")]);
+}
+
+#[test]
+fn only_the_links_own_app_takes_the_call_over_from_a_browser() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(10_000).call_started("chrome").take();
+    s.at(30_000).call_started("slack").quiet();
+    assert_eq!(s.session.attached_app(), Some("chrome"));
+
+    // a native call app holds the call: a browser never takes it over
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(Some("zoom")));
+    s.at(10_000).call_started("zoom").take();
+    s.at(30_000).call_started("chrome").quiet();
+    assert_eq!(s.session.attached_app(), Some("zoom"));
+}
+
+#[test]
+fn a_linked_meeting_moves_from_a_browser_to_its_own_app() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, linked("zoom"));
+    s.at(10_000)
+        .call_started("chrome")
+        .expect(&[(10_000, "joined chrome")]);
+    s.at(20_000).call_started("zoom").quiet();
+    s.at(25_000)
+        .call_ended("chrome")
+        .expect(&[(25_000, "joined zoom")]);
+    s.at(80_000)
+        .call_ended("zoom")
+        .expect(&[(80_000, "ending 100000")]);
+}
+
+#[test]
+fn a_link_without_an_app_of_its_own_takes_whichever_call_comes() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, joining(None));
+    s.at(15_000)
+        .call_started("teams")
+        .expect(&[(15_000, "joined teams")]);
+    s.at(80_000)
+        .call_ended("teams")
+        .expect(&[(80_000, "ending 100000")]);
+}
+
+#[test]
+fn a_browser_call_in_a_linked_meeting_not_joined_from_cap_is_joined_late() {
+    let mut s = Sim::with(SessionConfig {
+        inactivity_warn_ms: None,
+        ..SessionConfig::default()
+    });
+    s.recording(None);
+    own(&mut s, linked("zoom"));
+    s.at(15_000)
+        .call_started("chrome")
+        .expect(&[(15_000, "joined chrome")]);
+    s.at(80_000)
+        .call_ended("chrome")
+        .expect(&[(80_000, "left")]);
+    assert_eq!(s.session.state(), SessionState::Recording);
 }
 
 #[test]
@@ -472,10 +853,10 @@ fn sleep_stops_and_wake_offers_resume_before_the_notes() {
     assert_eq!(s.session.next_deadline(), None);
     s.at(60 * MIN)
         .wake()
-        .expect(&[(3_600_000, "offer 3630000")]);
+        .expect(&[(3_600_000, "offer 3900000")]);
     s.wake().quiet();
-    s.at(60 * MIN + 30_000).expect(&[(3_630_000, "notes")]);
-    s.resume().expect(&[(3_630_000, "resume")]);
+    s.at(65 * MIN).expect(&[(3_900_000, "notes")]);
+    s.resume().expect(&[(3_900_000, "resume")]);
 }
 
 #[test]
@@ -486,7 +867,7 @@ fn resume_after_wake_continues_the_same_meeting() {
     s.stopped(5_000).quiet();
     s.at(30 * MIN)
         .wake()
-        .expect(&[(1_800_000, "offer 1830000")]);
+        .expect(&[(1_800_000, "offer 2100000")]);
     s.at(30 * MIN + 5_000)
         .resume()
         .expect(&[(1_805_000, "resume")]);
@@ -514,9 +895,9 @@ fn sleep_before_stop_confirmed_defers_until_both() {
     s.at(MIN).sleep().take();
     s.at(30 * MIN)
         .wake()
-        .expect(&[(1_800_000, "offer 1830000")]);
+        .expect(&[(1_800_000, "offer 2100000")]);
     s.stopped(5_000).quiet();
-    s.at(30 * MIN + 30_000).expect(&[(1_830_000, "notes")]);
+    s.at(35 * MIN).expect(&[(2_100_000, "notes")]);
 }
 
 #[test]
@@ -550,13 +931,13 @@ fn a_second_sleep_while_resume_is_offered_offers_it_again() {
     s.recording(None);
     s.at(MIN).sleep().take();
     s.stopped(5_000).quiet();
-    s.at(10 * MIN).wake().expect(&[(600_000, "offer 630000")]);
+    s.at(10 * MIN).wake().expect(&[(600_000, "offer 900000")]);
     s.at(10 * MIN + 10_000).sleep().quiet();
     assert_eq!(s.session.next_deadline(), None);
     s.at(50 * MIN)
         .wake()
-        .expect(&[(3_000_000, "offer 3030000")]);
-    s.at(50 * MIN + 30_000).expect(&[(3_030_000, "notes")]);
+        .expect(&[(3_000_000, "offer 3300000")]);
+    s.at(55 * MIN).expect(&[(3_300_000, "notes")]);
 }
 
 #[test]
@@ -570,6 +951,176 @@ fn sleep_during_an_inactivity_offer_offers_it_again_on_wake() {
         .wake()
         .expect(&[(2_400_000, "offer 2430000")]);
     s.at(41 * MIN).expect(&[(2_430_000, "notes")]);
+}
+
+#[test]
+fn a_call_still_on_after_the_wake_resumes_the_same_meeting_by_itself() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.at(5 * MIN).sleep().take();
+    s.stopped(5_000).quiet();
+    s.at(20 * MIN)
+        .wake()
+        .expect(&[(1_200_000, "offer 1500000")]);
+    assert_eq!(
+        s.session
+            .call_to_look_for_after_wake(Millis(20 * MIN + 1_000)),
+        Some("zoom")
+    );
+    s.at(20 * MIN + 1_000)
+        .call_still_on()
+        .expect(&[(1_201_000, "resume")]);
+    s.call_still_on().quiet();
+    s.captured();
+    assert_eq!(s.session.resume_offer_until(), None);
+    s.at(30 * MIN).stop(StopReason::User).stopped(9_000);
+    s.expect(&[(1_800_000, "stop User"), (1_800_000, "notes")]);
+}
+
+#[test]
+fn a_resume_may_follow_a_sleep_until_its_offer_ends() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    assert!(!s.session.resume_may_follow());
+    s.at(5 * MIN).sleep().take();
+    assert!(s.session.resume_may_follow(), "the wake will offer it");
+    s.stopped(5_000).quiet();
+    s.at(20 * MIN).wake().take();
+    assert!(s.session.resume_may_follow(), "offered");
+    s.at(25 * MIN).expect(&[(1_500_000, "notes")]);
+    assert!(!s.session.resume_may_follow(), "the offer ended");
+
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.at(5 * MIN).sleep().take();
+    s.at(20 * MIN).wake().take();
+    s.at(20 * MIN + 500).call_still_on().quiet();
+    assert!(
+        s.session.resume_may_follow(),
+        "asked for before the capture stopped"
+    );
+
+    let mut s = Sim::new();
+    s.recording(None);
+    s.at(MIN).stop(StopReason::User).stopped(0);
+    assert!(!s.session.resume_may_follow());
+}
+
+#[test]
+fn a_call_on_the_microphone_long_after_the_wake_does_not_resume() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.at(5 * MIN).sleep().take();
+    s.stopped(5_000).quiet();
+    s.at(20 * MIN).wake().take();
+    let late = 20 * MIN + WAKE_CALL_WINDOW_MS + 1;
+    s.at(late).call_still_on().quiet();
+    assert_eq!(s.session.call_to_look_for_after_wake(Millis(late)), None);
+    s.at(26 * MIN).expect(&[(1_500_000, "notes")]);
+}
+
+#[test]
+fn a_call_still_on_resumes_once_the_stopped_capture_has_finished() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.at(5 * MIN).sleep().take();
+    s.at(20 * MIN).wake().take();
+    s.at(20 * MIN + 500).call_still_on().quiet();
+    s.stopped(5_000).expect(&[(1_200_500, "resume")]);
+}
+
+#[test]
+fn without_a_call_app_the_wake_only_offers() {
+    let mut s = Sim::new();
+    s.recording(None);
+    s.at(5 * MIN).sleep().take();
+    s.stopped(5_000).quiet();
+    s.at(20 * MIN).wake().take();
+    assert_eq!(
+        s.session.call_to_look_for_after_wake(Millis(20 * MIN)),
+        None
+    );
+    s.call_still_on().quiet();
+    s.at(25 * MIN).expect(&[(1_500_000, "notes")]);
+}
+
+#[test]
+fn a_meeting_already_stopped_for_a_quiet_spell_never_resumes_by_itself() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.at(12 * MIN).take();
+    s.stopped(2_000).quiet();
+    s.at(12 * MIN + 5_000).sleep().quiet();
+    s.at(40 * MIN)
+        .wake()
+        .expect(&[(2_400_000, "offer 2430000")]);
+    assert_eq!(
+        s.session.call_to_look_for_after_wake(Millis(40 * MIN)),
+        None
+    );
+    s.call_still_on().quiet();
+    s.at(41 * MIN).expect(&[(2_430_000, "notes")]);
+}
+
+#[test]
+fn a_meeting_stopped_before_the_sleep_never_resumes_by_itself() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.at(5 * MIN).stop(StopReason::User).take();
+    s.stopped(5_000).expect(&[(300_000, "notes")]);
+    s.sleep().quiet();
+    s.at(20 * MIN).wake().quiet();
+    s.call_still_on().quiet();
+    assert_eq!(s.session.next_deadline(), None);
+}
+
+#[test]
+fn a_call_that_ended_keeps_resume_until_the_calendar_event_ends() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.session.set_linked_event_end(Some(Millis(60 * MIN)));
+    s.at(10 * MIN).sleep().take();
+    s.stopped(5_000).quiet();
+    s.at(20 * MIN)
+        .wake()
+        .expect(&[(1_200_000, "offer 3600000")]);
+    s.at(50 * MIN).resume().expect(&[(3_000_000, "resume")]);
+
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.session.set_linked_event_end(Some(Millis(60 * MIN)));
+    s.at(10 * MIN).sleep().take();
+    s.stopped(5_000).quiet();
+    s.at(20 * MIN).wake().take();
+    s.at(59 * MIN).quiet();
+    s.at(60 * MIN).expect(&[(3_600_000, "notes")]);
+}
+
+#[test]
+fn a_long_calendar_event_keeps_resume_an_hour_at_most() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.session.set_linked_event_end(Some(Millis(8 * 60 * MIN)));
+    s.at(10 * MIN).sleep().take();
+    s.stopped(5_000).quiet();
+    s.at(20 * MIN)
+        .wake()
+        .expect(&[(1_200_000, "offer 4800000")]);
+    s.at(79 * MIN).quiet();
+    s.at(80 * MIN).expect(&[(4_800_000, "notes")]);
+}
+
+#[test]
+fn an_event_about_to_end_still_gets_the_usual_offer() {
+    let mut s = Sim::new();
+    s.recording(Some("zoom"));
+    s.session
+        .set_linked_event_end(Some(Millis(20 * MIN + 10_000)));
+    s.at(10 * MIN).sleep().take();
+    s.stopped(5_000).quiet();
+    s.at(20 * MIN)
+        .wake()
+        .expect(&[(1_200_000, "offer 1230000")]);
 }
 
 #[test]
@@ -737,7 +1288,7 @@ fn randomised_invariants() {
                 now += rng.below(90_000);
             }
             let t = Millis(now);
-            let input = rng.below(14);
+            let input = rng.below(15);
             let was_starting = session.state() == SessionState::Starting;
             if input == 2 && session.state() == SessionState::Stopping {
                 stopping = false;
@@ -757,13 +1308,28 @@ fn randomised_invariants() {
                     rng.below(200_000),
                 ),
                 5 => session.on_call_ended(t, if rng.chance(80) { "zoom" } else { "teams" }),
-                6 => session.on_call_started(t, "zoom"),
+                6 => {
+                    if rng.chance(30) {
+                        session.set_own_call(OwnCall {
+                            joining: true,
+                            link_app: rng.chance(50).then(|| "zoom".to_string()),
+                        });
+                    }
+                    session.on_call_started(t, "zoom")
+                }
                 7 => session.keep_recording(t),
                 8 => session.on_sleep(t),
-                9 => session.on_wake(t),
+                9 => {
+                    let mut actions = session.on_wake(t);
+                    if rng.chance(50) {
+                        actions.extend(session.call_still_on_after_wake(t));
+                    }
+                    actions
+                }
                 10 => session.resume(t),
                 11 => session.on_capture_error(t),
                 12 => session.decline_resume(t),
+                13 => session.call_still_on_after_wake(t),
                 _ => match session.next_deadline() {
                     Some(due) if rng.chance(85) => {
                         now = now.max(due.0);

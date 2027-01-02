@@ -37,7 +37,10 @@ fn max_gap_ms() -> u64 {
     if !cfg!(debug_assertions) {
         return MAX_GAP_MS;
     }
-    std::env::var("CAP_DIARIZE_NEMO_MAX_GAP_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(MAX_GAP_MS)
+    std::env::var("CAP_DIARIZE_NEMO_MAX_GAP_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MAX_GAP_MS)
 }
 /// A voice counts as speaking in a 10 ms frame above this probability.
 pub const ACTIVE: f32 = 0.5;
@@ -110,14 +113,17 @@ impl NemoModel for OnnxNemotron {
         };
         let n_cached = cached.len() / HIDDEN;
         let f = TensorRef::from_array_view(([1, n_mel, N_MELS], feats)).map_err(Error::runtime)?;
-        let c = TensorRef::from_array_view(([1, n_cached, HIDDEN], cached)).map_err(Error::runtime)?;
+        let c =
+            TensorRef::from_array_view(([1, n_cached, HIDDEN], cached)).map_err(Error::runtime)?;
         let m = TensorRef::from_array_view(([1, mask.len()], mask)).map_err(Error::runtime)?;
         let outputs = self
             .session
             .run(ort::inputs!["input_features" => f, "cached_embeds" => c, "attention_mask" => m])
             .map_err(Error::runtime)?;
         let get = |name: &str| -> Result<Vec<f32>, Error> {
-            let (_, data) = outputs[name].try_extract_tensor::<f32>().map_err(Error::runtime)?;
+            let (_, data) = outputs[name]
+                .try_extract_tensor::<f32>()
+                .map_err(Error::runtime)?;
             Ok(data.to_vec())
         };
         let mut logits = get("logits")?;
@@ -142,10 +148,25 @@ struct Part {
 
 /// Voice probabilities of one track, 10 ms frames on the joined timeline,
 /// stored as bytes (p * 255).
-#[derive(Clone, Debug, Default)]
+fn part_end_ms(p: &Part) -> u64 {
+    p.source_ms + (p.samples as u64 * 1000 / 16_000)
+}
+
+#[derive(Clone, Debug)]
 pub struct TrackVoices {
     probs: Vec<u8>,
     parts: Vec<Part>,
+    parts_sorted: bool,
+}
+
+impl Default for TrackVoices {
+    fn default() -> Self {
+        Self {
+            probs: Vec::new(),
+            parts: Vec::new(),
+            parts_sorted: true,
+        }
+    }
 }
 
 impl TrackVoices {
@@ -167,7 +188,15 @@ impl TrackVoices {
                 }
             }
         }
-        Self { probs, parts: vec![Part { joined: 0, source_ms: 0, samples: frames * 160 }] }
+        Self {
+            probs,
+            parts: vec![Part {
+                joined: 0,
+                source_ms: 0,
+                samples: frames * 160,
+            }],
+            parts_sorted: true,
+        }
     }
 
     pub fn frames(&self) -> usize {
@@ -176,15 +205,39 @@ impl TrackVoices {
 
     /// Rebuilds voices from `raw` and `parts` (a dump), to replay the final pass.
     pub fn from_raw(probs: Vec<u8>, parts: &[(usize, u64, usize)]) -> Self {
+        let parts: Vec<Part> = parts
+            .iter()
+            .map(|&(joined, source_ms, samples)| Part {
+                joined,
+                source_ms,
+                samples,
+            })
+            .collect();
+        let parts_sorted = parts
+            .windows(2)
+            .all(|w| part_end_ms(&w[0]) <= w[1].source_ms);
         Self {
             probs,
-            parts: parts.iter().map(|&(joined, source_ms, samples)| Part { joined, source_ms, samples }).collect(),
+            parts,
+            parts_sorted,
         }
+    }
+
+    fn push_part(&mut self, part: Part) {
+        if let Some(prev) = self.parts.last()
+            && part_end_ms(prev) > part.source_ms
+        {
+            self.parts_sorted = false;
+        }
+        self.parts.push(part);
     }
 
     /// Where each joined stretch came from: (joined sample, source ms, samples).
     pub fn parts(&self) -> Vec<(usize, u64, usize)> {
-        self.parts.iter().map(|p| (p.joined, p.source_ms, p.samples)).collect()
+        self.parts
+            .iter()
+            .map(|p| (p.joined, p.source_ms, p.samples))
+            .collect()
     }
 
     /// The stored probabilities (p * 255, `SPEAKERS` per 10 ms frame of the joined timeline).
@@ -193,14 +246,32 @@ impl TrackVoices {
     }
 
     fn prob(&self, frame: usize, voice: usize) -> f32 {
-        self.probs.get(frame * SPEAKERS + voice).map_or(0.0, |p| *p as f32 / 255.0)
+        self.probs
+            .get(frame * SPEAKERS + voice)
+            .map_or(0.0, |p| *p as f32 / 255.0)
     }
 
-    /// Joined-timeline frames covering source time `[start_ms, end_ms)`.
-    fn frames_of(&self, start_ms: u64, end_ms: u64) -> Vec<(usize, u64)> {
-        let mut out = Vec::new();
-        for p in &self.parts {
-            let p_end = p.source_ms + (p.samples as u64 * 1000 / 16_000);
+    fn for_each_part_range(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        mut f: impl FnMut(&Part, usize, usize),
+    ) {
+        if end_ms <= start_ms {
+            return;
+        }
+        let total_frames = self.frames();
+        let slice = if self.parts_sorted {
+            let first = self.parts.partition_point(|p| part_end_ms(p) <= start_ms);
+            &self.parts[first..]
+        } else {
+            &self.parts[..]
+        };
+        for p in slice {
+            if self.parts_sorted && p.source_ms >= end_ms {
+                break;
+            }
+            let p_end = part_end_ms(p);
             let a = start_ms.max(p.source_ms);
             let b = end_ms.min(p_end);
             if b <= a {
@@ -208,24 +279,69 @@ impl TrackVoices {
             }
             let base = p.joined / 160;
             let fa = base + ((a - p.source_ms) / 10) as usize;
-            let fb = base + ((b - p.source_ms) / 10) as usize;
-            for f in fa..fb.min(self.frames()) {
-                out.push((f, p.source_ms + ((f - base) as u64) * 10));
+            let fb = (base + ((b - p.source_ms) / 10) as usize).min(total_frames);
+            if fa < fb {
+                f(p, fa, fb);
             }
         }
+    }
+
+    /// Joined-timeline frames covering source time `[start_ms, end_ms)`.
+    fn frames_of(&self, start_ms: u64, end_ms: u64) -> Vec<(usize, u64)> {
+        let mut out = Vec::new();
+        self.for_each_part_range(start_ms, end_ms, |p, fa, fb| {
+            let base = p.joined / 160;
+            out.reserve(fb - fa);
+            for f in fa..fb {
+                out.push((f, p.source_ms + ((f - base) as u64) * 10));
+            }
+        });
         out
+    }
+
+    pub(crate) fn clear_voice_ms(&self, start_ms: u64, end_ms: u64, voice: usize) -> Option<u64> {
+        let mut frame_count = 0usize;
+        self.for_each_part_range(start_ms, end_ms, |_, fa, fb| {
+            frame_count += fb - fa;
+        });
+        if (frame_count as u64) < end_ms.saturating_sub(start_ms) / 10 {
+            return None;
+        }
+        let mut clear = 0u64;
+        let mut rejected = false;
+        self.for_each_part_range(start_ms, end_ms, |_, fa, fb| {
+            if rejected {
+                return;
+            }
+            for f in fa..fb {
+                let other = (0..SPEAKERS)
+                    .filter(|&v| v != voice)
+                    .map(|v| self.prob(f, v))
+                    .fold(0.0, f32::max);
+                if other >= 0.4 {
+                    rejected = true;
+                    return;
+                }
+                if self.prob(f, voice) >= 0.8 && other <= 0.2 {
+                    clear += 10;
+                }
+            }
+        });
+        (!rejected).then_some(clear)
     }
 
     /// Active speech of each voice over source time `[start_ms, end_ms)`, in ms.
     pub fn cover(&self, start_ms: u64, end_ms: u64) -> [u64; SPEAKERS] {
         let mut out = [0u64; SPEAKERS];
-        for (f, _) in self.frames_of(start_ms, end_ms) {
-            for (v, o) in out.iter_mut().enumerate() {
-                if self.prob(f, v) > ACTIVE {
-                    *o += 10;
+        self.for_each_part_range(start_ms, end_ms, |_, fa, fb| {
+            for f in fa..fb {
+                for (v, o) in out.iter_mut().enumerate() {
+                    if self.prob(f, v) > ACTIVE {
+                        *o += 10;
+                    }
                 }
             }
-        }
+        });
         out
     }
 
@@ -309,22 +425,35 @@ impl TrackStream {
         }
     }
 
-    fn push(&mut self, model: &mut dyn NemoModel, start_ms: u64, samples: &[f32]) -> Result<(), Error> {
+    fn push(
+        &mut self,
+        model: &mut dyn NemoModel,
+        start_ms: u64,
+        samples: &[f32],
+    ) -> Result<(), Error> {
+        const ZERO_CHUNK: [f32; 4096] = [0.0; 4096];
         if let Some(last) = self.last_end_ms {
             let pause_ms = start_ms.saturating_sub(last).min(self.max_gap_ms);
             let gap = ((pause_ms * 16) as usize).max(MIN_GAP);
-            let zeros = vec![0.0; gap.min(self.gap_piece)];
             let mut left = gap;
             while left > 0 {
-                let n = left.min(zeros.len());
-                self.mel.push(&zeros[..n], &mut self.feats);
-                self.joined += n;
-                left -= n;
+                let mut piece = left.min(self.gap_piece);
+                left -= piece;
+                while piece > 0 {
+                    let n = piece.min(ZERO_CHUNK.len());
+                    self.mel.push(&ZERO_CHUNK[..n], &mut self.feats);
+                    self.joined += n;
+                    piece -= n;
+                }
                 self.step_ready(model)?;
             }
         }
         self.last_end_ms = Some(start_ms + samples.len() as u64 / 16);
-        self.voices.parts.push(Part { joined: self.joined, source_ms: start_ms, samples: samples.len() });
+        self.voices.push_part(Part {
+            joined: self.joined,
+            source_ms: start_ms,
+            samples: samples.len(),
+        });
         self.mel.push(samples, &mut self.feats);
         self.joined += samples.len();
         self.step_ready(model)
@@ -352,7 +481,13 @@ impl TrackStream {
     }
 
     /// Scores encoder frames `[done, end)` with look-ahead up to `hi`.
-    fn step(&mut self, model: &mut dyn NemoModel, end: usize, hi: usize, valid: Option<usize>) -> Result<(), Error> {
+    fn step(
+        &mut self,
+        model: &mut dyn NemoModel,
+        end: usize,
+        hi: usize,
+        valid: Option<usize>,
+    ) -> Result<(), Error> {
         let start = self.done;
         let first = start * SUB - self.feats_start;
         let total = self.feats_start + self.feats.len() / N_MELS;
@@ -375,7 +510,8 @@ impl TrackStream {
         input.extend_from_slice(&out.chunk_embeds);
         let maskf: Vec<f32> = mask.iter().map(|m| *m as f32).collect();
         let n_chunk = end - start;
-        self.cache.update(&input, &out.logits, &out.silence, n_chunk, &maskf);
+        self.cache
+            .update(&input, &out.logits, &out.silence, n_chunk, &maskf);
         let from = n_cached * SUB * SPEAKERS;
         let frames_here = (n_chunk * SUB).min(total.saturating_sub(start * SUB));
         for &l in &out.logits[from..from + frames_here * SPEAKERS] {
@@ -513,34 +649,61 @@ impl Spool {
             let path = dir.join(spool_name(std::process::id(), n));
             match open_private(&path) {
                 Ok(file) => break (path, file),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => attempt += 1,
-                Err(e) => return Err(format!("could not keep the meeting's speech for Nemotron: {e}")),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                    attempt += 1
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "could not keep the meeting's speech for Nemotron: {e}"
+                    ));
+                }
             }
         };
-        Ok(Self { path, file: Some(BufWriter::with_capacity(1 << 20, file)), index: Vec::new() })
+        Ok(Self {
+            path,
+            file: Some(BufWriter::with_capacity(1 << 20, file)),
+            index: Vec::new(),
+        })
     }
 
     fn write(&mut self, track: Track, start_ms: u64, samples: &[f32]) -> Result<(), String> {
         let file = self.file.as_mut().ok_or("the speech file is closed")?;
         let bytes: Vec<u8> = samples.iter().flat_map(|x| x.to_le_bytes()).collect();
-        file.write_all(&bytes).map_err(|e| format!("could not keep the meeting's speech for Nemotron: {e}"))?;
+        file.write_all(&bytes)
+            .map_err(|e| format!("could not keep the meeting's speech for Nemotron: {e}"))?;
         self.index.push((track, start_ms, samples.len()));
         Ok(())
     }
 
     /// Every segment, in the order it was pushed.
-    fn replay(&mut self, mut each: impl FnMut(Track, u64, &[f32]) -> Result<(), String>) -> Result<(), String> {
+    fn replay(
+        &mut self,
+        mut each: impl FnMut(Track, u64, &[f32]) -> Result<(), String>,
+    ) -> Result<(), String> {
         if let Some(mut file) = self.file.take() {
-            file.flush().map_err(|e| format!("could not keep the meeting's speech for Nemotron: {e}"))?;
+            file.flush()
+                .map_err(|e| format!("could not keep the meeting's speech for Nemotron: {e}"))?;
         }
-        let mut file = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&self.path).map_err(|e| format!("could not read the meeting's speech back: {e}"))?);
+        let mut file = std::io::BufReader::with_capacity(
+            1 << 20,
+            std::fs::File::open(&self.path)
+                .map_err(|e| format!("could not read the meeting's speech back: {e}"))?,
+        );
         let mut bytes = Vec::new();
         let mut samples = Vec::new();
         for &(track, start_ms, n) in &self.index {
             bytes.resize(n * 4, 0);
-            file.read_exact(&mut bytes).map_err(|e| format!("could not read the meeting's speech back: {e}"))?;
+            file.read_exact(&mut bytes)
+                .map_err(|e| format!("could not read the meeting's speech back: {e}"))?;
             samples.clear();
-            samples.extend(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            samples.extend(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes),
+            );
             each(track, start_ms, &samples)?;
         }
         Ok(())
@@ -569,7 +732,11 @@ impl NemoRunner {
 
     /// `lower_priority` runs on the model's thread before an `AfterStop`
     /// pass, which then never competes with the app.
-    pub fn start_with(mut model: Box<dyn NemoModel>, schedule: Schedule, lower_priority: fn()) -> Self {
+    pub fn start_with(
+        mut model: Box<dyn NemoModel>,
+        schedule: Schedule,
+        lower_priority: fn(),
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
         let (mut spool, mut failed) = match schedule {
             Schedule::Live => (None, None),
@@ -591,7 +758,9 @@ impl NemoRunner {
                             }
                             let result = match spool.as_mut() {
                                 Some(spool) => spool.write(track, start_ms, &samples),
-                                None => streams[track_slot(track)].push(model.as_mut(), start_ms, &samples).map_err(|e| e.to_string()),
+                                None => streams[track_slot(track)]
+                                    .push(model.as_mut(), start_ms, &samples)
+                                    .map_err(|e| e.to_string()),
                             };
                             if let Err(e) = result {
                                 failed = Some(e);
@@ -602,7 +771,9 @@ impl NemoRunner {
                                 lower_priority();
                                 let model = model.as_mut();
                                 if let Err(e) = spool.replay(|track, start_ms, samples| {
-                                    streams[track_slot(track)].push(&mut *model, start_ms, samples).map_err(|e| e.to_string())
+                                    streams[track_slot(track)]
+                                        .push(&mut *model, start_ms, samples)
+                                        .map_err(|e| e.to_string())
                                 }) {
                                     failed = Some(e);
                                 }
@@ -618,7 +789,10 @@ impl NemoRunner {
                             let out = match failed.take() {
                                 Some(e) => Err(e),
                                 None => {
-                                    let [a, b] = std::mem::replace(&mut streams, [TrackStream::new(), TrackStream::new()]);
+                                    let [a, b] = std::mem::replace(
+                                        &mut streams,
+                                        [TrackStream::new(), TrackStream::new()],
+                                    );
                                     Ok([a.voices, b.voices])
                                 }
                             };
@@ -632,7 +806,12 @@ impl NemoRunner {
                 }
             })
             .ok();
-        Self { tx: worker.as_ref().map(|_| tx), worker, schedule, spool_path }
+        Self {
+            tx: worker.as_ref().map(|_| tx),
+            worker,
+            schedule,
+            spool_path,
+        }
     }
 
     pub fn schedule(&self) -> Schedule {
@@ -673,8 +852,11 @@ impl NemoRunner {
     pub fn finish(mut self) -> Result<[TrackVoices; 2], String> {
         let tx = self.tx.take().ok_or("the model thread did not start")?;
         let (reply, rx) = mpsc::channel();
-        tx.send(Msg::Finish(reply)).map_err(|_| "the model thread stopped")?;
-        let out = rx.recv().unwrap_or_else(|_| Err("the model thread stopped".into()));
+        tx.send(Msg::Finish(reply))
+            .map_err(|_| "the model thread stopped")?;
+        let out = rx
+            .recv()
+            .unwrap_or_else(|_| Err("the model thread stopped".into()));
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }

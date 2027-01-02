@@ -24,11 +24,15 @@ export function useCapSelection({
 	enabled = true,
 	totalCount,
 	view,
+	uploading = false,
+	hiddenId = null,
 }: {
 	pageIds: readonly Video.VideoId[];
 	enabled?: boolean;
 	totalCount?: number;
 	view?: SelectAllView;
+	uploading?: boolean;
+	hiddenId?: Video.VideoId | null;
 }) {
 	const [selected, setSelectedState] = useState<Video.VideoId[]>([]);
 	const [matchingCount, setMatchingCount] = useState<number | null>(null);
@@ -39,6 +43,11 @@ export function useCapSelection({
 	useEffect(() => {
 		selectedRef.current = selected;
 	}, [selected]);
+	const hiddenRef = useRef(hiddenId);
+	useEffect(() => {
+		hiddenRef.current = hiddenId;
+		setMatchingCount(null);
+	}, [hiddenId]);
 
 	const setSelected = useCallback(
 		(
@@ -83,16 +92,12 @@ export function useCapSelection({
 		);
 	}, [pageIds]);
 
-	const clear = useCallback(() => {
-		anchorRef.current = null;
-		setSelectedState([]);
-	}, []);
-
 	const canSelectAllMatching =
 		Boolean(view) &&
 		typeof totalCount === "number" &&
 		totalCount > pageIds.length &&
-		pageState === "all";
+		pageState === "all" &&
+		!uploading;
 	const isAllMatching =
 		matchingCount !== null && selected.length === matchingCount;
 
@@ -101,8 +106,9 @@ export function useCapSelection({
 		setIsSelectingAll(true);
 		const requestedFrom = selectedRef.current;
 		try {
-			const { ids, truncated } = await listCapIdsInView(view);
+			const { ids: matching, truncated } = await listCapIdsInView(view);
 			if (selectedRef.current !== requestedFrom) return;
+			const ids = matching.filter((id) => id !== hiddenRef.current);
 			setSelectedState(ids);
 			setMatchingCount(ids.length);
 			setMatchingTruncated(truncated);
@@ -158,7 +164,6 @@ export function useCapSelection({
 		setSelected,
 		toggle,
 		togglePage,
-		clear,
 		pageState,
 		canSelectAllMatching,
 		isAllMatching,

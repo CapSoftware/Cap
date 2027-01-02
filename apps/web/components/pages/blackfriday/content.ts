@@ -4,9 +4,9 @@ export const CODE = "BLACKFRIDAY";
 
 export const PLAN_PATH = "/blackfriday/plan";
 
-// 11:59:59 pm Pacific on Cyber Monday.
-export const ENDS_AT = Date.parse("2026-12-01T07:59:59Z");
-export const ENDS_LABEL = "Cyber Monday, December 1";
+// 11:59:59 pm Pacific on Sunday, December 6.
+export const ENDS_AT = Date.parse("2026-12-07T07:59:59Z");
+export const ENDS_LABEL = "Sunday, December 6";
 
 export const PRICE = {
 	full: PRICING.pro.yearlyTotal,

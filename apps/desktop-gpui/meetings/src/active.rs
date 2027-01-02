@@ -79,7 +79,9 @@ pub fn read_labels(labels: &[String]) -> (Vec<String>, Option<String>) {
     let mut me = None;
     for label in labels {
         let label = label.trim();
-        let lower = label.to_lowercase();
+        // ASCII lowercasing keeps every byte offset, so a marker found in
+        // `lower` can slice `label`; full lowercasing can grow a letter ("İ").
+        let lower = label.to_ascii_lowercase();
         for marker in ["(you)", "(me)"] {
             if let Some(at) = lower.find(marker)
                 && let Some(name) = clean_name(&label[..at])
@@ -301,7 +303,7 @@ pub fn align_at(
         for (name, ms) in &here {
             *tally.by_name.entry((*name).to_string()).or_default() += ms;
         }
-        if span.end_ms - span.start_ms >= gates.min_turn_ms
+        if span.end_ms.saturating_sub(span.start_ms) >= gates.min_turn_ms
             && let Some((name, ms)) = here
                 .iter()
                 .max_by_key(|(n, ms)| (**ms, std::cmp::Reverse(**n)))
@@ -475,6 +477,23 @@ mod tests {
         let (speaking, me) = read_labels(&labels);
         assert_eq!(me.as_deref(), Some("Dana Lee"));
         assert_eq!(speaking, vec!["Ana Ruiz", "Ben Okafor", "Kwame"]);
+    }
+
+    #[test]
+    fn labels_with_letters_that_grow_when_lowercased_keep_their_names() {
+        // "İ" is two bytes and lowercases to three, so a marker found in the
+        // lowercased label sits at a different byte offset in the label.
+        let labels: Vec<String> = [
+            "İrem İnce is speaking",
+            "İSMAİL İLKİN GİRİŞ (You)",
+            "Ayşe İpek, speaking",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (speaking, me) = read_labels(&labels);
+        assert_eq!(me.as_deref(), Some("İSMAİL İLKİN GİRİŞ"));
+        assert_eq!(speaking, vec!["İrem İnce", "Ayşe İpek"]);
     }
 
     #[test]
@@ -709,5 +728,26 @@ mod tests {
                 wrong
             );
         }
+    }
+
+    #[test]
+    fn inverted_voice_span_does_not_underflow() {
+        let spans = vec![VoiceSpan {
+            speaker: 1,
+            start_ms: 5_000,
+            end_ms: 1_000,
+        }];
+        let samples = vec![
+            ActiveSample {
+                at_ms: 5_000,
+                speaking: vec!["Alice".into()],
+            },
+            ActiveSample {
+                at_ms: 6_000,
+                speaking: vec!["Alice".into()],
+            },
+        ];
+        let matches = align_at(&samples, &spans, None, &Gates::default());
+        assert!(matches.is_empty());
     }
 }

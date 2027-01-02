@@ -3,7 +3,6 @@ import {
 	claimGift,
 	extractLicenseKey,
 	giftLink,
-	groupLicenseKey,
 	isLicenseKey,
 	licensesCsv,
 	lookupGift,
@@ -17,6 +16,7 @@ import {
 } from "@/lib/license-redeem";
 
 const KEY = "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0";
+const KEY_GROUPS = ["Ab3dE", "6gH9j", "K2mN5", "pQ8sT", "1vW4y", "Z7cF0"];
 const SESSION = "cs_test_a1B2c3D4e5F6g7H8i9J0";
 const API = "https://license.test";
 
@@ -47,8 +47,9 @@ describe("license keys", () => {
 
 	it("pulls the key out of whatever was pasted", () => {
 		expect(extractLicenseKey(`  ${KEY}\n`)).toBe(KEY);
-		expect(extractLicenseKey(groupLicenseKey(KEY).join(" "))).toBe(KEY);
-		expect(extractLicenseKey(groupLicenseKey(KEY).join("-"))).toBe(KEY);
+		expect(extractLicenseKey(KEY_GROUPS.join(" "))).toBe(KEY);
+		expect(extractLicenseKey(KEY_GROUPS.join("\n"))).toBe(KEY);
+		expect(extractLicenseKey(KEY_GROUPS.join("-"))).toBe(KEY);
 		expect(extractLicenseKey(`https://cap.so/redeem#${KEY}`)).toBe(KEY);
 		expect(extractLicenseKey(`cap.so/redeem?key=${KEY}&utm=x`)).toBe(KEY);
 		expect(extractLicenseKey(`https://cap.so/redeem?utm=x#${KEY}`)).toBe(KEY);
@@ -62,15 +63,7 @@ describe("license keys", () => {
 		expect(isLicenseKey(extractLicenseKey(""))).toBe(false);
 	});
 
-	it("groups a key in fives and builds a fragment link", () => {
-		expect(groupLicenseKey(KEY)).toEqual([
-			"Ab3dE",
-			"6gH9j",
-			"K2mN5",
-			"pQ8sT",
-			"1vW4y",
-			"Z7cF0",
-		]);
+	it("builds a fragment link", () => {
 		expect(giftLink("https://cap.so", KEY)).toBe(
 			`https://cap.so/redeem#${KEY}`,
 		);

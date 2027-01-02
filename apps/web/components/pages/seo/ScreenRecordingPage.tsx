@@ -142,7 +142,7 @@ export const screenRecordingContent: SeoPageContent = {
 		{
 			question: "How do I start screen recording on Mac?",
 			answer:
-				"To start screen recording on Mac, download Cap Desktop, choose a whole display, a single window or an area of your screen, and start recording. <a href='/screen-recorder-mac'>Learn more about screen recording on Mac</a>.",
+				"To <a href='/blog/how-to-screen-record-on-mac'>start screen recording on Mac</a>, download Cap Desktop, choose a whole display, a single window or an area of your screen, and start recording. <a href='/screen-recorder-mac'>Learn more about screen recording on Mac</a>.",
 		},
 		{
 			question: "How do I start screen recording on Windows?",
@@ -162,6 +162,7 @@ export const screenRecordingContent: SeoPageContent = {
 		title: "Start Screen Recording for Free with Cap",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "Try Instant Mode in Browser",
+		secondaryButtonHref: "/signup?next=/dashboard/caps/record",
 	},
 };
 

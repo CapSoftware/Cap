@@ -8,8 +8,11 @@ const mocks = vi.hoisted(() => ({
 		appId: string;
 		keyId?: string;
 		ownerId?: string;
+		ownerEmail?: string;
 		environment?: string;
+		mode?: "live" | "test";
 	}[],
+	blockedEmails: new Set<string>(),
 	hashKey: vi.fn(),
 	accounts: [] as { balanceMicroCredits: number }[],
 	storedVideos: [] as Record<string, unknown>[],
@@ -53,7 +56,8 @@ vi.mock("@cap/database", async () => {
 });
 vi.mock("@cap/database/auth/session", () => ({ getCurrentUser: vi.fn() }));
 vi.mock("@cap/database/auth/domain-utils", () => ({
-	isBlockedAccountEmail: () => false,
+	isBlockedAccountEmail: (email: string | null | undefined) =>
+		!!email && mocks.blockedEmails.has(email),
 }));
 vi.mock("@cap/database/auth/request-site", () => ({
 	isCrossSiteCookieWrite: () => false,
@@ -65,7 +69,10 @@ vi.mock("@cap/env", () => ({
 		NEXTAUTH_SECRET: "unit-test-signing-secret",
 	}),
 }));
-vi.mock("@/lib/developer-key-hash", () => ({ hashKey: mocks.hashKey }));
+vi.mock("@/lib/developer-key-hash", () => ({
+	hashKey: mocks.hashKey,
+	keyHashCandidates: async (key: string) => [await mocks.hashKey(key)],
+}));
 vi.mock("@/lib/developer-video-start", () => ({
 	redriveDeveloperVideoProcessing: vi.fn(),
 }));
@@ -178,6 +185,7 @@ const rateLimit = (response: Response) => ({
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.blockedEmails.clear();
 	mocks.hashKey.mockImplementation(async (key: string) => `hash:${key}`);
 	mocks.keyRows = [
 		{
@@ -406,6 +414,7 @@ describe("rate limit shared across servers", () => {
 
 	beforeEach(() => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 	});
 
 	it("rejects when the shared rule says so, whatever this server has counted", async () => {
@@ -535,6 +544,89 @@ describe("rate limit shared across servers", () => {
 	});
 });
 
+describe("test and live keys", () => {
+	const testKey = () => `csk_test_key_${++keySerial}`;
+	const createWith = (key: string) =>
+		call(rest, "POST", "/api/developer/v1/uploads", {
+			key,
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ name: "Demo" }),
+		});
+
+	it("creates test videos with a test key", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-test", mode: "test" }];
+
+		const response = await createWith(testKey());
+
+		expect(response.status).toBe(200);
+		expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith({
+			appId: "app-1",
+			name: "Demo",
+			test: true,
+		});
+	});
+
+	it("creates live videos with a live key", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-live", mode: "live" }];
+
+		const response = await createWith(freshKey("csk"));
+
+		expect(response.status).toBe(200);
+		expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith({
+			appId: "app-1",
+			name: "Demo",
+			test: false,
+		});
+	});
+
+	it("refuses a test-prefixed key whose stored key is live", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-mixed", mode: "live" }];
+
+		const response = await createWith(testKey());
+
+		expect(response.status).toBe(401);
+		expect(await response.json()).toMatchObject({ code: "invalid_secret_key" });
+		expect(mocks.createVideo).not.toHaveBeenCalled();
+	});
+
+	it("refuses a live-prefixed key whose stored key is a test key", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-mixed", mode: "test" }];
+
+		const response = await createWith(freshKey("csk"));
+
+		expect(response.status).toBe(401);
+		expect(mocks.createVideo).not.toHaveBeenCalled();
+	});
+
+	it("does not let a test key manage webhooks", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-test", mode: "test" }];
+
+		const response = await call(rest, "GET", "/api/developer/v1/webhooks", {
+			key: testKey(),
+		});
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: "test_key_not_allowed",
+		});
+	});
+
+	it("does not let a test key import a video from a URL", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-test", mode: "test" }];
+
+		const response = await call(rest, "POST", "/api/developer/v1/videos", {
+			key: testKey(),
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ url: "https://example.com/video.mp4" }),
+		});
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: "test_key_not_allowed",
+		});
+	});
+});
+
 describe("one account's keys share a budget", () => {
 	const ownedBy = (ownerId: string) => {
 		mocks.keyRows = [{ appId: "app-1", ownerId }];
@@ -592,13 +684,30 @@ describe("one account's keys share a budget", () => {
 		expect(Object.keys(mocks.selected[0] ?? {}).sort()).toEqual([
 			"appId",
 			"keyId",
+			"mode",
+			"ownerEmail",
 			"ownerId",
 		]);
 		expect(mocks.hashKey).toHaveBeenCalledTimes(1);
 	});
 
+	it("refuses every key of an account once the account is blocked", async () => {
+		mocks.keyRows = [
+			{ appId: "app-1", ownerId: "owner-held", ownerEmail: "dev@held.example" },
+		];
+		const key = freshKey("csk");
+		expect((await getUsage(key)).status).toBe(200);
+
+		mocks.blockedEmails.add("dev@held.example");
+		const refused = await getUsage(key);
+		expect(refused.status).toBe(401);
+		expect(await refused.json()).toMatchObject({ code: "invalid_secret_key" });
+		expect(mocks.billing).toHaveBeenCalledTimes(1);
+	});
+
 	it("asks the shared rule about the account by its id", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		ownedBy("owner-asked");
 
 		await getUsage(freshKey("csk"));
@@ -613,6 +722,7 @@ describe("one account's keys share a budget", () => {
 
 	it("rejects when the shared rule for the account says so", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		ownedBy("owner-limited");
 		mocks.firewall.mockImplementation(async (ruleId: string) => ({
 			rateLimited: ruleId === "rl_developer_api_owner",
@@ -652,6 +762,7 @@ describe("the console's webhook actions share the account budget", () => {
 
 	it("asks the shared rule about the account by its id", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 
 		await developerOwnerRequestLimited("owner-console-asked", new Headers());
 
@@ -665,6 +776,7 @@ describe("the console's webhook actions share the account budget", () => {
 
 	it("is refused when the shared rule for the account says so", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		mocks.firewall.mockResolvedValue({ rateLimited: true });
 
 		expect(
@@ -756,6 +868,7 @@ describe("credentials that are not accepted", () => {
 		"refuses %s without hashing, looking up or counting anything",
 		async (_label, authorization, status, code) => {
 			vi.stubEnv("NODE_ENV", "production");
+			vi.stubEnv("VERCEL", "1");
 
 			const response = await call(rest, "GET", "/api/developer/v1/usage", {
 				headers: authorization ? { Authorization: authorization } : {},
@@ -877,6 +990,7 @@ describe("credentials that are not accepted", () => {
 
 	it("refuses a key it already refused at once, without a lookup or a count, so a stale worker cannot block its address", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-11-12T13:10:00Z"));
 		const address = { "x-real-ip": "203.0.113.91" };
@@ -906,6 +1020,7 @@ describe("credentials that are not accepted", () => {
 
 	it("counts a burst of parallel retries with one refused key once, so a valid key from that address still passes", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		const address = { "x-real-ip": "203.0.113.93" };
 		const accepted = mocks.keyRows;
 		mocks.keyRows = [];
@@ -974,6 +1089,7 @@ describe("credentials that are not accepted", () => {
 
 	it("asks the shared rule about the address, sending it no credential", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		mocks.keyRows = [];
 		const key = freshKey("csk");
 
@@ -990,6 +1106,7 @@ describe("credentials that are not accepted", () => {
 
 	it("answers 429 as soon as the shared rule says the address has sent too many", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		mocks.keyRows = [];
 		mocks.firewall.mockResolvedValue({ rateLimited: true });
 		const address = { "x-real-ip": "203.0.113.60" };
@@ -1004,6 +1121,7 @@ describe("credentials that are not accepted", () => {
 
 	it("does not count an upload token that is malformed, expired or simply absent", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		const send = (authorization?: string) =>
 			call(sdk, "POST", "/api/developer/sdk/v1/upload/multipart/initiate", {
 				headers: {
@@ -1497,6 +1615,7 @@ describe("creating an upload with the wrong content type", () => {
 			appId: "app-1",
 			name: "Demo",
 			userId: "user_42",
+			test: false,
 		});
 	});
 
@@ -1506,6 +1625,7 @@ describe("creating an upload with the wrong content type", () => {
 		expect(response.status).toBe(200);
 		expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith({
 			appId: "app-1",
+			test: false,
 		});
 	});
 
@@ -1634,6 +1754,7 @@ describe("Idempotency-Key on create upload", () => {
 			appId: "app-1",
 			name: "Demo",
 			idempotencyKey: "retry-upload-0001",
+			test: false,
 		});
 	});
 

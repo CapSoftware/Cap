@@ -15,6 +15,7 @@
 set -uo pipefail
 BIN=$1; WORK=$2
 HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/../../lib/cap-profile.sh"
 ROOT=$(cd "$HERE/../../.." && pwd)
 FIX=$ROOT/apps/desktop-gpui/tests/fixtures/meetings
 MODELS=${CAP_MEETINGS_MODELS:?models dir}
@@ -31,7 +32,7 @@ DUR=$(python3 -c "import json;print(json.load(open('$MEET/truth.json'))['duratio
 
 # Display, audio devices, the call page's certificate.
 export DISPLAY=:91
-Xvfb $DISPLAY -screen 0 1920x1080x24 -nolisten tcp > "$WORK/xvfb.log" 2>&1 &
+Xvfb $DISPLAY -screen 0 1920x1080x24 -nolisten tcp -noreset > "$WORK/xvfb.log" 2>&1 &
 pulse_dir=$(mktemp -d)
 pulseaudio -n --daemonize=yes --exit-idle-time=-1 \
   -L "module-native-protocol-unix socket=$pulse_dir/native auth-anonymous=1" \
@@ -63,17 +64,24 @@ stop_call() {
   pkill -f "user-data-dir=$1/chrome" || true
 }
 
+stage_models() {
+  local dir=$1/transcription_models
+  mkdir "$dir" || exit 1
+  ln -s "$MODELS"/* "$dir/" || exit 1
+  [ -s "$dir/parakeet-best/encoder-model.onnx" ] || { echo "Missing meeting model in $dir" >&2; exit 1; }
+}
+
 meeting() { # <case> <local|cloud> [ask question]
   local R=$WORK/$1 ENGINE=$2 ASK=${3:-}
   mkdir -p "$R/home" "$R/data/meetings" "$R/shots"
-  local M=$R/home/.local/share/so.cap.desktop/transcription_models
-  mkdir -p "$M"; for f in "$MODELS"/*; do ln -s "$f" "$M/"; done
+  stage_models "$R/data"
   echo "{\"enabled\": true, \"setupCompleted\": true, \"transcription\": {\"engine\": \"$ENGINE\", \"live\": true}}" > "$R/data/meetings/settings.json"
   echo "{\"general_settings\":{\"hasCompletedOnboarding\":true,\"hasCompletedStartup\":true,\"enableNotifications\":false,\"enableTelemetry\":false,\"recordingCountdown\":0,\"serverUrl\":\"http://127.0.0.1:8899\"},\"auth\":{\"secret\":{\"api_key\":\"ci-test-key\"},\"user_id\":\"citestuser0001\",\"plan\":{\"upgraded\":true,\"manual\":false,\"last_checked\":$(date +%s)},\"organizations\":[]}}" > "$R/data/store"
+  cap_profile_guard "$R/data" http://127.0.0.1:8899 || exit 1
   python3 "$HERE/stub_server.py" 8899 "$R/stub.jsonl" & local STUB=$!
   for _ in $(seq 50); do python3 -c "import socket;socket.create_connection(('127.0.0.1',8899),0.2)" 2> /dev/null && break; sleep 0.1; done
   local SECS=$((DUR + 12)) LINGER=70
-  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_NO_TRAY=1 \
+  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_LOG_DIR="$R/logs" CAP_GPUI_NO_TRAY=1 \
     RUST_LOG=warn,cap_gpui=info,cap_meetings=info CAP_GPUI_DOCS_OPEN=live \
     CAP_GPUI_AUTO_MEETING=$SECS CAP_GPUI_AUTO_MEETING_LINGER=$LINGER CAP_GPUI_AUTO_MEETING_OUT="$R/summary.json" \
     CAP_GPUI_AUTO_MEETING_STOP_FILE="$R/page_started.log" \
@@ -119,6 +127,7 @@ indicator() { # the live indicator docked at the right edge, under a window mana
   # root position is sampled; the right edge must stay where it is, on screen.
   local R=$WORK/indicator; mkdir -p "$R/home" "$R/data"
   echo '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false}}' > "$R/data/store"
+  cap_profile_guard "$R/data" || exit 1
   : > "$R/tour.txt"
   for i in 1 2 3 4 5 6; do
     printf 'c%s recording indicator 2500\nb%s ind-ending indicator 2500\n' "$i" "$i" >> "$R/tour.txt"
@@ -126,7 +135,7 @@ indicator() { # the live indicator docked at the right edge, under a window mana
   openbox > "$R/openbox.log" 2>&1 &
   local WM=$!
   sleep 1
-  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_NO_TRAY=1 CAP_GPUI_MEETING_UI="$R/tour.txt" \
+  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_LOG_DIR="$R/logs" CAP_GPUI_NO_TRAY=1 CAP_GPUI_MEETING_UI="$R/tour.txt" \
     "$BIN" < /dev/null > "$R/app.log" 2>&1 &
   local P=$! id
   sleep 4
@@ -159,12 +168,12 @@ notes_window() { # opening the notes window again (its shortcut, then a meeting 
   local R=$WORK/notes-window; mkdir -p "$R/home" "$R/data/meetings" "$R/shots"
   echo '{"enabled": true, "setupCompleted": true, "transcription": {"engine": "local", "live": true}}' > "$R/data/meetings/settings.json"
   echo '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"hotkeys":{"hotkeys":{"openMeetingNotes":{"code":"KeyN","meta":false,"ctrl":true,"alt":true,"shift":false},"toggleMeetingNotes":{"code":"KeyY","meta":false,"ctrl":true,"alt":true,"shift":false}}}}' > "$R/data/store"
-  local M=$R/home/.local/share/so.cap.desktop/transcription_models
-  mkdir -p "$M"; for f in "$MODELS"/*; do ln -s "$f" "$M/"; done
+  cap_profile_guard "$R/data" || exit 1
+  stage_models "$R/data"
   openbox > "$R/openbox.log" 2>&1 &
   local WM=$!
   sleep 1
-  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_NO_TRAY=1 RUST_LOG=warn,cap_gpui=info \
+  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_LOG_DIR="$R/logs" CAP_GPUI_NO_TRAY=1 RUST_LOG=warn,cap_gpui=info \
     "$BIN" < /dev/null > "$R/app.log" 2>&1 &
   local P=$!
   sleep 10
@@ -197,4 +206,6 @@ failed=0
 for c in local cloud indicator notes-window; do
   grep -q ALL_PASS "$WORK/$c/check.txt" 2> /dev/null || { echo "case $c failed"; failed=1; }
 done
+python3 "$HERE/panics.py" --self-test || failed=1
+python3 "$HERE/panics.py" "$WORK" || failed=1
 exit $failed

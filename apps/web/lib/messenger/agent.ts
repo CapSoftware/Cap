@@ -5,6 +5,11 @@ import { generateText, stepCountIs, tool } from "ai";
 import { z } from "zod";
 import { runWithAiProviders } from "@/lib/ai/run";
 import { CAP_REFERENCE_GUIDE, MESSENGER_AGENT_PROMPT } from "./constants";
+import {
+	buildMessengerKnowledge,
+	getMessengerKnowledgeSources,
+	tokenizeChatQuery,
+} from "./knowledge";
 import { getKnowledgeTag, searchSupermemory } from "./supermemory";
 
 type ConversationMessage = {
@@ -67,10 +72,12 @@ const SUPPORT_EMAIL_TOOL_DESCRIPTION =
 
 const buildSystemPrompt = ({
 	userIdentity,
+	productKnowledge,
 	context,
 	supportEmailAvailable,
 }: {
 	userIdentity: string;
+	productKnowledge: string;
 	context: string;
 	supportEmailAvailable: boolean;
 }) =>
@@ -88,6 +95,7 @@ Critical rules:
 - When someone says they have a technical issue, ALWAYS ask at least 2 specific questions to narrow it down. Never respond with just "what's going on?" or "tell me more". Be a support engineer, not a greeter.
 - If you reference Cap knowledge context below, weave it in naturally. Don't say "according to our documentation" or "based on our resources".
 - Never make up features, pricing, dates, or technical details. If you're not sure, say so honestly. Always use the Cap Reference Guide below for accurate facts, URLs, and pricing.
+- The latest release notes and docs below are the newest information about the app. When they cover something the Cap Reference Guide or the knowledge base also covers, trust the release notes and docs. Pricing, plans, and limits always come from the Cap Reference Guide.
 - When linking to Cap pages, ALWAYS use the full URL from the reference guide (e.g. https://cap.so/download, not just "cap.so"). Get the exact URL right.
 - If you genuinely can't help, say something like "I'm not sure on that one, let me get someone from the team to take a look" rather than stiff corporate escalation language.
 - Keep responses focused, usually 1-2 short paragraphs max and under 120 words unless the user asks for detailed steps.
@@ -103,6 +111,9 @@ Critical rules:
 			: `Support email:
 - You cannot send support email for this user in the current chat. If a hands-on review is needed, ask them to email hello@cap.so directly.`,
 		CAP_REFERENCE_GUIDE,
+		productKnowledge
+			? `Latest release notes and docs (newest information, use it to inform your answer naturally, don't quote it directly):\n${productKnowledge}`
+			: "",
 		`The person you're talking to: ${userIdentity}`,
 		context
 			? `Additional context from knowledge base (use it to inform your answer naturally, don't quote it directly):\n${context}`
@@ -110,6 +121,22 @@ Critical rules:
 	]
 		.filter((line) => line.length > 0)
 		.join("\n\n");
+
+// Follow-ups with no topic of their own ("how do I get it?") borrow the
+// previous user message for the search. Any question with a topic word, even
+// one ("does it work on Linux?"), is searched alone so an earlier topic can't
+// crowd it out.
+const buildKnowledgeQuery = (query: string, history: ConversationMessage[]) => {
+	if (tokenizeChatQuery(query).length > 0) return query;
+	const userMessages = history
+		.filter((message) => message.role === "user")
+		.map((message) => message.content.trim())
+		.filter((content) => content.length > 0);
+	const latest = userMessages.at(-1);
+	const previous =
+		latest === query.trim() ? userMessages.at(-2) : userMessages.at(-1);
+	return [previous?.slice(0, 500), query].filter(Boolean).join("\n");
+};
 
 const mapHistoryForLlm = (history: ConversationMessage[]) =>
 	history.slice(-20).map((message) => ({
@@ -207,8 +234,19 @@ export const generateMessengerAgentReply = async ({
 		}).catch(() => []),
 	]);
 
+	let productKnowledge = "";
+	try {
+		productKnowledge = buildMessengerKnowledge(
+			buildKnowledgeQuery(query, history),
+			getMessengerKnowledgeSources(),
+		);
+	} catch {
+		// The reference guide alone still answers.
+	}
+
 	const systemPrompt = buildSystemPrompt({
 		userIdentity,
+		productKnowledge,
 		context: normalizeContext([...knowledgeContext, ...personalContext]),
 		supportEmailAvailable: Boolean(supportEmailTool),
 	});

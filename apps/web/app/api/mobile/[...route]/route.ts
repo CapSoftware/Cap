@@ -1,9 +1,11 @@
 import crypto from "node:crypto";
+import { authApiKeyRowFor, newAuthApiKey } from "@cap/database/auth/api-keys";
 import { authOptions } from "@cap/database/auth/auth-options";
 import { isDisposableEmailSignup } from "@cap/database/auth/disposable-signup";
 import {
 	isEmailAllowedForSignup,
 	isEmailBlockedFromSignup,
+	isEmailShape,
 	normalizeSignInEmail,
 } from "@cap/database/auth/domain-utils";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
@@ -16,7 +18,9 @@ import {
 import { getEmailDeliveryStatus, sendEmail } from "@cap/database/emails/config";
 import { OTPEmail } from "@cap/database/emails/otp-email";
 import { nanoId } from "@cap/database/helpers";
+import { resolveOrCreateActiveOrganization } from "@cap/database/organization-pointer";
 import * as Db from "@cap/database/schema";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { buildEnv, serverEnv } from "@cap/env";
 import { userIsPro } from "@cap/utils";
@@ -60,6 +64,7 @@ import {
 	inArray,
 	isNotNull,
 	isNull,
+	ne,
 	or,
 	sql,
 } from "drizzle-orm";
@@ -72,11 +77,15 @@ import {
 	hasPendingAccountDeletion,
 } from "@/lib/account-deletion-request";
 import { isCommentRateLimited } from "@/lib/comment-rate-limit";
+import { hasCurrentCaptions } from "@/lib/current-captions";
 import { queueDesktopSegmentsFinalization } from "@/lib/desktop-segments-finalization";
 import {
 	isEmailCodeSendLimited,
 	isEmailCodeVerifyLimited,
 } from "@/lib/email-code-rate-limit";
+import { isVideoOverFreePlanDuration } from "@/lib/free-plan-measure";
+import { firstViewDecision } from "@/lib/free-plan-measure-probe";
+import { logNewAccountAddress } from "@/lib/ip-reputation";
 import {
 	describeLinkAccessChoice,
 	isLinkRestricted,
@@ -100,6 +109,7 @@ import { isVideoOverShareableLinkLimit } from "@/lib/shareable-link-quota";
 import { playbackUrlValidity } from "@/lib/signed-url-validity";
 import { canViewSpaceAnalytics } from "@/lib/space-analytics-access";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
+import { shouldRefuseTorExit, type TorExitSurface } from "@/lib/tor-exit-gate";
 import { userPreferencesObject } from "@/lib/user-preferences-sql";
 import { canUserDownloadVideo } from "@/lib/video-download-permissions";
 import {
@@ -174,7 +184,6 @@ type MobileNotificationPreferences =
 type MobileNotificationPreferencesInput =
 	(typeof Mobile.MobileNotificationPreferencesInput)["Type"];
 
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const emailCodePattern = /^\d{6}$/;
 const emailCodeTtlMs = 10 * 60 * 1000;
 const mobileImageMaxBytes = 1024 * 1024;
@@ -197,11 +206,18 @@ const getAffectedRows = (result: unknown) => {
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 };
 
-const hashEmailCode = (code: string) =>
-	crypto
-		.createHash("sha256")
-		.update(`${code}${serverEnv().NEXTAUTH_SECRET}`)
-		.digest("hex");
+const hashEmailCode = (
+	code: string,
+	secret: ServerSecret = serverSecrets("mobile-email-code").sign,
+) =>
+	typeof secret === "string"
+		? crypto.createHash("sha256").update(`${code}${secret}`).digest("hex")
+		: crypto.createHmac("sha256", secret).update(code).digest("hex");
+
+const emailCodeHashes = (code: string) =>
+	serverSecrets("mobile-email-code").verify.map((secret) =>
+		hashEmailCode(code, secret),
+	);
 
 const sendMobileEmailCode = async (email: string, code: string) => {
 	const emailStatus = getEmailDeliveryStatus();
@@ -244,34 +260,26 @@ const getMobileRedirectUrl = (redirectUri: string) => {
 	}
 };
 
-const getEmailAuthAdapter = () => {
-	const adapter = authOptions().adapter;
+const createOrUpdateEmailUser = async (email: string, headers: Headers) => {
+	let created = false;
+	const adapter = authOptions(undefined, {
+		onUserCreated: () => {
+			created = true;
+			logNewAccountAddress("mobile-email-session", headers);
+		},
+	}).adapter;
 	const { createUser, getUserByEmail, updateUser } = adapter ?? {};
 
 	if (!createUser || !getUserByEmail || !updateUser) {
 		throw new Error("Email auth adapter is not configured");
 	}
 
-	return { createUser, getUserByEmail, updateUser };
-};
-
-const createOrUpdateEmailUser = async (email: string) => {
-	const { createUser, getUserByEmail, updateUser } = getEmailAuthAdapter();
 	const existingUser = await getUserByEmail(email);
-
-	if (existingUser) {
-		return updateUser({
-			id: existingUser.id,
-			emailVerified: new Date(),
-		});
-	}
-
-	return createUser({
-		email,
-		emailVerified: new Date(),
-		image: null,
-		name: null,
-	});
+	const emailVerified = new Date();
+	const user = existingUser
+		? await updateUser({ id: existingUser.id, emailVerified })
+		: await createUser({ email, emailVerified, image: null, name: null });
+	return { user, created };
 };
 
 const parseBearerToken = (authorization: string | undefined) => {
@@ -486,9 +494,18 @@ const getMobileThumbnailUrl = Effect.fn("Mobile.getThumbnailUrl")(function* (
 	return yield* bucket.getSignedObjectUrl(thumbnailKey);
 });
 
+const ensureNotTorExit = Effect.fn("Mobile.ensureNotTorExit")(function* (
+	surface: TorExitSurface,
+	headers: Headers,
+) {
+	if (yield* Effect.promise(() => shouldRefuseTorExit(surface, headers))) {
+		return yield* Effect.fail(new HttpApiError.Forbidden());
+	}
+});
+
 const ensureEmailSignInAllowed = Effect.fn("Mobile.ensureEmailSignInAllowed")(
 	function* (email: string) {
-		if (!emailPattern.test(email)) {
+		if (!isEmailShape(email)) {
 			return yield* Effect.fail(new HttpApiError.BadRequest());
 		}
 
@@ -546,7 +563,7 @@ const createMobileApiKey = Effect.fn("Mobile.createMobileApiKey")(function* (
 ) {
 	yield* ensureAccountDeletionNotPending({ userId });
 	const database = yield* Database;
-	const apiKey = crypto.randomUUID();
+	const apiKey = newAuthApiKey();
 	yield* database.use((db) =>
 		db.transaction(async (tx) => {
 			await tx
@@ -558,7 +575,7 @@ const createMobileApiKey = Effect.fn("Mobile.createMobileApiKey")(function* (
 					),
 				);
 			await tx.insert(Db.authApiKeys).values({
-				id: apiKey,
+				id: apiKey.id,
 				userId,
 				source: "mobile",
 			});
@@ -567,7 +584,7 @@ const createMobileApiKey = Effect.fn("Mobile.createMobileApiKey")(function* (
 
 	return {
 		type: "api_key" as const,
-		apiKey,
+		apiKey: apiKey.token,
 		userId,
 	};
 });
@@ -578,6 +595,7 @@ const requestEmailSession = Effect.fn("Mobile.requestEmailSession")(function* (
 ) {
 	const email = normalizeSignInEmail(rawEmail);
 	if (!email) return yield* Effect.fail(new HttpApiError.BadRequest());
+	yield* ensureNotTorExit("mobile-email-session", headers);
 	yield* ensureEmailSignInAllowed(email);
 	yield* ensureAccountDeletionNotPending({ email });
 
@@ -632,10 +650,11 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 	const email = normalizeSignInEmail(rawEmail);
 	const code = rawCode.trim();
 
-	if (!email || !emailPattern.test(email) || !emailCodePattern.test(code)) {
+	if (!email || !isEmailShape(email) || !emailCodePattern.test(code)) {
 		return yield* Effect.fail(new HttpApiError.BadRequest());
 	}
 
+	yield* ensureNotTorExit("mobile-email-session", headers);
 	yield* ensureEmailSignInAllowed(email);
 	yield* ensureAccountDeletionNotPending({ email });
 
@@ -645,7 +664,7 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 	yield* ensureNotDisposableSignup(email);
 
 	const database = yield* Database;
-	const token = hashEmailCode(code);
+	const tokens = emailCodeHashes(code);
 	const identifier = getMobileEmailVerificationIdentifier(email);
 	const verificationStatus = yield* database.use(async (db) => {
 		const [verificationToken] = await db
@@ -669,7 +688,7 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 		if (verificationToken.expires.valueOf() < Date.now()) {
 			return "expired" as const;
 		}
-		if (verificationToken.token !== token) return "invalid" as const;
+		if (!tokens.includes(verificationToken.token)) return "invalid" as const;
 		return "verified" as const;
 	});
 
@@ -677,12 +696,23 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 		return yield* Effect.fail(new HttpApiError.Forbidden());
 	}
 
-	const user = yield* Effect.tryPromise({
-		try: () => createOrUpdateEmailUser(email),
+	const { user, created } = yield* Effect.tryPromise({
+		try: () => createOrUpdateEmailUser(email, headers),
 		catch: () => new HttpApiError.InternalServerError(),
 	});
 
-	return yield* createMobileApiKey(User.UserId.make(user.id));
+	const session = yield* createMobileApiKey(User.UserId.make(user.id));
+	if (buildEnv.NEXT_PUBLIC_IS_CAP === "true") {
+		console.info("[auth] Mobile email sign-in completed", {
+			created,
+			accountRef: crypto
+				.createHash("sha256")
+				.update(`mobile-email:${user.id}`)
+				.digest("hex")
+				.slice(0, 24),
+		});
+	}
+	return session;
 });
 
 const requestAccountDeletion = Effect.fn("Mobile.requestAccountDeletion")(
@@ -930,33 +960,56 @@ const getAccessibleOrganizations = Effect.fn(
 	const database = yield* Database;
 	const imageUploads = yield* ImageUploads;
 
-	const rows = yield* database.use((db) =>
-		db
-			.select({
-				id: Db.organizations.id,
-				name: Db.organizations.name,
-				ownerId: Db.organizations.ownerId,
-				iconUrl: Db.organizations.iconUrl,
-				role: Db.organizationMembers.role,
-			})
-			.from(Db.organizations)
-			.leftJoin(
-				Db.organizationMembers,
-				and(
-					eq(Db.organizationMembers.organizationId, Db.organizations.id),
-					eq(Db.organizationMembers.userId, userId),
-				),
-			)
-			.where(
-				and(
-					isNull(Db.organizations.tombstoneAt),
-					or(
-						eq(Db.organizations.ownerId, userId),
-						eq(Db.organizationMembers.userId, userId),
+	const columns = {
+		id: Db.organizations.id,
+		name: Db.organizations.name,
+		ownerId: Db.organizations.ownerId,
+		iconUrl: Db.organizations.iconUrl,
+		role: Db.organizationMembers.role,
+	};
+	// An OR across owner and membership scans every organization row, so each
+	// side uses its own index. Member rows skip owned organizations to return
+	// the same rows as the single query did.
+	const [ownedRows, memberRows] = yield* Effect.all(
+		[
+			database.use((db) =>
+				db
+					.select(columns)
+					.from(Db.organizations)
+					.leftJoin(
+						Db.organizationMembers,
+						and(
+							eq(Db.organizationMembers.organizationId, Db.organizations.id),
+							eq(Db.organizationMembers.userId, userId),
+						),
+					)
+					.where(
+						and(
+							eq(Db.organizations.ownerId, userId),
+							isNull(Db.organizations.tombstoneAt),
+						),
 					),
-				),
 			),
+			database.use((db) =>
+				db
+					.select(columns)
+					.from(Db.organizationMembers)
+					.innerJoin(
+						Db.organizations,
+						eq(Db.organizations.id, Db.organizationMembers.organizationId),
+					)
+					.where(
+						and(
+							eq(Db.organizationMembers.userId, userId),
+							isNull(Db.organizations.tombstoneAt),
+							ne(Db.organizations.ownerId, userId),
+						),
+					),
+			),
+		],
+		{ concurrency: 2 },
 	);
+	const rows = [...ownedRows, ...memberRows];
 
 	return yield* Effect.forEach(
 		rows,
@@ -1175,6 +1228,7 @@ const getRootFolders = Effect.fn("Mobile.getRootFolders")(function* (
 					eq(Db.videos.folderId, Db.folders.id),
 					eq(Db.videos.ownerId, user.id),
 					eq(Db.videos.orgId, organizationId),
+					isNull(Db.videos.archivedAt),
 				),
 			);
 
@@ -1362,9 +1416,7 @@ const normalizeAllowedEmailDomain = (value: string | null) => {
 	if (value.length > 255) return undefined;
 	const entries = value.split(",").map((entry) => entry.trim().toLowerCase());
 	if (
-		entries.some(
-			(entry) => !emailPattern.test(entry) && !domainPattern.test(entry),
-		)
+		entries.some((entry) => !isEmailShape(entry) && !domainPattern.test(entry))
 	) {
 		return undefined;
 	}
@@ -1572,11 +1624,28 @@ const getBootstrap = Effect.fn("Mobile.getBootstrap")(function* () {
 	const user = yield* CurrentUser;
 	const mobileUser = yield* getMobileUser();
 
-	const organizations = yield* getAccessibleOrganizations(user.id);
-	const activeOrganization =
+	let organizations = yield* getAccessibleOrganizations(user.id);
+	let activeOrganization =
 		organizations.find((org) => org.id === mobileUser.activeOrganizationId) ??
-		organizations[0] ??
 		null;
+	// Folder, analytics and import routes use the stored active organization,
+	// so it has to match the one the app shows. An account with no
+	// organization gets a personal one, as signup and desktop uploads do.
+	if (!activeOrganization) {
+		const database = yield* Database;
+		const fallback = yield* database.use((db) =>
+			resolveOrCreateActiveOrganization(db, {
+				id: user.id,
+				activeOrganizationId: mobileUser.activeOrganizationId,
+			}),
+		);
+		if (organizations.length === 0 && fallback)
+			organizations = yield* getAccessibleOrganizations(user.id);
+		activeOrganization =
+			organizations.find((org) => org.id === fallback?.id) ??
+			organizations[0] ??
+			null;
+	}
 	const activeOrganizationId = activeOrganization?.id ?? null;
 	const [rootFolders, spaces] = activeOrganization
 		? yield* Effect.all([
@@ -1618,6 +1687,7 @@ const getCapLocations = Effect.fn("Mobile.getCapLocations")(function* ({
 		const collectionWhereClause = and(
 			eq(Db.videos.ownerId, user.id),
 			eq(Db.videos.orgId, user.activeOrganizationId),
+			isNull(Db.videos.archivedAt),
 			isNull(Db.organizations.tombstoneAt),
 		);
 		const whereClause = and(collectionWhereClause, folderFilter);
@@ -1800,7 +1870,9 @@ const getCapRows = Effect.fn("Mobile.getCapRows")(function* (
 				id: Db.videos.id,
 				ownerId: Db.videos.ownerId,
 				name: Db.videos.name,
-				createdAt: Db.videos.createdAt,
+				createdAt: sql`${Db.videos.effectiveCreatedAt}`.mapWith(
+					Db.videos.effectiveCreatedAt,
+				),
 				updatedAt: Db.videos.updatedAt,
 				ownerName: Db.users.name,
 				duration: Db.videos.duration,
@@ -1836,7 +1908,7 @@ const getCapRows = Effect.fn("Mobile.getCapRows")(function* (
 				Db.videos.id,
 				Db.videos.ownerId,
 				Db.videos.name,
-				Db.videos.createdAt,
+				Db.videos.effectiveCreatedAt,
 				Db.videos.updatedAt,
 				Db.users.name,
 				Db.videos.duration,
@@ -2445,7 +2517,9 @@ const getCapById = Effect.fn("Mobile.getCapById")(function* (
 				id: Db.videos.id,
 				ownerId: Db.videos.ownerId,
 				name: Db.videos.name,
-				createdAt: Db.videos.createdAt,
+				createdAt: sql`${Db.videos.effectiveCreatedAt}`.mapWith(
+					Db.videos.effectiveCreatedAt,
+				),
 				updatedAt: Db.videos.updatedAt,
 				ownerName: Db.users.name,
 				duration: Db.videos.duration,
@@ -2475,7 +2549,7 @@ const getCapById = Effect.fn("Mobile.getCapById")(function* (
 				Db.videos.id,
 				Db.videos.ownerId,
 				Db.videos.name,
-				Db.videos.createdAt,
+				Db.videos.effectiveCreatedAt,
 				Db.videos.updatedAt,
 				Db.users.name,
 				Db.videos.duration,
@@ -2631,6 +2705,8 @@ const getMobileVideoRules = Effect.fn("Mobile.getVideoRules")(function* (
 				db
 					.select({
 						ownerId: Db.videos.ownerId,
+						orgId: Db.videos.orgId,
+						metadata: Db.videos.metadata,
 						createdAt: Db.videos.createdAt,
 						settings: Db.videos.settings,
 						orgSettings: Db.organizations.settings,
@@ -2680,6 +2756,8 @@ const getMobileVideoRules = Effect.fn("Mobile.getVideoRules")(function* (
 		isScreenshot: video.isScreenshot,
 		isSegmentsSource: video.source?.type === "desktopSegments",
 		ownerId: video.ownerId,
+		orgId: video.orgId,
+		metadata: video.metadata,
 		ownerImage: video.ownerImage,
 		createdAt: video.createdAt,
 		ownerBilling: {
@@ -2689,21 +2767,28 @@ const getMobileVideoRules = Effect.fn("Mobile.getVideoRules")(function* (
 	};
 });
 
-// Fail-open like the share page: a broken count never blocks playback.
+// Fail-open like the share page: a broken check never blocks playback.
 const isMobileVideoOverShareLimit = (
 	videoId: Video.VideoId,
 	rules: MobileVideoRules,
 ) =>
 	userIsPro(rules.ownerBilling)
 		? Effect.succeed(false)
-		: Effect.promise(() =>
-				isVideoOverShareableLinkLimit({
+		: Effect.promise(async () => {
+				const overShareLimit = await isVideoOverShareableLinkLimit({
 					id: videoId,
 					ownerId: rules.ownerId,
 					createdAt: rules.createdAt,
 					isScreenshot: rules.isScreenshot,
-				}).catch(() => false),
-			);
+				}).catch(() => false);
+				if (overShareLimit || !rules.orgId) return overShareLimit;
+				return isVideoOverFreePlanDuration({
+					id: videoId,
+					ownerId: rules.ownerId,
+					orgId: rules.orgId,
+					metadata: rules.metadata,
+				}).catch(() => false);
+			});
 
 type MobileVideoRules = Effect.Effect.Success<
 	ReturnType<typeof getMobileVideoRules>
@@ -3026,17 +3111,48 @@ const getPlayback = Effect.fn("Mobile.getPlayback")(function* (
 	const transcriptKey = `${video.ownerId}/${video.id}/transcription.vtt`;
 	const transcriptAllowed =
 		!rules.settings.disableTranscript || !rules.settings.disableCaptions;
+	const viewer = yield* CurrentUser;
 	const transcriptUrl = transcriptAllowed
 		? yield* bucket.headObject(transcriptKey).pipe(
-				Effect.flatMap(() => bucket.getSignedObjectUrl(transcriptKey)),
-				Effect.map((url) =>
-					resolveMobileWebResourceUrl(url, serverEnv().WEB_URL, publicOrigin),
+				Effect.flatMap(() =>
+					viewer.id === video.ownerId
+						? Effect.succeed(true)
+						: hasCurrentCaptions(video, transcriptKey, bucket.headObject),
+				),
+				Effect.flatMap((current) =>
+					current
+						? bucket
+								.getSignedObjectUrl(transcriptKey)
+								.pipe(
+									Effect.map((url) =>
+										resolveMobileWebResourceUrl(
+											url,
+											serverEnv().WEB_URL,
+											publicOrigin,
+										),
+									),
+								)
+						: Effect.succeed(null),
 				),
 				Effect.catchAll(() => Effect.succeed(null)),
 			)
 		: null;
 
 	if (source instanceof Video.Mp4Source) {
+		if (
+			viewer.id !== video.ownerId &&
+			(yield* Effect.promise(() =>
+				firstViewDecision(
+					{
+						id: video.id,
+						createdAt: video.createdAt,
+						metadata: Option.getOrNull(video.metadata),
+					},
+					source.getFileKey(),
+				),
+			)) !== "play"
+		)
+			return yield* Effect.fail(new HttpApiError.Forbidden());
 		const signedUrl = yield* bucket.getSignedObjectUrl(
 			source.getFileKey(),
 			playbackUrlValidity(),
@@ -3700,6 +3816,18 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 					.handle("requestSession", ({ request, urlParams }) =>
 						withMappedErrors(
 							Effect.gen(function* () {
+								if (
+									yield* Effect.promise(() =>
+										shouldRefuseTorExit(
+											"mobile-session",
+											toHeaders(request.headers),
+										),
+									)
+								) {
+									const blockedUrl = new URL("/login", getDeploymentOrigin());
+									blockedUrl.searchParams.set("error", "SignupBlocked");
+									return HttpServerResponse.redirect(blockedUrl.toString());
+								}
 								const user = yield* getCurrentUser;
 								if (Option.isNone(user) || urlParams.provider === "workos") {
 									const loginRedirectUrl =
@@ -3752,7 +3880,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 								yield* database.use(async (db) => {
 									await db
 										.delete(Db.authApiKeys)
-										.where(eq(Db.authApiKeys.id, token));
+										.where(authApiKeyRowFor(token));
 									// Delivery already skips tokens whose session is gone; this only tidies up,
 									// so it must never stop the key above from being revoked.
 									await db

@@ -1,6 +1,7 @@
 "use server";
 
 import { db } from "@cap/database";
+import { isEmailShape } from "@cap/database/auth/domain-utils";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { sendEmail } from "@cap/database/emails/config";
 import { OrganizationInvite } from "@cap/database/emails/organization-invite";
@@ -20,6 +21,7 @@ import {
 	type AssignableOrganizationRole,
 	normalizeAssignableOrganizationRole,
 } from "@/lib/permissions/roles";
+import { sharesInviterCompanyDomain } from "@/lib/public-email-domains";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { requireOrganizationSettingsManager } from "./authorization";
 
@@ -61,14 +63,13 @@ export async function sendOrganizationInvites(
 		throw new Error(`Cannot send more than ${MAX_INVITES} invites at once`);
 	}
 
-	const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 	const inviteMap = new Map<string, AssignableOrganizationRole>();
 
 	for (const inviteInput of inviteInputs) {
 		const email =
 			typeof inviteInput === "string" ? inviteInput : inviteInput.email;
 		const normalizedEmail = email.trim().toLowerCase();
-		if (!emailRegex.test(normalizedEmail)) continue;
+		if (!isEmailShape(normalizedEmail)) continue;
 
 		const inviteRole =
 			typeof inviteInput === "string" || !inviteInput.role
@@ -93,6 +94,9 @@ export async function sendOrganizationInvites(
 			success: true,
 			failedEmails: [] as string[],
 			skippedEmails: [] as string[],
+			pendingEmails: [] as string[],
+			addedEmails: [] as string[],
+			sentEmails: [] as string[],
 		};
 	}
 
@@ -111,47 +115,63 @@ export async function sendOrganizationInvites(
 		}
 	};
 
-	if (options.sendEmailNotifications === false) {
-		await assertInviteLimit();
+	const sendEmailNotifications = options.sendEmailNotifications !== false;
+	if (!sendEmailNotifications) await assertInviteLimit();
 
-		const provisionResults = await Promise.allSettled(
-			validInvites.map((invite) =>
-				provisionOrganizationInvitee({
+	const directInvites = sendEmailNotifications
+		? []
+		: validInvites.filter((invite) =>
+				sharesInviterCompanyDomain(user.email, invite.email),
+			);
+	const recordInvites = validInvites.filter(
+		(invite) => !directInvites.includes(invite),
+	);
+	const recordEmails = recordInvites.map((invite) => invite.email);
+
+	// One at a time, so each add sees the seats the previous one took.
+	const provisionResults: PromiseSettledResult<
+		Awaited<ReturnType<typeof provisionOrganizationInvitee>>
+	>[] = [];
+	for (const invite of directInvites) {
+		try {
+			provisionResults.push({
+				status: "fulfilled",
+				value: await provisionOrganizationInvitee({
 					organizationId,
 					email: invite.email,
 					invitedByUserId: user.id,
 					role: invite.role,
 				}),
-			),
-		);
-		const failedEmails = validInvites
-			.filter((_, index) => provisionResults[index]?.status === "rejected")
-			.map((invite) => invite.email);
-
-		revalidatePath("/dashboard/settings/organization");
-
-		return { success: true, failedEmails, skippedEmails: [] as string[] };
+			});
+		} catch (reason) {
+			provisionResults.push({ status: "rejected", reason });
+		}
 	}
 
-	const inviteRecords = await db().transaction(async (tx) => {
+	let alreadyInvitedEmails = new Set<string>();
+	let alreadyMemberEmails = new Set<string>();
+	const findNewInvites = async (
+		database: Pick<ReturnType<typeof db>, "select">,
+	) => {
 		const [existingInvites, existingMembers] = await Promise.all([
-			tx
+			database
 				.select({ invitedEmail: organizationInvites.invitedEmail })
 				.from(organizationInvites)
 				.where(
 					and(
 						eq(organizationInvites.organizationId, organizationId),
-						inArray(organizationInvites.invitedEmail, validEmails),
+						inArray(organizationInvites.invitedEmail, recordEmails),
+						eq(organizationInvites.status, "pending"),
 					),
 				),
-			tx
+			database
 				.select({ email: users.email })
 				.from(organizationMembers)
 				.innerJoin(users, eq(organizationMembers.userId, users.id))
 				.where(
 					and(
 						eq(organizationMembers.organizationId, organizationId),
-						inArray(users.email, validEmails),
+						inArray(users.email, recordEmails),
 					),
 				),
 		]);
@@ -163,17 +183,30 @@ export async function sendOrganizationInvites(
 		const existingMemberEmails = new Set(
 			existingMembers.map((m) => m.email.toLowerCase()),
 		);
+		alreadyInvitedEmails = existingInviteEmails;
+		alreadyMemberEmails = existingMemberEmails;
 
-		const invitesToSend = validInvites.filter(
+		return recordInvites.filter(
 			(invite) =>
 				!existingInviteEmails.has(invite.email) &&
 				!existingMemberEmails.has(invite.email),
 		);
-		if (invitesToSend.length === 0) return [];
+	};
 
-		await assertInviteLimit();
+	const hasNewInvites =
+		recordInvites.length > 0 && (await findNewInvites(db())).length > 0;
+	if (hasNewInvites && sendEmailNotifications) await assertInviteLimit();
 
-		const records = invitesToSend.map((invite) => ({
+	const inviteRecords = await db().transaction(async (tx) => {
+		if (!hasNewInvites) return [];
+		// One call at a time per organization, so the next one sees these invites.
+		await tx
+			.select({ id: organizations.id })
+			.from(organizations)
+			.where(eq(organizations.id, organizationId))
+			.for("update");
+
+		const records = (await findNewInvites(tx)).map((invite) => ({
 			id: nanoId(),
 			email: invite.email,
 			role: invite.role,
@@ -193,6 +226,30 @@ export async function sendOrganizationInvites(
 
 		return records;
 	});
+
+	if (!sendEmailNotifications) {
+		const failedEmails = directInvites
+			.filter((_, index) => provisionResults[index]?.status === "rejected")
+			.map((invite) => invite.email);
+
+		revalidatePath("/dashboard/settings/organization");
+
+		return {
+			success: true,
+			failedEmails,
+			skippedEmails: [] as string[],
+			pendingEmails: recordEmails.filter(
+				(email) => !alreadyMemberEmails.has(email),
+			),
+			addedEmails: directInvites
+				.filter((_, index) => {
+					const result = provisionResults[index];
+					return result?.status === "fulfilled" && result.value.memberCreated;
+				})
+				.map((invite) => invite.email),
+			sentEmails: [] as string[],
+		};
+	}
 
 	const emailResults = await Promise.allSettled(
 		inviteRecords.map((record) => {
@@ -250,5 +307,20 @@ export async function sendOrganizationInvites(
 
 	revalidatePath("/dashboard/settings/organization");
 
-	return { success: true, failedEmails, skippedEmails };
+	return {
+		success: true,
+		failedEmails,
+		skippedEmails,
+		pendingEmails: recordEmails.filter(
+			(email) =>
+				alreadyInvitedEmails.has(email) && !alreadyMemberEmails.has(email),
+		),
+		addedEmails: [] as string[],
+		sentEmails: inviteRecords
+			.map((record) => record.email)
+			.filter(
+				(email) =>
+					!failedEmails.includes(email) && !skippedEmails.includes(email),
+			),
+	};
 }

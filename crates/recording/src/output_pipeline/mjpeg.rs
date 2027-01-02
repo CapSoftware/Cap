@@ -7,17 +7,17 @@ pub(crate) struct MjpegDecoder {
 
 impl MjpegDecoder {
     pub(crate) fn decode(&mut self, data: &[u8]) -> anyhow::Result<ffmpeg::frame::Video> {
+        let mut decoded_frame = cap_media_info::try_empty_video_frame()?;
+        let packet = cap_media_info::try_copy_packet(data)?;
         let mut decoder = match self.decoder.take() {
             Some(decoder) => decoder,
             None => open_mjpeg_decoder()?,
         };
 
-        let packet = ffmpeg::Packet::copy(data);
         decoder
             .send_packet(&packet)
             .map_err(|e| anyhow!("Failed to send MJPEG packet: {e}"))?;
 
-        let mut decoded_frame = ffmpeg::frame::Video::empty();
         decoder
             .receive_frame(&mut decoded_frame)
             .map_err(|e| anyhow!("Failed to decode MJPEG frame: {e}"))?;

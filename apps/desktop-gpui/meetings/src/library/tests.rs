@@ -1021,6 +1021,42 @@ fn an_unreadable_doc_json_is_recovered_from_its_folder_and_kept_on_save() {
 }
 
 #[test]
+fn a_recovered_meeting_keeps_its_summary() {
+    let (_dir, lib) = lib();
+    let made = Utc.with_ymd_and_hms(2026, 11, 18, 21, 54, 2).unwrap();
+    let id = "20261118T215402000Z-0y136c";
+    let mut meta = DocMeta::new(id.into(), DocKind::Meeting, made);
+    meta.meeting.as_mut().unwrap().has_enhanced = true;
+    lib.save(&meta).unwrap();
+    fs::write(lib.transcript_path(id).unwrap(), "{\"op\":\"upsert\"}\n").unwrap();
+    lib.write_enhanced(id, "{\"blocks\":[]}").unwrap();
+    let dir = lib.doc_dir(id).unwrap();
+    fs::write(dir.join(DOC_FILE), b"{\"id\": \"2026").unwrap();
+
+    let mut recovered = lib.load_or_recover(id).unwrap();
+    assert!(recovered.meeting.as_ref().unwrap().has_enhanced);
+    recovered.title = "Renamed".into();
+    lib.save(&recovered).unwrap();
+    assert!(
+        lib.load(id).unwrap().meeting.unwrap().has_enhanced,
+        "the clean details written on save still show the summary"
+    );
+
+    // A summary but no speech or kept audio is still a meeting with a summary.
+    fs::remove_file(lib.transcript_path(id).unwrap()).unwrap();
+    fs::write(dir.join(DOC_FILE), b"").unwrap();
+    let summary_only = lib.load_or_recover(id).unwrap();
+    assert_eq!(summary_only.kind, DocKind::Meeting);
+    assert!(summary_only.meeting.unwrap().has_enhanced);
+
+    fs::write(lib.transcript_path(id).unwrap(), "{\"op\":\"upsert\"}\n").unwrap();
+    fs::remove_file(dir.join(ENHANCED_FILE)).unwrap();
+    fs::write(dir.join(DOC_FILE), b"").unwrap();
+    let without = lib.load_or_recover(id).unwrap();
+    assert!(!without.meeting.unwrap().has_enhanced);
+}
+
+#[test]
 fn a_missing_or_unrecoverable_doc_is_still_not_found() {
     let (_dir, lib) = lib();
     let id = "20261118T215402519Z-0y136b";

@@ -34,7 +34,10 @@ vi.mock("@cap/env", () => ({
 vi.mock("@cap/database", () => ({ db: () => ({}) }));
 vi.mock("@cap/database/auth/auth-options", () => ({
 	authOptions: () => ({}),
-	getServerSession: async () => mocks.session,
+	getServerSessionWithUser: async () => ({
+		session: mocks.session,
+		user: null,
+	}),
 }));
 
 const database = Layer.succeed(

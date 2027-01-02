@@ -24,8 +24,7 @@ fn keep_private(path: &Path) -> Result<(), String> {
     }
     std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)
         .map_err(|e| e.to_string())?;
@@ -34,8 +33,10 @@ fn keep_private(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn keep_private(_path: &Path) -> Result<(), String> {
-    Ok(())
+fn keep_private(path: &Path) -> Result<(), String> {
+    std::fs::File::create_new(path)
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 pub struct OpusOggWriter {

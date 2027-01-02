@@ -16,6 +16,7 @@ import {
 	ssoLoginErrorPath,
 	verifySsoLoginIntent,
 } from "@cap/database/auth/sso-state";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { NextRequest, NextResponse } from "next/server";
 import NextAuth from "next-auth";
@@ -25,7 +26,9 @@ import {
 	isEmailCodeSendLimited,
 	isEmailCodeVerifyLimited,
 } from "@/lib/email-code-rate-limit";
+import { logNewAccountAddress } from "@/lib/ip-reputation";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
+import { shouldRefuseTorExit } from "@/lib/tor-exit-gate";
 
 export const dynamic = "force-dynamic";
 
@@ -68,7 +71,6 @@ async function readSignInBody(request: NextRequest) {
 				json: payload.json === "true",
 				callbackUrl:
 					typeof payload.callbackUrl === "string" ? payload.callbackUrl : null,
-				email: typeof payload.email === "string" ? payload.email : null,
 			};
 		}
 		if (contentType?.includes("application/x-www-form-urlencoded")) {
@@ -76,7 +78,6 @@ async function readSignInBody(request: NextRequest) {
 			return {
 				json: body.get("json") === "true",
 				callbackUrl: body.get("callbackUrl"),
-				email: body.get("email"),
 			};
 		}
 	} catch {
@@ -123,17 +124,6 @@ async function emailCodeLimitResponse(
 	nextauth: string[],
 ) {
 	if (nextauth[1] !== "email") return null;
-	if (nextauth[0] === "signin" && request.method === "POST") {
-		const body = await readSignInBody(request);
-		const email = normalizeSignInEmail(body?.email);
-		if (!email || !(await isEmailCodeSendLimited(email, request.headers))) {
-			return null;
-		}
-		const url = authErrorUrl("EmailSignin");
-		return body?.json
-			? NextResponse.json({ url }, { status: 429 })
-			: NextResponse.redirect(url, 302);
-	}
 	if (nextauth[0] === "callback") {
 		const query = request.nextUrl.searchParams;
 		const rawEmail = query.get("email");
@@ -148,9 +138,46 @@ async function emailCodeLimitResponse(
 		) {
 			return null;
 		}
+		if (request.headers.get("accept") === "application/json") {
+			return NextResponse.json({ error: "EmailRateLimited" }, { status: 429 });
+		}
 		return NextResponse.redirect(authErrorUrl("Verification"), 302);
 	}
 	return null;
+}
+
+async function torExitResponse(request: NextRequest, nextauth: string[]) {
+	if (nextauth[0] !== "signin" && nextauth[0] !== "callback") return null;
+	if (!nextauth[1]) return null;
+	if (!(await shouldRefuseTorExit("web-sign-in", request.headers))) return null;
+	const url = new URL("/login", serverEnv().WEB_URL);
+	url.searchParams.set("error", "SignupBlocked");
+	const body = await readSignInBody(request);
+	return body?.json
+		? NextResponse.json({ url: url.toString() }, { status: 403 })
+		: NextResponse.redirect(url, 302);
+}
+
+function signInFlow(request: NextRequest) {
+	const callbackUrl = request.cookies.get("next-auth.callback-url")?.value;
+	if (!callbackUrl) return "web";
+	try {
+		const { pathname } = new URL(callbackUrl, serverEnv().WEB_URL);
+		if (pathname.startsWith("/api/desktop/")) return "desktop";
+		if (pathname.startsWith("/api/mobile/")) return "mobile";
+	} catch {}
+	return "web";
+}
+
+function newAccountHooks(request: NextRequest, nextauth: string[]) {
+	return {
+		onUserCreated: () => {
+			logNewAccountAddress("web-sign-in", request.headers, {
+				provider: nextauth[1],
+				flow: signInFlow(request),
+			});
+		},
+	};
 }
 
 function withSignInEmailIdentifier(request: NextRequest, nextauth: string[]) {
@@ -168,6 +195,8 @@ async function handler(
 	context: { params: Promise<{ nextauth: string[] }> },
 ) {
 	const { nextauth } = await context.params;
+	const refusedResponse = await torExitResponse(request, nextauth);
+	if (refusedResponse) return refusedResponse;
 	const limitedResponse = await emailCodeLimitResponse(request, nextauth);
 	if (limitedResponse) return limitedResponse;
 	if (
@@ -208,7 +237,11 @@ async function handler(
 				{ status: 400 },
 			);
 		}
-		const response: Response = await NextAuth(request, context, authOptions());
+		const response: Response = await NextAuth(
+			request,
+			context,
+			authOptions(undefined, newAccountHooks(request, nextauth)),
+		);
 		response.headers.append(
 			"set-cookie",
 			googleOneTapNonceSetCookie(
@@ -218,11 +251,32 @@ async function handler(
 		);
 		return response;
 	}
+	if (
+		request.method === "POST" &&
+		nextauth[0] === "signin" &&
+		nextauth[1] === "email"
+	) {
+		let limited = false;
+		const response: Response = await NextAuth(
+			request,
+			context,
+			authOptions(undefined, {
+				...newAccountHooks(request, nextauth),
+				onEmailVerificationRequest: async (email) => {
+					limited = await isEmailCodeSendLimited(email, request.headers);
+					return limited ? authErrorUrl("EmailRateLimited") : true;
+				},
+			}),
+		);
+		return limited && response.status === 200
+			? new Response(response.body, { status: 429, headers: response.headers })
+			: response;
+	}
 	if (nextauth[1] !== "workos") {
 		return NextAuth(
 			withSignInEmailIdentifier(request, nextauth),
 			context,
-			authOptions(),
+			authOptions(undefined, newAccountHooks(request, nextauth)),
 		);
 	}
 	const env = serverEnv();
@@ -245,7 +299,7 @@ async function handler(
 	}
 	const intent = verifySsoLoginIntent(
 		request.cookies.get(cookie.name)?.value,
-		env.NEXTAUTH_SECRET,
+		serverSecrets("sso-login-intent").verify,
 	);
 	const token = await getToken({
 		req: request,
@@ -282,7 +336,7 @@ async function handler(
 	const response: Response = await NextAuth(
 		request,
 		context,
-		authOptions({ intent, actorId }),
+		authOptions({ intent, actorId }, newAccountHooks(request, nextauth)),
 	);
 	if (nextauth[0] === "callback") {
 		response.headers.append(

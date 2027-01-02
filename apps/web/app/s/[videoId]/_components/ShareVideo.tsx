@@ -22,7 +22,9 @@ import {
 	useState,
 } from "react";
 import { finalizeDesktopSegmentsRecording } from "@/actions/video/finalize-desktop-segments";
+import { trackEvent } from "@/app/utils/analytics";
 import { Tooltip } from "@/components/Tooltip";
+import type { CheckoutSource } from "@/lib/checkout/plans";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
 import type { SpaceUpNext } from "@/lib/space-up-next";
 import type { VideoData } from "../types";
@@ -187,7 +189,9 @@ export const ShareVideo = forwardRef<
 		// Latch, not open-state: once the modal has been requested it stays
 		// mounted so closing still plays its exit animation.
 		const [upgradeModalMounted, setUpgradeModalMounted] = useState(false);
-		const openUpgradeModal = () => {
+		const [upgradeSource, setUpgradeSource] = useState<CheckoutSource>();
+		const openUpgradeModal = (source?: CheckoutSource) => {
+			setUpgradeSource(source);
 			setUpgradeModalMounted(true);
 			setUpgradeModalOpen(true);
 		};
@@ -380,6 +384,13 @@ export const ShareVideo = forwardRef<
 			data.source.type === "desktopMP4" || data.source.type === "webMP4";
 		const isSegmentsSource = data.source.type === "desktopSegments";
 		const isOverShareLimit = data.ownerIsOverShareLimit === true;
+		const isOverDurationLimit = data.ownerIsOverDurationLimit === true;
+		const isPlaybackPending = data.playbackPending === true;
+		useEffect(() => {
+			if (!isPlaybackPending) return;
+			const timer = setInterval(() => router.refresh(), 3000);
+			return () => clearInterval(timer);
+		}, [isPlaybackPending, router]);
 		const isActivelyRecording =
 			isSegmentsSource &&
 			(data.hasActiveUpload ?? false) &&
@@ -405,9 +416,13 @@ export const ShareVideo = forwardRef<
 			setConfirmStoppedError(null);
 
 			try {
-				await finalizeDesktopSegmentsRecording({
+				const finalized = await finalizeDesktopSegmentsRecording({
 					videoId: data.id,
 				});
+				if (!finalized.success) {
+					setConfirmStoppedError(finalized.error);
+					return;
+				}
 				setUserConfirmedStopped(true);
 				const url = new URL(window.location.href);
 				url.searchParams.set("recordingStopped", "1");
@@ -417,11 +432,9 @@ export const ShareVideo = forwardRef<
 					`${url.pathname}${url.search}${url.hash}`,
 				);
 				router.refresh();
-			} catch (error) {
+			} catch {
 				setConfirmStoppedError(
-					error instanceof Error
-						? error.message
-						: "Recording could not be finalized",
+					"Recording could not be finalized. Try again in a moment.",
 				);
 			} finally {
 				setIsConfirmingStopped(false);
@@ -572,16 +585,24 @@ export const ShareVideo = forwardRef<
 								/>
 							</div>
 						</div>
-					) : isProcessingInProgress ? (
+					) : isProcessingInProgress || isPlaybackPending ? (
 						<PreparingVideoOverlay className="h-full" />
-					) : isOverShareLimit ? (
+					) : isOverShareLimit || isOverDurationLimit ? (
 						// Quota gate: the player is never mounted, so the video is not
 						// fetched or playable until the owner upgrades (server recomputes
 						// the flag on the next load). Recording/processing branches above
 						// keep priority so in-flight uploads always finalize.
 						<ShareableLinkLimitOverlay
 							isOwner={viewerIsOwner}
-							onUpgrade={openUpgradeModal}
+							reason={isOverShareLimit ? "links" : "duration"}
+							onUpgrade={() => {
+								const source = isOverShareLimit ? "link_limit" : "length_limit";
+								trackEvent("limit_upgrade_opened", {
+									source,
+									placement: "share_overlay",
+								});
+								openUpgradeModal(source);
+							}}
 							onUpgradeHover={() => {
 								void importUpgradeModal();
 							}}
@@ -721,7 +742,7 @@ export const ShareVideo = forwardRef<
 					)}
 				</div>
 
-				{!data.owner.isPro && !isOverShareLimit && (
+				{!data.owner.isPro && !isOverShareLimit && !isOverDurationLimit && (
 					<div className="absolute top-4 left-4 z-30">
 						<button
 							type="button"
@@ -758,6 +779,8 @@ export const ShareVideo = forwardRef<
 					<UpgradeModal
 						open={upgradeModalOpen}
 						onOpenChange={setUpgradeModalOpen}
+						organizationId={data.orgId ?? undefined}
+						source={upgradeSource}
 					/>
 				)}
 			</>

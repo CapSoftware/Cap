@@ -6,11 +6,11 @@ import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { faBoxArchive } from "@fortawesome/free-solid-svg-icons/faBoxArchive";
 import clsx from "clsx";
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Option } from "effect";
 import { AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import {
@@ -57,7 +57,6 @@ export type VideoData = {
 	public: boolean;
 	totalComments: number;
 	totalReactions: number;
-	foldersData: FolderDataType[];
 	sharedOrganizations: {
 		id: string;
 		name: string;
@@ -94,6 +93,7 @@ export const Caps = ({
 	pageSize = DEFAULT_DASHBOARD_PAGE_SIZE,
 	archivedCount = 0,
 	view = "library",
+	teamPath,
 }: {
 	data: VideoData;
 	count: number;
@@ -103,6 +103,7 @@ export const Caps = ({
 	pageSize?: number;
 	archivedCount?: number;
 	view?: "library" | "archived";
+	teamPath?: ReactNode;
 }) => {
 	const router = useRouter();
 	const params = useSearchParams();
@@ -114,12 +115,13 @@ export const Caps = ({
 	const moveLocation = { type: "personal" } as const;
 
 	const [isUploading, uploadingCapId] = useUploadingStatus();
+	const hiddenId =
+		!isArchivedView && isUploading && uploadingCapId
+			? (uploadingCapId as Video.VideoId)
+			: null;
 	const listedVideos = useMemo(
-		() =>
-			!isArchivedView && isUploading && uploadingCapId
-				? data.filter((video) => video.id !== uploadingCapId)
-				: data,
-		[data, isArchivedView, isUploading, uploadingCapId],
+		() => (hiddenId ? data.filter((video) => video.id !== hiddenId) : data),
+		[data, hiddenId],
 	);
 	const leavingCaps = useLeavingCaps(listedVideos);
 	const visibleVideos = leavingCaps.present;
@@ -138,6 +140,8 @@ export const Caps = ({
 		pageIds,
 		totalCount: count,
 		view: selectAllView,
+		uploading: !isArchivedView && isUploading,
+		hiddenId,
 	});
 	const selectedCaps = selection.selected;
 	const setSelectedCaps = selection.setSelected;
@@ -229,24 +233,38 @@ export const Caps = ({
 			_ids: Video.VideoId[],
 			toastId: string | number | undefined,
 		) => {
+			const failure = Cause.isCause(error)
+				? Option.getOrUndefined(Cause.failureOption(error))
+				: error;
 			const message =
-				error instanceof Error
-					? error.message
+				failure instanceof Error
+					? failure.message
 					: "An error occurred while deleting caps";
 			toast.error(message, { id: toastId });
 		},
 	});
 
-	const { mutate: deleteCap, isPending: isDeletingCap } = useEffectMutation({
+	const {
+		mutateAsync: deleteCap,
+		isPending: isDeletingCap,
+		variables: lastDeletedCap,
+	} = useEffectMutation({
 		mutationFn: Effect.fn(function* (id: Video.VideoId) {
 			yield* rpc.VideoDelete(id);
 		}),
-		onSuccess: () => {
+		onSuccess: (_data: unknown, id: Video.VideoId) => {
+			setSelectedCaps((current) => current.filter((cap) => cap !== id));
 			toast.success("Cap deleted successfully");
 			router.refresh();
 		},
 		onError: (_error: unknown) => toast.error("Failed to delete cap"),
 	});
+
+	const isDeletingSelection =
+		isDeletingCaps ||
+		(isDeletingCap &&
+			lastDeletedCap !== undefined &&
+			selectedCaps.includes(lastDeletedCap));
 
 	useEffect(() => {
 		const handleKeyDown = (e: KeyboardEvent) => {
@@ -256,19 +274,22 @@ export const Caps = ({
 			) {
 				const active = document.activeElement;
 				// Deleting is immediate and permanent, so the key only counts on the
-				// page itself: not inside an open dialog (Move, Share), not while a
-				// held key repeats, and not while the previous delete is running.
+				// page itself: not inside an open dialog (Move, Share) or menu (a
+				// card's "…" menu), not while a held key repeats, and not while the
+				// previous delete is running.
 				// The shortcut skips the confirmation dialog, so it only acts on
 				// Caps the viewer can see; "Select all" can reach thousands of
 				// Caps across pages, which must go through the confirmed button.
 				const pageIdSet = new Set<string>(pageIds);
 				if (
 					!e.repeat &&
-					!isDeletingCaps &&
+					!isDeletingSelection &&
 					selectedCaps.every((id) => pageIdSet.has(id)) &&
 					!["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName || "") &&
 					!(active instanceof HTMLElement && active.isContentEditable) &&
-					!active?.closest('[role="dialog"], [role="alertdialog"]')
+					!active?.closest(
+						'[role="dialog"], [role="alertdialog"], [role="menu"]',
+					)
 				) {
 					if (e.key === "Backspace") {
 						e.preventDefault();
@@ -284,7 +305,7 @@ export const Caps = ({
 		return () => {
 			window.removeEventListener("keydown", handleKeyDown);
 		};
-	}, [selectedCaps, deleteCaps, isDeletingCaps, pageIds]);
+	}, [selectedCaps, deleteCaps, isDeletingSelection, pageIds]);
 
 	if (
 		!isArchivedView &&
@@ -292,7 +313,14 @@ export const Caps = ({
 		folders.length === 0 &&
 		shownArchivedCount === 0
 	)
-		return <EmptyCapState />;
+		return teamPath ? (
+			<div className="flex flex-col w-full h-full">
+				{teamPath}
+				<EmptyCapState />
+			</div>
+		) : (
+			<EmptyCapState />
+		);
 
 	const archivedLink =
 		!isArchivedView && shownArchivedCount > 0 ? (
@@ -323,6 +351,7 @@ export const Caps = ({
 						open={openNewFolderDialog}
 						onOpenChange={setOpenNewFolderDialog}
 					/>
+					{teamPath}
 					<QuickActions onNewFolder={() => setOpenNewFolderDialog(true)} />
 					<FoldersSection
 						title="Folders"
@@ -333,7 +362,7 @@ export const Caps = ({
 					/>
 				</>
 			)}
-			{isArchivedView && visibleVideos.length === 0 && (
+			{isArchivedView && shownCount === 0 && (
 				<div
 					className={clsx(
 						libraryDoodleHost,
@@ -399,13 +428,7 @@ export const Caps = ({
 												key={video.id}
 												cap={video}
 												analytics={videoAnalytics ?? 0}
-												onDelete={() => {
-													if (selectedCaps.length > 0) {
-														deleteCaps(selectedCaps);
-													} else {
-														deleteCap(video.id);
-													}
-												}}
+												onDelete={() => deleteCap(video.id)}
 												userId={user?.id}
 												isLoadingAnalytics={isLoadingAnalytics}
 												isSelected={selectedCaps.includes(video.id)}

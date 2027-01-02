@@ -15,6 +15,7 @@ use cap_enc_ffmpeg::h264::H264EncoderBuilder;
 use cap_enc_ffmpeg::h264::H264Preset;
 #[cfg(windows)]
 use cap_enc_ffmpeg::h264::H264Preset;
+use cap_enc_ffmpeg::h264::VideoEncoderChoice;
 use cap_enc_ffmpeg::segmented_stream::SegmentCompletedEvent;
 use cap_timestamp::Timestamps;
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Debug)]
 pub struct EncoderPreferences {
     force_software: Arc<AtomicBool>,
+    finish_wait: EncoderFinishWait,
+    stop_cut: crate::output_pipeline::StopCut,
 }
 
 #[cfg(windows)]
@@ -42,7 +45,18 @@ impl EncoderPreferences {
     pub fn new() -> Self {
         Self {
             force_software: Arc::new(AtomicBool::new(false)),
+            finish_wait: EncoderFinishWait::default(),
+            stop_cut: crate::output_pipeline::StopCut::default(),
         }
+    }
+
+    pub fn finish_wait(&self) -> EncoderFinishWait {
+        self.finish_wait.clone()
+    }
+
+    /// The recording's stop request; see [`crate::output_pipeline::StopCut`].
+    pub fn stop_cut(&self) -> crate::output_pipeline::StopCut {
+        self.stop_cut.clone()
     }
 
     pub fn should_force_software(&self) -> bool {
@@ -66,6 +80,8 @@ pub trait MakeCapturePipeline: ScreenCaptureFormat + std::fmt::Debug + 'static {
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
+        video_encoder: VideoEncoderChoice,
+        video_bitrate: Option<u32>,
         #[cfg(windows)] encoder_preferences: EncoderPreferences,
     ) -> anyhow::Result<OutputPipeline>
     where
@@ -97,12 +113,15 @@ impl MakeCapturePipeline for screen_capture::CMSampleBufferCapture {
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
+        video_encoder: VideoEncoderChoice,
+        video_bitrate: Option<u32>,
     ) -> anyhow::Result<OutputPipeline> {
         let ultra = quality == StudioQuality::Ultra;
         let compatibility = quality == StudioQuality::Compatibility;
 
         tracing::debug!(
             ?quality,
+            ?video_bitrate,
             ultra,
             compatibility,
             fragmented,
@@ -166,12 +185,14 @@ impl MakeCapturePipeline for screen_capture::CMSampleBufferCapture {
                     .build::<OutOfProcessFragmentedM4SMuxer>(OutOfProcessFragmentedM4SMuxerConfig {
                         preset,
                         bpp,
+                        video_bitrate,
                         output_size,
                         shared_pause_state,
                         ..Default::default()
                     })
                     .await
             } else {
+                let frame_accounting = screen_capture.frame_accounting();
                 OutputPipeline::builder(fragments_dir)
                     .with_video::<screen_capture::VideoSource>(screen_capture)
                     .with_timestamps(start_time)
@@ -180,8 +201,11 @@ impl MakeCapturePipeline for screen_capture::CMSampleBufferCapture {
                         timed_fragments: true,
                         preset,
                         bpp,
+                        video_bitrate,
                         output_size,
+                        video_encoder,
                         shared_pause_state,
+                        frame_accounting: Some(frame_accounting),
                         ..Default::default()
                     })
                     .await
@@ -201,6 +225,7 @@ impl MakeCapturePipeline for screen_capture::CMSampleBufferCapture {
                     instant_mode: false,
                     ultra_quality: ultra,
                     compatibility_quality: compatibility,
+                    video_bitrate,
                 })
                 .await
         }
@@ -242,6 +267,8 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
+        _video_encoder: VideoEncoderChoice,
+        video_bitrate: Option<u32>,
         encoder_preferences: EncoderPreferences,
     ) -> anyhow::Result<OutputPipeline> {
         let ultra = quality == StudioQuality::Ultra;
@@ -299,6 +326,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                         segment_duration: std::time::Duration::from_secs(2),
                         preset,
                         bpp,
+                        video_bitrate,
                         output_size,
                         shared_pause_state,
                         disk_space_callback: None,
@@ -316,10 +344,13 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                         segment_duration: std::time::Duration::from_secs(2),
                         preset,
                         bpp,
+                        video_bitrate,
                         output_size,
                         shared_pause_state,
                         disk_space_callback: None,
                         segment_tx: None,
+                        offload_segment_bookkeeping: true,
+                        finish_wait: Some(encoder_preferences.finish_wait()),
                     })
                     .await
             }
@@ -335,6 +366,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                     pixel_format: screen_capture::Direct3DCapture::PIXEL_FORMAT.as_dxgi(),
                     d3d_device,
                     bitrate_multiplier,
+                    video_bitrate,
                     frame_rate: 30u32,
                     output_size: output_size.map(|(w, h)| windows::Graphics::SizeInt32 {
                         Width: w as i32,
@@ -365,10 +397,13 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                 segment_duration: std::time::Duration::from_secs(2),
                 preset: H264Preset::Ultrafast,
                 bpp: H264EncoderBuilder::INSTANT_MODE_BPP,
+                video_bitrate: None,
                 output_size: Some(output_size),
                 shared_pause_state: None,
                 disk_space_callback: None,
                 segment_tx,
+                offload_segment_bookkeeping: false,
+                finish_wait: None,
             })
             .await
     }
@@ -386,6 +421,8 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
         shared_pause_state: Option<SharedPauseState>,
         output_size: Option<(u32, u32)>,
         quality: StudioQuality,
+        _video_encoder: VideoEncoderChoice,
+        video_bitrate: Option<u32>,
     ) -> anyhow::Result<OutputPipeline> {
         let fragments_dir = output_path
             .parent()
@@ -405,6 +442,7 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
                 } else {
                     H264Preset::Ultrafast
                 },
+                video_bitrate,
                 output_size,
                 shared_pause_state,
                 segment_tx: None,
@@ -428,6 +466,7 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
                 timed_fragments: false,
                 segment_duration: std::time::Duration::from_secs(2),
                 preset: H264Preset::Ultrafast,
+                video_bitrate: None,
                 output_size: Some(output_size),
                 shared_pause_state: None,
                 segment_tx,

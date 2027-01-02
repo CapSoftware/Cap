@@ -4,9 +4,6 @@ export const recordScreenMacContent = {
 		"How to Screen Record on a Mac With Audio (System Sound + Mic), Free in 2026",
 	description:
 		"The straightforward way to screen record on a Mac with audio — both internal system sound and your microphone — without BlackHole, Terminal commands, or paid software.",
-	seoTitle: "How to screen record on Mac with internal audio | Cap",
-	seoDescription:
-		"Record your Mac screen with sound. Capture internal system audio and your microphone together in Cap, the open source screen recorder with a free plan.",
 	publishedAt: "2025-04-22",
 	updatedAt: "2026-06-26",
 	category: "Tutorials",
@@ -183,12 +180,6 @@ export const recordScreenMacContent = {
 		],
 	},
 
-	videoDemo: {
-		title: "See It in Action",
-		videoSrc: "https://cap.link/video/system-audio-demo.mp4",
-		caption: "Recording a Mac screen with system audio in two clicks",
-	},
-
 	faqs: [
 		{
 			question: "Can Cap record internal audio on a Mac without BlackHole?",
@@ -244,6 +235,10 @@ export const recordScreenMacContent = {
 		{
 			text: "Best screen recorder for Mac",
 			url: "/screen-recorder-mac",
+		},
+		{
+			text: "How to screen record on a Mac",
+			url: "/blog/how-to-screen-record-on-mac",
 		},
 		{
 			text: "How to screen record (any device)",

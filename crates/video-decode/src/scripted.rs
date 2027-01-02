@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -96,16 +96,53 @@ struct Counters {
 }
 
 pub(crate) struct ScriptState {
+    stream_start: i64,
     pub(crate) script: Script,
     counters: Counters,
     vend_delay_micros: AtomicU64,
     vended: Mutex<Vec<u32>>,
     failing_samples: Mutex<Vec<usize>>,
+    ffmpeg_failures: Mutex<Vec<usize>>,
+    hardware_failures: Mutex<Vec<usize>>,
+    hardware_falls_back: AtomicBool,
+    #[cfg(target_os = "macos")]
+    zero_duration: AtomicBool,
     #[cfg(target_os = "macos")]
     samples: Mutex<HashMap<usize, avf::SharedSample>>,
 }
 
 impl ScriptState {
+    fn ffmpeg_decode_fails_at(&self, index: usize, keyframe: bool) -> bool {
+        let mut failures = self.ffmpeg_failures.lock().unwrap();
+        let Some(position) = failures.iter().position(|&from| index >= from) else {
+            return false;
+        };
+        if keyframe && index > failures[position] {
+            failures.remove(position);
+            return false;
+        }
+        true
+    }
+
+    /// Whether an emulated hardware decoder fails on sample `index`: every
+    /// time, from a failing sample until the next keyframe.
+    fn hardware_decode_fails_at(&self, index: usize) -> bool {
+        let frames = &self.script.frames;
+        self.hardware_failures.lock().unwrap().iter().any(|&from| {
+            let next_keyframe = frames
+                .iter()
+                .skip(from + 1)
+                .position(|frame| frame.keyframe)
+                .map_or(frames.len(), |offset| from + 1 + offset);
+            (from..next_keyframe).contains(&index)
+        })
+    }
+
+    fn emulates_hardware(&self) -> bool {
+        !self.hardware_failures.lock().unwrap().is_empty()
+            || self.hardware_falls_back.load(Ordering::Relaxed)
+    }
+
     fn record_vend(&self, index: usize) {
         let delay = self.vend_delay_micros.load(Ordering::Relaxed);
         if delay > 0 {
@@ -162,6 +199,11 @@ pub struct Registration {
 }
 
 impl Registration {
+    #[cfg(target_os = "macos")]
+    pub fn omit_native_durations(&self) {
+        self.state.zero_duration.store(true, Ordering::Relaxed);
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -200,6 +242,29 @@ impl Registration {
     pub fn fail_avf_read_at(&self, index: usize) {
         self.state.failing_samples.lock().unwrap().push(index);
     }
+
+    /// FFmpeg decoding fails from sample `index` until the next keyframe, as a
+    /// decoder does when it loses the pictures later samples reference. Once
+    /// per call.
+    pub fn fail_ffmpeg_decode_from(&self, index: usize) {
+        self.state.ffmpeg_failures.lock().unwrap().push(index);
+    }
+
+    /// FFmpeg decoders opened with a hardware device report hardware decoding,
+    /// and fail on every decode of sample `index` and the samples after it up
+    /// to the next keyframe. Software decoders read the script normally.
+    pub fn fail_ffmpeg_hardware_decode_from(&self, index: usize) {
+        self.state.hardware_failures.lock().unwrap().push(index);
+    }
+
+    /// FFmpeg decoders opened with a hardware device report hardware decoding
+    /// until they have decoded the first sample, then software, as FFmpeg
+    /// does when the driver cannot decode the stream. Every sample decodes.
+    pub fn fall_back_to_software_after_the_first_hardware_frame(&self) {
+        self.state
+            .hardware_falls_back
+            .store(true, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Registration {
@@ -209,6 +274,11 @@ impl Drop for Registration {
 }
 
 pub fn register(script: Script) -> Registration {
+    let start = script.frames.first().map_or(0, |frame| frame.pts);
+    register_with_stream_start(script, start)
+}
+
+pub fn register_with_stream_start(script: Script, stream_start: i64) -> Registration {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     script.validate();
     let path = PathBuf::from(format!(
@@ -217,11 +287,17 @@ pub fn register(script: Script) -> Registration {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let state = Arc::new(ScriptState {
+        stream_start,
         script,
         counters: Counters::default(),
         vend_delay_micros: AtomicU64::new(0),
         vended: Mutex::new(Vec::new()),
         failing_samples: Mutex::new(Vec::new()),
+        ffmpeg_failures: Mutex::new(Vec::new()),
+        hardware_failures: Mutex::new(Vec::new()),
+        hardware_falls_back: AtomicBool::new(false),
+        #[cfg(target_os = "macos")]
+        zero_duration: AtomicBool::new(false),
         #[cfg(target_os = "macos")]
         samples: Mutex::new(HashMap::new()),
     });
@@ -254,15 +330,27 @@ pub fn frame_id(first_row: &[u8]) -> Option<u32> {
 pub(crate) struct Demuxer {
     state: Arc<ScriptState>,
     next: usize,
+    hardware: bool,
 }
 
 impl Demuxer {
-    pub(crate) fn new(state: Arc<ScriptState>) -> Self {
-        Self { state, next: 0 }
+    pub(crate) fn new(state: Arc<ScriptState>, hardware_requested: bool) -> Self {
+        let hardware = hardware_requested && state.emulates_hardware();
+        Self {
+            state,
+            next: 0,
+            hardware,
+        }
+    }
+
+    /// Whether this reader emulates a hardware decoder, see
+    /// [`Registration::fail_ffmpeg_hardware_decode_from`].
+    pub(crate) fn is_hardware(&self) -> bool {
+        self.hardware && !(self.next > 0 && self.state.hardware_falls_back.load(Ordering::Relaxed))
     }
 
     pub(crate) fn start_time(&self) -> i64 {
-        self.state.script.frames[0].pts
+        self.state.stream_start
     }
 
     pub(crate) fn time_base(&self) -> ffmpeg::Rational {
@@ -285,10 +373,24 @@ impl Demuxer {
         Ok(())
     }
 
-    pub(crate) fn next_frame(&mut self) -> Option<ffmpeg::frame::Video> {
+    pub(crate) fn next_keyframe_pts(&self) -> Option<i64> {
+        self.state
+            .script
+            .frames
+            .get(self.next)
+            .filter(|frame| frame.keyframe)
+            .map(|frame| frame.pts)
+    }
+
+    pub(crate) fn next_frame(&mut self) -> Option<Result<ffmpeg::frame::Video, ffmpeg::Error>> {
         let frame = self.state.script.frames.get(self.next)?;
         let index = self.next;
         self.next += 1;
+        if self.state.ffmpeg_decode_fails_at(index, frame.keyframe)
+            || (self.hardware && self.state.hardware_decode_fails_at(index))
+        {
+            return Some(Err(ffmpeg::Error::External));
+        }
         self.state.record_vend(index);
         let mut video =
             ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, FRAME_WIDTH, FRAME_HEIGHT);
@@ -298,7 +400,7 @@ impl Demuxer {
         video.data_mut(1).fill(128);
         video.data_mut(2).fill(128);
         video.set_pts(Some(frame.pts));
-        Some(video)
+        Some(Ok(video))
     }
 
     pub(crate) fn open_decoder(&self) -> Result<ffmpeg::decoder::Video, String> {
@@ -381,6 +483,10 @@ mod avf {
             }
         }
 
+        pub(crate) fn at_end(&self) -> bool {
+            self.next == self.state.script.frames.len()
+        }
+
         pub(crate) fn failed(&self) -> bool {
             self.failed
         }
@@ -411,7 +517,11 @@ mod avf {
                 .frames
                 .get(index + 1)
                 .map_or(script.end_pts(), |next| next.pts);
-            let duration = cm::Time::new((end - frame.pts) * num as i64, den);
+            let duration = if self.state.zero_duration.load(Ordering::Relaxed) {
+                cm::Time::new(0, den)
+            } else {
+                cm::Time::new((end - frame.pts) * num as i64, den)
+            };
 
             let mut pixel_buf = cv::PixelBuf::new(
                 FRAME_WIDTH as usize,

@@ -92,6 +92,11 @@ describe("docToMarkdown", () => {
 		expect(hosting).toContain(
 			"[Watch the video](https://cap.so/embed/k310v2vf41d6ffp)",
 		);
+		const instant = getDocBySlug("recording/instant-mode");
+		if (!instant) throw new Error("missing instant mode doc");
+		expect(docToMarkdown(instant, "https://cap.so")).toContain(
+			"[Watch the video](https://cap.so/embed/a1jwz9cgny4wmcm)",
+		);
 	});
 });
 

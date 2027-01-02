@@ -114,13 +114,48 @@ describe("buildNotesPrompt", () => {
 
 	it("uses topic headings and action items without a template", () => {
 		const { system, user } = buildNotes();
+		expect(system).toContain("Lead with the most important outcome");
+		expect(system).toContain("one heading is enough");
+		expect(system).toContain("in the language of the notes");
 		expect(system).toContain("a small number of (usually two to six)");
 		expect(system).toContain("Action items");
 		expect(system).not.toContain("<template_");
 		expect(between(user, "template")).toBeNull();
-		expect(buildNotes({ headingCount: 4 }).system).toContain(
-			'under 4 "##" headings',
-		);
+		const withCount = buildNotes({ headingCount: 4 }).system;
+		expect(withCount).toContain('under 4 "##" headings');
+		expect(withCount).not.toContain("one heading is enough");
+	});
+
+	it("grounds names, attributions and commitments before and after condensation", () => {
+		const request = notesInput();
+		const part = prompts.buildNotesChunkPrompt({
+			boundary: B,
+			part: request.transcript,
+			index: 0,
+			total: 2,
+			participants: request.participants,
+			vocabulary: request.vocabulary,
+			summaryLanguage: request.summaryLanguage,
+		});
+		const condensed = prompts.buildNotesPrompt({
+			...request,
+			boundary: B,
+			source: { kind: "sections", sections: ["A conditional offer"] },
+			titleRequested: false,
+		});
+		for (const { system } of [buildNotes(), part, condensed]) {
+			expect(system).toContain("Check repeated mentions");
+			expect(system).toContain("shared microphone");
+			expect(system).toContain("only when someone committed");
+			expect(system).toContain("Keep any condition attached");
+			expect(system).toContain(
+				'Leave out invitations such as "feel free to reach out"',
+			);
+			expect(system).toContain("unless someone agreed to follow up");
+			expect(system).toContain("Omit unknown owners and dates silently");
+			expect(system).not.toContain("Kubernetes");
+			expect(system).not.toContain(INJECTION);
+		}
 	});
 
 	it("follows the template's sections when one is given", () => {
@@ -136,6 +171,7 @@ describe("buildNotesPrompt", () => {
 		expect(system).toContain(`<template_${B}>`);
 		expect(system).toContain("Leave a section out entirely");
 		expect(system).not.toContain("Action items");
+		expect(system).not.toContain("Lead with the most important outcome");
 		expect(between(user, "template")).toBe(
 			"Name: 1:1\nSections:\n- Wins: Good news\n- Blockers",
 		);
@@ -151,6 +187,10 @@ describe("buildNotesPrompt", () => {
 			previous: { markdown: "## Old", instruction: "Make it shorter" },
 		});
 		expect(revising.system).toContain(`<revision_request_${B}>`);
+		expect(revising.system).toContain("Keep the existing headings");
+		expect(revising.system).not.toContain(
+			"Lead with the most important outcome",
+		);
 		expect(between(revising.user, "previous_notes")).toBe("## Old");
 		expect(between(revising.user, "revision_request")).toBe("Make it shorter");
 		expect(revising.user).toContain("complete revised meeting notes");
@@ -158,6 +198,18 @@ describe("buildNotesPrompt", () => {
 		expect(buildNotes({ transcriptTruncated: true }).system).toContain(
 			"stops before the meeting ended",
 		);
+		const middle = buildNotes({
+			transcriptTruncated: true,
+			transcript: `Speaker 1: agenda\n${prompts.TRANSCRIPT_MIDDLE_LEFT_OUT}\nSpeaker 2: decision`,
+		}).system;
+		expect(middle).toContain(
+			"part of the middle of the meeting is not covered",
+		);
+		expect(middle).not.toContain("stops before the meeting ended");
+		expect(
+			buildNotes({ transcript: `a\n${prompts.TRANSCRIPT_MIDDLE_LEFT_OUT}\nb` })
+				.system,
+		).not.toContain("middle of the meeting is not covered");
 		expect(buildNotes({ summaryLanguage: "de" }).system).toContain("in German");
 		expect(buildNotes().system).toContain(
 			"the language most of the meeting was held in",
@@ -193,6 +245,42 @@ describe("buildNotesPrompt", () => {
 		);
 	});
 
+	it("carries every part's decisions and tasks into the final notes", () => {
+		const sections = [
+			"- agenda: invoices to Lisbon\nDecisions:\n- Code freeze is March 3\nAction items:\n- Ben: cutover checklist",
+			"- filler talk\nDecisions:\n- none\nAction items:\n- none",
+			"- launch review\nDECISIONS:\n* Launch the Orion beta on April 17\n- Code freeze is March 3\nAction items:\n- Priya: rollback plan by Friday",
+		];
+		expect(prompts.carriedItems(sections)).toEqual({
+			decisions: [
+				"Code freeze is March 3",
+				"Launch the Orion beta on April 17",
+			],
+			tasks: ["Ben: cutover checklist", "Priya: rollback plan by Friday"],
+		});
+		const input = notesInput();
+		const { system, user } = prompts.buildNotesPrompt({
+			...input,
+			boundary: B,
+			source: { kind: "sections", sections },
+			titleRequested: false,
+		});
+		expect(system).toContain(`<decisions_and_tasks_${B}>`);
+		expect(system).toContain("leave out withdrawn items");
+		expect(between(user, "decisions_and_tasks")).toBe(
+			"Decisions\n- Code freeze is March 3\n- Launch the Orion beta on April 17\n\nAction items\n- Ben: cutover checklist\n- Priya: rollback plan by Friday",
+		);
+
+		const none = prompts.buildNotesPrompt({
+			...input,
+			boundary: B,
+			source: { kind: "sections", sections: ["- only talk"] },
+			titleRequested: false,
+		});
+		expect(none.system).not.toContain("decisions_and_tasks");
+		expect(between(none.user, "decisions_and_tasks")).toBeNull();
+	});
+
 	it("builds delimited chunk prompts", () => {
 		const { system, user } = prompts.buildNotesChunkPrompt({
 			boundary: B,
@@ -207,6 +295,9 @@ describe("buildNotesPrompt", () => {
 		expect(between(user, "transcript_part")).toBe(`Speaker 1: ${INJECTION}`);
 		expect(user).toContain("This is part 2 of 3.");
 		expect(between(user, "vocabulary")).toBeNull();
+		expect(system).toContain(`"${prompts.CARRIED_DECISIONS_LABEL}"`);
+		expect(system).toContain(`"${prompts.CARRIED_TASKS_LABEL}"`);
+		expect(system).toContain("Record corrections and withdrawals");
 	});
 });
 
@@ -327,6 +418,74 @@ describe("buildAskPrompt", () => {
 		expect(followUp.messages[0]?.content).toBe(first.messages[0]?.content);
 	});
 
+	it("says which speaker is the person asking when the desktop names them", () => {
+		const { system } = prompts.buildAskPrompt({
+			...askInput({
+				transcript: "Sam: Can you send the recap?\nAlex: I'll send it today.",
+				selfName: ' Alex\n"Rivera" ',
+			}),
+			boundary: B,
+		});
+		expect(system).toContain(
+			'The transcript labels their lines "Alex Rivera", so "Alex Rivera" is them',
+		);
+		expect(system).toContain("never sign it as anyone else");
+		expect(system).toContain("Sign it with their name, Alex Rivera,");
+	});
+
+	it("treats You lines as the person asking when no name is sent", () => {
+		const { system } = prompts.buildAskPrompt({
+			...askInput({
+				transcript: "Sam: Can you send the recap?\nYou: I'll send it today.",
+			}),
+			boundary: B,
+		});
+		expect(system).toContain('so "You" is them');
+		expect(system).toContain("never guess one");
+	});
+
+	it("leaves the prompt as it was when nothing says who is asking", () => {
+		const { system } = prompts.buildAskPrompt({
+			...askInput({
+				transcript: "Sam: Can you send the recap?\nAlex: I'll send it.",
+			}),
+			boundary: B,
+		});
+		expect(system).not.toContain("is them");
+		expect(system).not.toContain("never sign it as anyone else");
+		const youInText = prompts.buildAskPrompt({
+			...askInput({ transcript: "Sam: You: is how the label reads." }),
+			boundary: B,
+		});
+		expect(youInText.system).not.toContain("is them");
+	});
+
+	it("forbids placeholder sign-offs on every Ask without naming who asks", () => {
+		for (const overrides of [
+			{ transcript: "Sam: Send the recap?\nAlex: I'll send it." },
+			{ transcript: "Sam: Send the recap?\nYou: I'll send it." },
+			{
+				transcript: "Sam: Send the recap?\nAlex: I'll send it.",
+				selfName: "Alex",
+			},
+		]) {
+			const { system } = prompts.buildAskPrompt({
+				...askInput(overrides),
+				boundary: B,
+			});
+			expect(system).toContain(
+				'Never leave a placeholder to fill in, such as "[Name]"',
+			);
+		}
+		const { system } = prompts.buildAskPrompt({
+			...askInput({
+				transcript: "Sam: Send the recap?\nAlex: I'll send it.",
+			}),
+			boundary: B,
+		});
+		expect(system).not.toContain("is them");
+	});
+
 	it("sends the whole transcript up to the request maximum", () => {
 		const transcript = Array.from(
 			{ length: 300 },
@@ -354,6 +513,46 @@ describe("buildAskPrompt", () => {
 		expect(result.text).toContain("part 0 ");
 		expect(result.text).toContain("part 399 ");
 		expect(result.text).not.toContain("part 200 ");
+	});
+
+	it("keeps excerpts within a byte budget", () => {
+		const transcript = Array.from(
+			{ length: 100 },
+			(_, index) => `Speaker 1: 第${index}部分 ${"预算".repeat(600)}`,
+		).join("\n");
+		const bytes = (text: string) => Buffer.byteLength(text);
+		const result = prompts.selectTranscriptExcerpts(
+			transcript,
+			"预算",
+			50_000,
+			bytes,
+		);
+		expect(result.excerpted).toBe(true);
+		expect(bytes(result.text)).toBeLessThanOrEqual(50_000);
+		expect(bytes(result.text)).toBeGreaterThan(30_000);
+	});
+
+	it("shortens the most related excerpt when no whole one fits", () => {
+		const transcript = [
+			`Speaker 1: ${"roadmap ".repeat(495)}`,
+			`Speaker 2: the code word is PINEAPPLE ${"€".repeat(1_500)}`,
+		].join("\n");
+		const result = prompts.selectTranscriptExcerpts(
+			transcript,
+			"code word",
+			200,
+			(text) => Buffer.byteLength(text),
+		);
+		expect(
+			result.text.startsWith("Speaker 2: the code word is PINEAPPLE"),
+		).toBe(true);
+		expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(200);
+	});
+
+	it("never splits a character between excerpts", () => {
+		const line = `a${"\u{20000}".repeat(3_000)}`;
+		for (const chunk of prompts.chunkTranscript(line, 4_000))
+			expect(chunk).not.toMatch(/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/);
 	});
 
 	it("ranks non-Latin questions too", () => {
