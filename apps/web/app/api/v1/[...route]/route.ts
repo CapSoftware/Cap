@@ -172,6 +172,7 @@ import {
 	completeDeveloperVideoUpload,
 	createDeveloperVideoUpload,
 } from "@/lib/developer-video-upload";
+import { saveCorrectedCaptions } from "@/lib/edit-transcript-storage";
 import {
 	chargesProcessingRerun,
 	isAiGenerationRerun,
@@ -8221,10 +8222,18 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									return { state: "conflict" };
 								}
 								if (currentRevision !== desiredRevision) {
+									const [edit] = await tx
+										.select({ editSpec: Db.videoEdits.editSpec })
+										.from(Db.videoEdits)
+										.where(eq(Db.videoEdits.videoId, path.id));
 									await Effect.runPromise(
-										bucket.putObject(transcriptKey, normalized.vtt, {
-											contentType: "text/vtt",
-										}),
+										saveCorrectedCaptions(
+											bucket,
+											video,
+											edit?.editSpec ?? null,
+											object.value,
+											normalized.vtt,
+										),
 									);
 								}
 								const now = new Date();

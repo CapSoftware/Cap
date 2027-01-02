@@ -34,7 +34,7 @@ import {
 	findTranscriptMatches,
 	getDeletedTranscriptWordIds,
 	groupEditTranscriptWords,
-	isFillerWord,
+	isSpokenFiller,
 	normalizeTranscriptSelection,
 	planFillerCuts,
 	planTranscriptCut,
@@ -160,7 +160,7 @@ const TranscriptGroupRow = memo(function TranscriptGroupRow({
 						const isSelectionEnd = isSelected && index === selectionEndIndex;
 						const isActive = activeWordIndex === index;
 						const isDeleted = deletedWordIds.has(word.id);
-						const isFiller = isFillerWord(word.text);
+						const isFiller = isSpokenFiller(word);
 						const isSearchMatch = searchMatchSet.has(index);
 						const willRemoveAsFiller = previewFillers && isFiller && !isDeleted;
 
@@ -300,7 +300,7 @@ export function TranscriptSidebar({
 	const availableFillerCount = useMemo(
 		() =>
 			transcript?.words.filter(
-				(word) => isFillerWord(word.text) && !deletedWordIds.has(word.id),
+				(word) => isSpokenFiller(word) && !deletedWordIds.has(word.id),
 			).length ?? 0,
 		[deletedWordIds, transcript],
 	);
@@ -425,7 +425,7 @@ export function TranscriptSidebar({
 		);
 		const removedCount = transcript.words.filter(
 			(word) =>
-				isFillerWord(word.text) &&
+				isSpokenFiller(word) &&
 				!deletedWordIds.has(word.id) &&
 				cutWordIds.has(word.id),
 		).length;
