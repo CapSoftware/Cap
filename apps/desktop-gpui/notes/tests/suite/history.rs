@@ -145,3 +145,15 @@ fn paste_and_typing_are_separate_steps() {
     editor.undo();
     assert_eq!(texts(&editor), vec!["ab"]);
 }
+
+#[test]
+fn a_composed_grapheme_groups_with_typing_but_a_phrase_stands_alone() {
+    let mut editor = Editor::default();
+    editor.insert_text("x");
+    editor.insert_text("e\u{301}");
+    editor.insert_text("two words");
+    editor.undo();
+    assert_eq!(texts(&editor), ["xe\u{301}"]);
+    editor.undo();
+    assert_eq!(texts(&editor), [""]);
+}
