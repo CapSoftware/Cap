@@ -3,10 +3,11 @@ import { sendEmail } from "@cap/database/emails/config";
 import { FirstView } from "@cap/database/emails/first-view";
 import { NewComment } from "@cap/database/emails/new-comment";
 import { nanoId } from "@cap/database/helpers";
+import { findAccessibleOrganization } from "@cap/database/organization-pointer";
 import { comments, notifications, users, videos } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import type { Notification, NotificationBase } from "@cap/web-api-contract";
-import { Comment, User, Video } from "@cap/web-domain";
+import { Comment, type Organisation, User, Video } from "@cap/web-domain";
 import {
 	and,
 	DrizzleQueryError,
@@ -68,12 +69,31 @@ const isDuplicateEntryError = (error: unknown) => {
 	return message.includes("dedup_key_idx");
 };
 
+// Notifications are listed per organization, so one filed under an organization
+// the recipient can't open would never be seen.
+async function getNotificationOrganizationId(
+	videoOrganizationId: Organisation.OrganisationId,
+	recipient: {
+		id: User.UserId;
+		activeOrganizationId: Organisation.OrganisationId;
+	},
+) {
+	if (videoOrganizationId === recipient.activeOrganizationId)
+		return videoOrganizationId;
+	const organization = await findAccessibleOrganization(
+		db(),
+		recipient.id,
+		videoOrganizationId,
+	);
+	return organization?.id ?? recipient.activeOrganizationId;
+}
+
 export async function createNotification(
 	notification: CreateNotificationInput,
 ) {
 	try {
 		const [videoExists] = await db()
-			.select({ id: videos.id, ownerId: videos.ownerId })
+			.select({ id: videos.id, ownerId: videos.ownerId, orgId: videos.orgId })
 			.from(videos)
 			.where(eq(videos.id, Video.VideoId.make(notification.videoId)))
 			.limit(1);
@@ -107,7 +127,6 @@ export async function createNotification(
 		const videoResult = {
 			videoId: videoExists.id,
 			ownerId: ownerResult.id,
-			activeOrganizationId: ownerResult.activeOrganizationId,
 			preferences: ownerResult.preferences,
 		};
 
@@ -167,7 +186,10 @@ export async function createNotification(
 				.insert(notifications)
 				.values({
 					id: notificationId,
-					orgId: recipientUser.activeOrganizationId,
+					orgId: await getNotificationOrganizationId(videoExists.orgId, {
+						id: recipientId,
+						activeOrganizationId: recipientUser.activeOrganizationId,
+					}),
 					recipientId,
 					type,
 					data,
@@ -242,7 +264,11 @@ export async function createNotification(
 
 		const notificationId = nanoId();
 
-		if (!videoResult.activeOrganizationId) {
+		const orgId = await getNotificationOrganizationId(
+			videoExists.orgId,
+			ownerResult,
+		);
+		if (!orgId) {
 			console.warn(
 				`User ${videoResult.ownerId} has no active organization, skipping notification`,
 			);
@@ -253,7 +279,7 @@ export async function createNotification(
 			.insert(notifications)
 			.values({
 				id: notificationId,
-				orgId: videoResult.activeOrganizationId,
+				orgId,
 				recipientId: videoResult.ownerId,
 				type,
 				data,
@@ -402,13 +428,14 @@ export async function createAnonymousViewNotification({
 				ownerId: users.id,
 				activeOrganizationId: users.activeOrganizationId,
 				preferences: users.preferences,
+				orgId: videos.orgId,
 			})
 			.from(videos)
 			.innerJoin(users, eq(users.id, videos.ownerId))
 			.where(eq(videos.id, Video.VideoId.make(videoId)))
 			.limit(1);
 
-		if (!videoWithOwner?.activeOrganizationId) return;
+		if (!videoWithOwner) return;
 
 		const preferences = videoWithOwner.preferences as UserPreferences;
 		if (preferences?.notifications?.pauseAnonViews) return;
@@ -429,9 +456,15 @@ export async function createAnonymousViewNotification({
 		if (Number(recentNotificationCount?.count ?? 0) >= ANON_NOTIF_MAX_PER_VIDEO)
 			return;
 
+		const orgId = await getNotificationOrganizationId(videoWithOwner.orgId, {
+			id: videoWithOwner.ownerId,
+			activeOrganizationId: videoWithOwner.activeOrganizationId,
+		});
+		if (!orgId) return;
+
 		await database.insert(notifications).values({
 			id: nanoId(),
-			orgId: videoWithOwner.activeOrganizationId,
+			orgId,
 			recipientId: videoWithOwner.ownerId,
 			type: "anon_view",
 			data: { videoId, anonName, location },

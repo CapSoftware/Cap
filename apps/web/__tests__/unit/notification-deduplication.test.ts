@@ -67,8 +67,8 @@ function storeNotifications(insertError?: Error) {
 			return {
 				rows: [
 					query.includes("inner join")
-						? [params[0], "owner", "org", null]
-						: [params[0], "owner"],
+						? [params[0], "owner", "org", null, "org"]
+						: [params[0], "owner", "org"],
 				],
 			};
 		if (query.includes("from `comments`"))
@@ -151,7 +151,7 @@ describe("authored notification deduplication", () => {
 	it("still skips existing notifications without a dedup key", async () => {
 		const inserted = storeNotifications();
 		mocks.query
-			.mockResolvedValueOnce({ rows: [["video", "owner"]] })
+			.mockResolvedValueOnce({ rows: [["video", "owner", "org"]] })
 			.mockResolvedValueOnce({ rows: [["owner", "org", null]] })
 			.mockResolvedValueOnce({ rows: [["legacy-notification"]] });
 
