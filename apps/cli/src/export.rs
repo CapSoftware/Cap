@@ -149,18 +149,18 @@ pub enum CliExportSettings {
 }
 
 impl CliExportSettings {
-    async fn prepare(self, builder: ExporterBuilder) -> Result<PreparedExport, String> {
+    pub(crate) async fn prepare(self, builder: ExporterBuilder) -> Result<PreparedExport, String> {
         match self {
             Self::Mp4(settings) => builder
                 .build_for_mp4(Arc::new(AtomicBool::new(false)))
                 .await
                 .map(|base| PreparedExport::Mp4(settings, base)),
             Self::Gif(settings) => builder
-                .build()
+                .build_video_only()
                 .await
                 .map(|base| PreparedExport::Gif(settings, base)),
             Self::Mov(settings) => builder
-                .build()
+                .build_video_only()
                 .await
                 .map(|base| PreparedExport::Mov(settings, base)),
         }
@@ -206,7 +206,7 @@ impl CliExportSettings {
     }
 }
 
-enum PreparedExport {
+pub(crate) enum PreparedExport {
     Mp4(cap_export::mp4::Mp4ExportSettings, Mp4ExporterBase),
     Gif(cap_export::gif::GifExportSettings, ExporterBase),
     Mov(cap_export::mov::MovExportSettings, ExporterBase),
@@ -220,7 +220,7 @@ impl PreparedExport {
         }
     }
 
-    async fn export(
+    pub(crate) async fn export(
         self,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
@@ -1559,7 +1559,7 @@ fn emit_export_message(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2124,7 +2124,9 @@ mod tests {
         run_render_test(check_instant_frames);
     }
 
-    fn run_render_test<F: Future<Output = ()>>(test: impl FnOnce() -> F + Send + 'static) {
+    pub(crate) fn run_render_test<F: Future<Output = ()>>(
+        test: impl FnOnce() -> F + Send + 'static,
+    ) {
         std::thread::Builder::new()
             .stack_size(crate::TOKIO_WORKER_THREAD_STACK_SIZE)
             .spawn(move || {
@@ -2362,7 +2364,7 @@ mod tests {
         assert!(!project.path().join(".recovery.lock").exists());
     }
 
-    fn playable_studio_project() -> tempfile::TempDir {
+    pub(crate) fn playable_studio_project() -> tempfile::TempDir {
         let project = playable_instant_project();
         std::fs::rename(
             project.path().join("content/output.mp4"),
@@ -2517,6 +2519,39 @@ mod tests {
                 PreparedExport::Gif(_, _) | PreparedExport::Mov(_, _)
             ));
         }
+    }
+
+    #[test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    fn studio_gif_and_mov_exports_never_decode_recording_audio() {
+        run_render_test(|| async {
+            let project = playable_studio_project();
+            std::fs::write(project.path().join("mic.m4a"), b"not audio").unwrap();
+            let builder = || {
+                ExporterBase::builder(project.path().to_path_buf()).with_force_ffmpeg_decoder(true)
+            };
+            assert!(builder().build().await.is_err());
+            for format in [ExportFormat::Gif, ExportFormat::Mov] {
+                let settings = settings_from_flags(&ExportFlags {
+                    format: Some(format),
+                    fps: Some(30),
+                    resolution: Some("64x64".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+                let output = project
+                    .path()
+                    .join("render")
+                    .with_extension(settings.extension());
+                let prepared = settings
+                    .prepare(builder().with_output_path(output.clone()))
+                    .await
+                    .unwrap();
+                assert_eq!(prepared.total_frames(30), 30);
+                assert_eq!(prepared.export(|_| true).await.unwrap(), output);
+                assert!(std::fs::metadata(&output).unwrap().len() > 0);
+            }
+        });
     }
 
     #[test]

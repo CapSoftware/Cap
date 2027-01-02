@@ -1257,6 +1257,24 @@ async fn render(
     destination: &ExportDestination,
 ) -> Result<PathBuf, String> {
     tracing::info!(project = %project_path.display(), format = ?profile.format, "automation: exporting");
+    // Boxed so the exporter's large futures live on the heap, not on the
+    // stack of whichever thread polls the automation run. Type-erased too:
+    // proving the automation task `Send` through the concrete exporter
+    // futures overflows the trait solver's recursion limit (E0275).
+    let (prepared, reservation) =
+        futures_util::FutureExt::boxed(prepare_render(project_path, profile.format, destination))
+            .await?;
+    let output = futures_util::FutureExt::boxed(prepared.export(profile)).await?;
+    reservation.keep();
+    tracing::info!(output = %output.display(), "automation: export complete");
+    Ok(output)
+}
+
+async fn prepare_render(
+    project_path: &Path,
+    format: ExportFormat,
+    destination: &ExportDestination,
+) -> Result<(PreparedRender, ReservedOutput), String> {
     let mut builder = cap_export::ExporterBase::builder(project_path.to_path_buf());
     if let ExportDestination::CustomPath { dir } = destination {
         let folder = chosen_folder(dir)?;
@@ -1264,7 +1282,7 @@ async fn render(
             .await
             .map_err(|error| format!("Failed to create directory: {error}"))?;
     }
-    let reserved = match export_output_path(project_path, profile.format, destination) {
+    let reserved = match export_output_path(project_path, format, destination) {
         Some(wanted) => Some(reserve_unused_path(&wanted).await?),
         None => None,
     };
@@ -1272,14 +1290,28 @@ async fn render(
         builder = builder.with_output_path(output);
     }
     let reservation = ReservedOutput(reserved);
-    // Boxed so the exporter's large futures live on the heap, not on the
-    // stack of whichever thread polls the automation run.
-    let base = Box::pin(builder.build())
-        .await
-        .map_err(|error| format!("{error}"))?;
-    let output = Box::pin(async {
-        match profile.format {
-            ExportFormat::Mp4 => {
+    let prepared = match format {
+        ExportFormat::Mp4 => builder
+            .build_for_mp4(Arc::default())
+            .await
+            .map(PreparedRender::Mp4),
+        ExportFormat::Gif => builder.build_video_only().await.map(PreparedRender::Gif),
+        ExportFormat::Mov => builder.build_video_only().await.map(PreparedRender::Mov),
+    }
+    .map_err(|error| error.to_string())?;
+    Ok((prepared, reservation))
+}
+
+enum PreparedRender {
+    Mp4(cap_export::Mp4ExporterBase),
+    Gif(cap_export::ExporterBase),
+    Mov(cap_export::ExporterBase),
+}
+
+impl PreparedRender {
+    async fn export(self, profile: &ExportProfile) -> Result<PathBuf, String> {
+        match self {
+            Self::Mp4(base) => {
                 cap_export::mp4::Mp4ExportSettings {
                     fps: profile.fps,
                     resolution_base: profile.resolution_base,
@@ -1288,10 +1320,10 @@ async fn render(
                     force_ffmpeg_decoder: false,
                     optimize_filesize: false,
                 }
-                .export(base, |_| true)
+                .export_prepared(base, |_| true)
                 .await
             }
-            ExportFormat::Gif => {
+            Self::Gif(base) => {
                 cap_export::gif::GifExportSettings {
                     fps: profile.fps,
                     resolution_base: profile.resolution_base,
@@ -1300,7 +1332,7 @@ async fn render(
                 .export(base, |_| true)
                 .await
             }
-            ExportFormat::Mov => {
+            Self::Mov(base) => {
                 cap_export::mov::MovExportSettings {
                     fps: profile.fps,
                     resolution_base: profile.resolution_base,
@@ -1310,12 +1342,8 @@ async fn render(
                 .await
             }
         }
-    })
-    .await
-    .map_err(|error| format!("Export failed: {error}"))?;
-    reservation.keep();
-    tracing::info!(output = %output.display(), "automation: export complete");
-    Ok(output)
+        .map_err(|error| format!("Export failed: {error}"))
+    }
 }
 
 /// The name an export reserved, removed again unless the export finishes, so
