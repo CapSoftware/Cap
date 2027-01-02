@@ -130,6 +130,10 @@ impl PortableCameraBlur {
         })
     }
 
+    pub fn reset_mask_history(&mut self) {
+        self.processor.reset_mask_history();
+    }
+
     pub fn process(
         &mut self,
         image: &gpui::RenderImage,
@@ -481,6 +485,185 @@ mod tests {
             }
         }
         assert!(bgra.rgba.is_empty());
+    }
+
+    #[test]
+    fn portable_blur_mode_switch_reuse_matches_fresh_processor_bit_exact() {
+        let Some(mut reused) = deterministic_blur(true) else {
+            return;
+        };
+
+        for (dimensions, first_mode, second_mode) in [
+            (
+                (640, 360),
+                cap_camera_effects::BlurMode::Light,
+                cap_camera_effects::BlurMode::Heavy,
+            ),
+            (
+                (640, 360),
+                cap_camera_effects::BlurMode::Heavy,
+                cap_camera_effects::BlurMode::Light,
+            ),
+            (
+                (480, 360),
+                cap_camera_effects::BlurMode::Light,
+                cap_camera_effects::BlurMode::Heavy,
+            ),
+        ] {
+            let old_frame = test_frame(dimensions.0 as u32, dimensions.1 as u32, 5);
+            let frame = test_frame(dimensions.0 as u32, dimensions.1 as u32, 1);
+            reused
+                .process_with_status(&old_frame, dimensions, first_mode)
+                .expect("first blur mode processed");
+            reused.reset_mask_history();
+            let (actual, actual_status) = reused
+                .process_with_status(&frame, dimensions, second_mode)
+                .expect("switched blur mode processed on reused processor");
+
+            let Some(mut fresh) = deterministic_blur(true) else {
+                return;
+            };
+            let (expected, expected_status) = fresh
+                .process_with_status(&frame, dimensions, second_mode)
+                .expect("fresh processor blurred frame");
+
+            assert_eq!(actual_status.mode, second_mode);
+            assert_eq!(
+                actual_status.output_dimensions,
+                expected_status.output_dimensions
+            );
+            assert!(matches!(
+                actual_status.mask,
+                cap_camera_effects::BlurMaskStatus::Ready(_)
+            ));
+            assert_eq!(
+                actual.as_bytes(0),
+                expected.as_bytes(0),
+                "reused processor output differs after {first_mode:?} -> {second_mode:?} at {dimensions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn portable_blur_reset_mask_history_matches_fresh_processor_after_inflight_readback() {
+        #[cfg(not(target_os = "macos"))]
+        if std::env::var_os("CAP_GPUI_TEST_PORTABLE_BLUR").is_none() {
+            return;
+        }
+
+        let Ok(mut reused) = PortableCameraBlur::new() else {
+            return;
+        };
+        let Ok(mut fresh) = PortableCameraBlur::new() else {
+            return;
+        };
+
+        let dimensions = (640, 360);
+        let first_frame = test_frame(dimensions.0 as u32, dimensions.1 as u32, 1);
+        let second_frame = test_frame(dimensions.0 as u32, dimensions.1 as u32, 5);
+
+        reused.processor.set_inference_interval(Duration::ZERO);
+        reused
+            .process_with_status(
+                &first_frame,
+                dimensions,
+                cap_camera_effects::BlurMode::Light,
+            )
+            .expect("initial frame processed");
+        reused
+            .process_with_status(
+                &first_frame,
+                dimensions,
+                cap_camera_effects::BlurMode::Light,
+            )
+            .expect("second frame with async segmentation readback processed");
+
+        reused.processor.set_inference_interval(INFERENCE_INTERVAL);
+        reused.reset_mask_history();
+
+        let (actual, actual_status) = reused
+            .process_with_status(
+                &second_frame,
+                dimensions,
+                cap_camera_effects::BlurMode::Heavy,
+            )
+            .expect("resumed processor blurred new frame");
+        let (expected, expected_status) = fresh
+            .process_with_status(
+                &second_frame,
+                dimensions,
+                cap_camera_effects::BlurMode::Heavy,
+            )
+            .expect("fresh processor blurred new frame");
+
+        assert_eq!(actual_status.mode, cap_camera_effects::BlurMode::Heavy);
+        assert_eq!(
+            actual_status.output_dimensions,
+            expected_status.output_dimensions
+        );
+        assert!(matches!(
+            actual_status.mask,
+            cap_camera_effects::BlurMaskStatus::Ready(_)
+        ));
+        assert_eq!(
+            actual.as_bytes(0),
+            expected.as_bytes(0),
+            "reused processor output differs from fresh processor after reset_mask_history"
+        );
+    }
+
+    #[test]
+    #[ignore = "interleaved release benchmark"]
+    fn bench_portable_blur_switches_interleaved() {
+        use std::time::Instant;
+
+        const ROUNDS: usize = 15;
+        const MODE: cap_camera_effects::BlurMode = cap_camera_effects::BlurMode::Heavy;
+
+        let dimensions = (640, 360);
+        let frame = test_frame(640, 360, 5);
+        let rebuild = || {
+            let started = Instant::now();
+            let mut processor = PortableCameraBlur::new().unwrap();
+            let image = processor.process(&frame, dimensions, MODE).unwrap();
+            // Read before `processor` drops: the worker keeps the new one.
+            (started.elapsed(), image)
+        };
+        let mut reused = PortableCameraBlur::new().unwrap();
+        let mut reuse = || {
+            let started = Instant::now();
+            reused.reset_mask_history();
+            let image = reused.process(&frame, dimensions, MODE).unwrap();
+            (started.elapsed(), image)
+        };
+        rebuild();
+        reuse();
+
+        let (mut rebuilds, mut reuses) = (Vec::new(), Vec::new());
+        for round in 0..ROUNDS {
+            let (before, after) = if round % 2 == 0 {
+                let before = rebuild();
+                (before, reuse())
+            } else {
+                let after = reuse();
+                (rebuild(), after)
+            };
+            assert_eq!(before.1.as_bytes(0), after.1.as_bytes(0));
+            rebuilds.push(before.0);
+            reuses.push(after.0);
+        }
+        rebuilds.sort();
+        reuses.sort();
+        eprintln!(
+            "{} 640x360, {ROUNDS} rounds, first frame after a switch: rebuild {:?} ({:?}-{:?}), reuse {:?} ({:?}-{:?})",
+            reused.processor.segmentation_backend(),
+            rebuilds[ROUNDS / 2],
+            rebuilds[0],
+            rebuilds[ROUNDS - 1],
+            reuses[ROUNDS / 2],
+            reuses[0],
+            reuses[ROUNDS - 1],
+        );
     }
 
     #[cfg(target_os = "macos")]

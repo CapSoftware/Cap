@@ -616,6 +616,14 @@ impl BlurProcessor {
         self.last_output_status = None;
     }
 
+    pub fn segmentation_backend(&self) -> &'static str {
+        match &self.segmenter {
+            #[cfg(target_os = "macos")]
+            Segmenter::Vision(_) => "vision",
+            Segmenter::Onnx(_) => "onnx",
+        }
+    }
+
     pub fn output_generation(&self) -> u64 {
         self.output_generation
     }

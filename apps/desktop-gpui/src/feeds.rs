@@ -457,9 +457,154 @@ struct CameraPreviewWorkerConfig {
     frames: flume::Receiver<cap_recording::FFmpegVideoFrame>,
     previews: flume::Sender<crate::camera_window::CameraPreviewFrame>,
     commands: flume::Receiver<CameraWorkerCommand>,
+    settings_changed: flume::Receiver<()>,
     mirrored: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     blur: Arc<AtomicU8>,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+const BLUR_IDLE_RELEASE: Duration = Duration::from_secs(15);
+
+#[cfg(any(not(target_os = "macos"), test))]
+trait BlurProcessorReset {
+    fn reset_mask_history(&mut self);
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl BlurProcessorReset for crate::camera_blur_portable::PortableCameraBlur {
+    fn reset_mask_history(&mut self) {
+        crate::camera_blur_portable::PortableCameraBlur::reset_mask_history(self);
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+struct BlurProcessorCache<P> {
+    processor: Option<P>,
+    previous_mode: Option<cap_camera_effects::BlurMode>,
+    failed: bool,
+    idle_since: Option<Instant>,
+    needs_mask_reset: bool,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl<P> BlurProcessorCache<P> {
+    fn new() -> Self {
+        Self {
+            processor: None,
+            previous_mode: None,
+            failed: false,
+            idle_since: None,
+            needs_mask_reset: false,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.processor = None;
+        self.previous_mode = None;
+        self.failed = false;
+        self.idle_since = None;
+        self.needs_mask_reset = false;
+    }
+
+    fn expire_idle(&mut self, now: Instant) {
+        if let Some(since) = self.idle_since
+            && now.saturating_duration_since(since) >= BLUR_IDLE_RELEASE
+        {
+            self.processor = None;
+            self.idle_since = None;
+            self.needs_mask_reset = false;
+        }
+    }
+
+    /// Starts the idle release without forgetting the mode or its failure, so
+    /// hiding and showing the preview does not retry a blur that failed.
+    fn suspend(&mut self, now: Instant) {
+        if self.processor.is_some() {
+            self.idle_since.get_or_insert(now);
+            self.needs_mask_reset = true;
+        }
+        self.expire_idle(now);
+    }
+
+    fn turn_off(&mut self, now: Instant) {
+        self.previous_mode = None;
+        self.failed = false;
+        self.suspend(now);
+    }
+
+    fn settings_changed(&mut self, active: bool, requested_blur: u8, now: Instant) {
+        self.expire_idle(now);
+        if requested_blur == 0 {
+            self.turn_off(now);
+        } else if !active {
+            self.suspend(now);
+        } else {
+            self.idle_since = None;
+        }
+    }
+
+    fn idle_timeout(&self, now: Instant) -> Option<Duration> {
+        self.processor.as_ref()?;
+        let since = self.idle_since?;
+        Some(BLUR_IDLE_RELEASE.saturating_sub(now.saturating_duration_since(since)))
+    }
+
+    fn prepare(
+        &mut self,
+        requested_blur: u8,
+        now: Instant,
+        allowed: bool,
+    ) -> Option<cap_camera_effects::BlurMode>
+    where
+        P: BlurProcessorReset,
+    {
+        let requested_mode = match requested_blur {
+            1 => Some(cap_camera_effects::BlurMode::Light),
+            2 => Some(cap_camera_effects::BlurMode::Heavy),
+            _ => None,
+        };
+        let Some(mode) = requested_mode else {
+            self.turn_off(now);
+            return None;
+        };
+        self.expire_idle(now);
+
+        if self.previous_mode != Some(mode) {
+            self.failed = false;
+            self.previous_mode = Some(mode);
+            // The first switched frame must not reuse a mask of an older one.
+            self.needs_mask_reset = true;
+        }
+        self.idle_since = None;
+
+        if !allowed || self.failed {
+            return None;
+        }
+        if std::mem::take(&mut self.needs_mask_reset)
+            && let Some(processor) = self.processor.as_mut()
+        {
+            processor.reset_mask_history();
+        }
+        Some(mode)
+    }
+
+    fn processor_mut(&mut self) -> Option<&mut P> {
+        self.processor.as_mut()
+    }
+
+    fn set_processor(&mut self, processor: P) {
+        self.processor = Some(processor);
+        self.idle_since = None;
+        self.needs_mask_reset = false;
+    }
+
+    fn mark_failed(&mut self) {
+        self.processor = None;
+        self.failed = true;
+        self.idle_since = None;
+        self.needs_mask_reset = false;
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -468,14 +613,14 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         frames: frame_rx,
         previews: preview_tx,
         commands: reset_rx,
+        settings_changed: settings_rx,
         mirrored,
         active,
         blur,
     } = config;
     let mut scaler = None;
-    let mut processor = None;
-    let mut previous_blur = 0;
-    let mut blur_failed = false;
+    let mut blur_cache =
+        BlurProcessorCache::<crate::camera_blur_portable::PortableCameraBlur>::new();
     #[cfg(target_os = "linux")]
     let mut recording: Option<RecordingCameraWorker> = None;
     loop {
@@ -486,13 +631,14 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         {
             recording = None;
             scaler = None;
-            processor = None;
-            previous_blur = 0;
-            blur_failed = false;
+            blur_cache.clear();
         }
+        let now = Instant::now();
+        blur_cache.expire_idle(now);
         enum Event {
             Frame(Result<cap_recording::FFmpegVideoFrame, flume::RecvError>),
             Command(Result<CameraWorkerCommand, flume::RecvError>),
+            SettingsChanged(Result<(), flume::RecvError>),
         }
         let input = &frame_rx;
         #[cfg(target_os = "linux")]
@@ -501,15 +647,21 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
             .map_or(input, |recording| &recording.frames);
         let selector = flume::Selector::new()
             .recv(input, Event::Frame)
-            .recv(&reset_rx, Event::Command);
+            .recv(&reset_rx, Event::Command)
+            .recv(&settings_rx, Event::SettingsChanged);
+        let idle_timeout = blur_cache.idle_timeout(now);
         #[cfg(target_os = "linux")]
-        let poll_cancellation = recording.is_some();
-        #[cfg(not(target_os = "linux"))]
-        let poll_cancellation = false;
-        let event = if poll_cancellation {
-            selector.wait_timeout(Duration::from_millis(50)).ok()
+        let wait_timeout = if recording.is_some() {
+            let poll = Duration::from_millis(50);
+            Some(idle_timeout.map_or(poll, |idle| idle.min(poll)))
         } else {
-            Some(selector.wait())
+            idle_timeout
+        };
+        #[cfg(not(target_os = "linux"))]
+        let wait_timeout = idle_timeout;
+        let event = match wait_timeout {
+            Some(timeout) => selector.wait_timeout(timeout).ok(),
+            None => Some(selector.wait()),
         };
         let mut frame = match event {
             Some(Event::Frame(Ok(frame))) => frame,
@@ -535,18 +687,32 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
                     }
                 }
                 scaler = None;
-                processor = None;
-                previous_blur = 0;
-                blur_failed = false;
+                blur_cache.clear();
                 continue;
             }
-            Some(Event::Frame(Err(_)) | Event::Command(Err(_))) => break,
+            // A stalled camera may send no frame that would notice the change.
+            Some(Event::SettingsChanged(Ok(()))) => {
+                #[cfg(target_os = "linux")]
+                if recording.is_some() {
+                    continue;
+                }
+                blur_cache.settings_changed(
+                    active.load(Ordering::Acquire),
+                    blur.load(Ordering::Relaxed),
+                    Instant::now(),
+                );
+                continue;
+            }
+            Some(
+                Event::Frame(Err(_)) | Event::Command(Err(_)) | Event::SettingsChanged(Err(_)),
+            ) => break,
             None => continue,
         };
         let processing_active = active.load(Ordering::Acquire);
         #[cfg(target_os = "linux")]
         let processing_active = processing_active || recording.is_some();
         if !processing_active {
+            blur_cache.suspend(Instant::now());
             continue;
         }
         while let Ok(newer) = input.try_recv() {
@@ -573,17 +739,11 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         } else {
             (requested_blur, requested_mirror)
         };
-        if requested_blur != previous_blur {
-            processor = None;
-            blur_failed = false;
-            previous_blur = requested_blur;
-        }
-        let blur_mode = match requested_blur {
-            1 => Some(cap_camera_effects::BlurMode::Light),
-            2 => Some(cap_camera_effects::BlurMode::Heavy),
-            _ => None,
-        }
-        .filter(|_| !blur_failed && crate::camera_blur_portable::blur_allowed());
+        let blur_mode = blur_cache.prepare(
+            requested_blur,
+            Instant::now(),
+            crate::camera_blur_portable::blur_allowed(),
+        );
         #[cfg(target_os = "linux")]
         if requested_blur != 0
             && blur_mode.is_none()
@@ -626,18 +786,16 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         let mut applied_mask = None;
         #[cfg(target_os = "linux")]
         let mut effects_ready = requested_blur == 0;
-        if let Some(mode) = blur_mode
-            && !blur_failed
-        {
-            if processor.is_none() {
+        if let Some(mode) = blur_mode {
+            if blur_cache.processor_mut().is_none() {
                 match crate::camera_blur_portable::PortableCameraBlur::new() {
                     Ok(worker) => {
                         tracing::info!("camera blur preview initialized");
-                        processor = Some(worker);
+                        blur_cache.set_processor(worker);
                     }
                     Err(error) => {
                         tracing::warn!("camera blur preview unavailable: {error:#}");
-                        blur_failed = true;
+                        blur_cache.mark_failed();
                         #[cfg(target_os = "linux")]
                         if let Some(recording) = &recording {
                             recording.publisher.fail(format!(
@@ -647,7 +805,7 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
                     }
                 }
             }
-            if let Some(worker) = processor.as_mut() {
+            if let Some(worker) = blur_cache.processor_mut() {
                 #[cfg(target_os = "linux")]
                 let require_verified_output = recording.is_some();
                 #[cfg(not(target_os = "linux"))]
@@ -692,8 +850,7 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
                     }
                     Err(error) => {
                         tracing::warn!("camera blur preview stopped: {error:#}");
-                        processor = None;
-                        blur_failed = true;
+                        blur_cache.mark_failed();
                         #[cfg(target_os = "linux")]
                         if let Some(recording) = &recording {
                             recording
@@ -776,6 +933,8 @@ pub struct Feeds {
     camera_preview_blur: Arc<AtomicU8>,
     #[cfg(not(target_os = "macos"))]
     camera_preview_reset: Option<flume::Sender<CameraWorkerCommand>>,
+    #[cfg(not(target_os = "macos"))]
+    camera_preview_settings_changed: Option<flume::Sender<()>>,
     camera_input_epoch: Arc<AtomicU64>,
     #[cfg(target_os = "linux")]
     camera_recording_active: Arc<AtomicBool>,
@@ -869,6 +1028,8 @@ impl Feeds {
             camera_preview_blur: Arc::new(AtomicU8::new(0)),
             #[cfg(not(target_os = "macos"))]
             camera_preview_reset: None,
+            #[cfg(not(target_os = "macos"))]
+            camera_preview_settings_changed: None,
             camera_input_epoch: Arc::new(AtomicU64::new(0)),
             #[cfg(target_os = "linux")]
             camera_recording_active: Arc::new(AtomicBool::new(false)),
@@ -952,22 +1113,34 @@ impl Feeds {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn set_camera_preview_rendering(&self, enabled: bool) -> bool {
-        self.camera_preview_active.swap(enabled, Ordering::AcqRel)
+        let previous = self.camera_preview_active.swap(enabled, Ordering::AcqRel);
+        if previous != enabled {
+            self.notify_camera_preview_settings();
+        }
+        previous
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn notify_camera_preview_settings(&self) {
+        // A full channel already holds a wake-up that will read the new values.
+        if let Some(changed) = &self.camera_preview_settings_changed {
+            let _ = changed.try_send(());
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
     pub fn set_camera_preview_state(&self, mirrored: bool, blur: crate::store::BlurMode) {
         self.camera_preview_mirrored
             .store(mirrored, Ordering::Relaxed);
-        self.camera_preview_blur.store(
-            match blur {
-                crate::store::BlurMode::Off => 0,
-                crate::store::BlurMode::Light => 1,
-                crate::store::BlurMode::Heavy => 2,
-                crate::store::BlurMode::Remove => 0,
-            },
-            Ordering::Relaxed,
-        );
+        let blur = match blur {
+            crate::store::BlurMode::Off => 0,
+            crate::store::BlurMode::Light => 1,
+            crate::store::BlurMode::Heavy => 2,
+            crate::store::BlurMode::Remove => 0,
+        };
+        if self.camera_preview_blur.swap(blur, Ordering::Relaxed) != blur {
+            self.notify_camera_preview_settings();
+        }
     }
 
     /// Select (or deselect) the camera. Opens/closes the preview window and
@@ -1546,6 +1719,8 @@ impl Feeds {
             let (preview_tx, preview_rx) = flume::bounded(2);
             let (reset_tx, reset_rx) = flume::bounded(4);
             self.camera_preview_reset = Some(reset_tx);
+            let (settings_tx, settings_rx) = flume::bounded(1);
+            self.camera_preview_settings_changed = Some(settings_tx);
             let mirrored = self.camera_preview_mirrored.clone();
             let active = self.camera_preview_active.clone();
             let blur = self.camera_preview_blur.clone();
@@ -1557,6 +1732,7 @@ impl Feeds {
                         frames: frame_rx,
                         previews: preview_tx,
                         commands: reset_rx,
+                        settings_changed: settings_rx,
                         mirrored,
                         active,
                         blur,
@@ -2514,6 +2690,218 @@ mod tests {
         let (_, recapped) =
             camera_preview_image(&frame, &mut scaler, false, Some((16, 16))).unwrap();
         assert_eq!(recapped, (16, 8));
+    }
+
+    #[test]
+    fn blur_processor_cache_reuses_across_mode_switches_and_releases_after_idle_ttl() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct FakeProcessor {
+            id: usize,
+            resets: usize,
+            drops: Arc<AtomicUsize>,
+        }
+
+        impl BlurProcessorReset for FakeProcessor {
+            fn reset_mask_history(&mut self) {
+                self.resets += 1;
+            }
+        }
+
+        impl Drop for FakeProcessor {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut next_id = 0usize;
+        let mut build = || {
+            next_id += 1;
+            FakeProcessor {
+                id: next_id,
+                resets: 0,
+                drops: drops.clone(),
+            }
+        };
+
+        let t0 = Instant::now();
+        let mut cache = BlurProcessorCache::<FakeProcessor>::new();
+
+        assert_eq!(cache.prepare(0, t0, true), None);
+        assert!(cache.processor_mut().is_none());
+        assert_eq!(cache.idle_timeout(t0), None);
+
+        assert_eq!(
+            cache.prepare(1, t0 + Duration::from_millis(10), true),
+            Some(cap_camera_effects::BlurMode::Light)
+        );
+        cache.set_processor(build());
+        assert_eq!(cache.processor_mut().unwrap().id, 1);
+        assert_eq!(cache.processor_mut().unwrap().resets, 0);
+
+        assert_eq!(
+            cache.prepare(2, t0 + Duration::from_millis(20), true),
+            Some(cap_camera_effects::BlurMode::Heavy)
+        );
+        assert_eq!(cache.processor_mut().unwrap().id, 1);
+        assert_eq!(cache.processor_mut().unwrap().resets, 1);
+
+        assert_eq!(
+            cache.prepare(1, t0 + Duration::from_millis(30), true),
+            Some(cap_camera_effects::BlurMode::Light)
+        );
+        assert_eq!(cache.processor_mut().unwrap().id, 1);
+        assert_eq!(cache.processor_mut().unwrap().resets, 2);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+
+        let off_at = t0 + Duration::from_millis(40);
+        assert_eq!(cache.prepare(0, off_at, true), None);
+        assert_eq!(cache.processor_mut().unwrap().id, 1);
+        assert_eq!(cache.idle_timeout(off_at), Some(BLUR_IDLE_RELEASE));
+
+        let quick_resume = off_at + Duration::from_millis(50);
+        cache.expire_idle(quick_resume);
+        assert_eq!(
+            cache.idle_timeout(quick_resume),
+            Some(BLUR_IDLE_RELEASE.saturating_sub(Duration::from_millis(50)))
+        );
+        assert_eq!(
+            cache.prepare(2, quick_resume, true),
+            Some(cap_camera_effects::BlurMode::Heavy)
+        );
+        assert_eq!(cache.processor_mut().unwrap().id, 1);
+        assert_eq!(cache.processor_mut().unwrap().resets, 3);
+        assert_eq!(cache.idle_timeout(quick_resume), None);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+
+        let off_again = quick_resume + Duration::from_millis(100);
+        assert_eq!(cache.prepare(0, off_again, true), None);
+        let just_before_ttl =
+            off_again + BLUR_IDLE_RELEASE.saturating_sub(Duration::from_millis(1));
+        assert_eq!(cache.prepare(0, just_before_ttl, true), None);
+        assert!(cache.processor_mut().is_some());
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+
+        let at_ttl = off_again + BLUR_IDLE_RELEASE;
+        assert_eq!(cache.prepare(0, at_ttl, true), None);
+        assert!(cache.processor_mut().is_none());
+        assert_eq!(cache.idle_timeout(at_ttl), None);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+
+        assert_eq!(
+            cache.prepare(1, at_ttl + Duration::from_secs(1), true),
+            Some(cap_camera_effects::BlurMode::Light)
+        );
+        assert!(cache.processor_mut().is_none());
+        cache.set_processor(build());
+        assert_eq!(cache.processor_mut().unwrap().id, 2);
+
+        let fail_at = at_ttl + Duration::from_secs(2);
+        cache.mark_failed();
+        assert!(cache.processor_mut().is_none());
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
+        assert_eq!(cache.prepare(1, fail_at, true), None);
+        assert_eq!(
+            cache.prepare(2, fail_at + Duration::from_millis(10), true),
+            Some(cap_camera_effects::BlurMode::Heavy)
+        );
+        cache.set_processor(build());
+        assert_eq!(cache.processor_mut().unwrap().id, 3);
+
+        cache.clear();
+        assert!(cache.processor_mut().is_none());
+        assert_eq!(cache.idle_timeout(fail_at + Duration::from_secs(1)), None);
+        assert_eq!(drops.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn blur_processor_cache_expires_idle_without_frames_and_respects_disallowed() {
+        struct NoopProcessor;
+        impl BlurProcessorReset for NoopProcessor {
+            fn reset_mask_history(&mut self) {}
+        }
+
+        let t0 = Instant::now();
+        let mut cache = BlurProcessorCache::<NoopProcessor>::new();
+
+        assert_eq!(cache.prepare(1, t0, false), None);
+        assert_eq!(
+            cache.prepare(2, t0 + Duration::from_millis(10), false),
+            None
+        );
+
+        assert_eq!(
+            cache.prepare(1, t0 + Duration::from_millis(20), true),
+            Some(cap_camera_effects::BlurMode::Light)
+        );
+        cache.set_processor(NoopProcessor);
+        let off_at = t0 + Duration::from_millis(30);
+        assert_eq!(cache.prepare(0, off_at, true), None);
+        cache.expire_idle(off_at + BLUR_IDLE_RELEASE);
+        assert!(cache.processor_mut().is_none());
+        assert_eq!(cache.idle_timeout(off_at + BLUR_IDLE_RELEASE), None);
+    }
+
+    #[test]
+    fn settings_changes_drive_the_idle_release_and_only_off_forgets_a_failure() {
+        struct CountingProcessor(usize);
+        impl BlurProcessorReset for CountingProcessor {
+            fn reset_mask_history(&mut self) {
+                self.0 += 1;
+            }
+        }
+
+        let t0 = Instant::now();
+        let mut cache = BlurProcessorCache::<CountingProcessor>::new();
+        let light = Some(cap_camera_effects::BlurMode::Light);
+
+        assert_eq!(cache.prepare(1, t0, true), light);
+        cache.mark_failed();
+        cache.settings_changed(false, 1, t0);
+        assert_eq!(cache.prepare(1, t0, true), None);
+        cache.settings_changed(false, 0, t0);
+        cache.settings_changed(false, 1, t0);
+        assert_eq!(cache.prepare(1, t0, true), light);
+
+        assert!(cache.prepare(2, t0, true).is_some());
+        cache.set_processor(CountingProcessor(0));
+        cache.settings_changed(false, 2, t0);
+        let later = t0 + Duration::from_secs(5);
+        cache.settings_changed(false, 2, later);
+        assert_eq!(
+            cache.idle_timeout(later),
+            Some(BLUR_IDLE_RELEASE.saturating_sub(Duration::from_secs(5)))
+        );
+        assert!(cache.prepare(2, later, true).is_some());
+        assert_eq!(cache.processor_mut().unwrap().0, 1);
+        assert_eq!(cache.idle_timeout(later), None);
+
+        cache.settings_changed(true, 2, later);
+        assert_eq!(cache.idle_timeout(later), None);
+        cache.settings_changed(true, 0, later);
+        assert_eq!(cache.idle_timeout(later), Some(BLUR_IDLE_RELEASE));
+        cache.settings_changed(true, 2, later);
+        assert_eq!(cache.idle_timeout(later), None);
+        assert!(cache.prepare(2, later, true).is_some());
+        assert_eq!(cache.processor_mut().unwrap().0, 2);
+        cache.settings_changed(true, 0, later);
+        cache.expire_idle(later + BLUR_IDLE_RELEASE);
+        assert!(cache.processor_mut().is_none());
+
+        for resume_with_frame in [false, true] {
+            assert!(cache.prepare(2, later, true).is_some());
+            cache.set_processor(CountingProcessor(0));
+            cache.settings_changed(true, 0, later);
+            let late = later + BLUR_IDLE_RELEASE;
+            if resume_with_frame {
+                assert!(cache.prepare(2, late, true).is_some());
+            } else {
+                cache.settings_changed(true, 2, late);
+            }
+            assert!(cache.processor_mut().is_none());
+            assert_eq!(cache.idle_timeout(late), None);
+        }
     }
 }
 
