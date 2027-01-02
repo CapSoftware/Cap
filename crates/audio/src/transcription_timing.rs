@@ -48,6 +48,61 @@ pub fn assemble_transcription_audio(
     Ok(output)
 }
 
+fn clipped_samples(
+    source: &TranscriptionAudioSource,
+    sample_rate: u32,
+    frames: usize,
+) -> Result<(usize, &[f32]), String> {
+    let offset = offset_samples(source.offset_secs, sample_rate)? as i128;
+    let source_frames = source.samples.len() / source.channels;
+    let first = (-offset).clamp(0, frames as i128) as usize;
+    let end = (source_frames as i128 - offset).clamp(0, frames as i128) as usize;
+    if first == end {
+        return Ok((first, &[]));
+    }
+    let start = (first as i128 + offset) as usize * source.channels;
+    Ok((
+        first,
+        &source.samples[start..start + (end - first) * source.channels],
+    ))
+}
+
+fn downmix<const N: usize>(frame: &[f32; N]) -> f32 {
+    // The original zero-filled accumulator turns a lone -0.0 into +0.0.
+    if N == 1 {
+        0.0 + frame[0]
+    } else {
+        0.0 + (frame[0] + frame[1]) / 2.0
+    }
+}
+
+fn append_tracks<const A: usize, const B: usize>(
+    output: &mut Vec<f32>,
+    frames: usize,
+    (a, left): (usize, &[f32]),
+    (b, right): (usize, &[f32]),
+) {
+    let left = left.as_chunks::<A>().0;
+    let right = right.as_chunks::<B>().0;
+    let start = output.len();
+    let (prefix_a, left) = left.split_at(b.saturating_sub(a).min(left.len()));
+    let (prefix_b, right) = right.split_at(a.saturating_sub(b).min(right.len()));
+    output.resize(start + a.min(b), 0.0);
+    output.extend(prefix_a.iter().map(downmix));
+    output.extend(prefix_b.iter().map(downmix));
+    output.resize(start + a.max(b), 0.0);
+    let overlap = left.len().min(right.len());
+    output.extend(
+        left[..overlap]
+            .iter()
+            .zip(&right[..overlap])
+            .map(|(l, r)| (downmix(l) + downmix(r)) / 2.0),
+    );
+    output.extend(left[overlap..].iter().map(downmix));
+    output.extend(right[overlap..].iter().map(downmix));
+    output.resize(start + frames, 0.0);
+}
+
 pub fn append_transcription_audio(
     output: &mut Vec<f32>,
     take: &TranscriptionAudioTake,
@@ -71,6 +126,26 @@ pub fn append_transcription_audio(
     output
         .try_reserve_exact(frames)
         .map_err(|_| "Transcription audio is too large".to_string())?;
+    if let [first, rest @ ..] = take.sources.as_slice()
+        && rest.len() <= 1
+        && take.sources.iter().all(|s| s.channels <= 2)
+    {
+        let left = clipped_samples(first, sample_rate, frames)?;
+        let (channels, right) = match rest.first() {
+            Some(second) => (
+                second.channels,
+                clipped_samples(second, sample_rate, frames)?,
+            ),
+            None => (1, (0, &[][..])),
+        };
+        match (first.channels, channels) {
+            (1, 1) => append_tracks::<1, 1>(output, frames, left, right),
+            (1, 2) => append_tracks::<1, 2>(output, frames, left, right),
+            (2, 1) => append_tracks::<2, 1>(output, frames, left, right),
+            _ => append_tracks::<2, 2>(output, frames, left, right),
+        }
+        return Ok(());
+    }
     let mut boundaries = Vec::new();
     boundaries
         .try_reserve_exact(take.sources.len() * 2)
@@ -80,17 +155,13 @@ pub fn append_transcription_audio(
     let sums = &mut output[start..];
 
     for source in &take.sources {
-        let offset = offset_samples(source.offset_secs, sample_rate)?;
-        let source_frames = source.samples.len() / source.channels;
-        let first = (-(offset as i128)).clamp(0, frames as i128) as usize;
-        let end = (source_frames as i128 - offset as i128).clamp(0, frames as i128) as usize;
-        if first == end {
+        let (first, samples) = clipped_samples(source, sample_rate, frames)?;
+        if samples.is_empty() {
             continue;
         }
+        let end = first + samples.len() / source.channels;
         boundaries.push((first, true));
         boundaries.push((end, false));
-        let source_start = (first as i128 + offset as i128) as usize;
-        let samples = &source.samples[source_start * source.channels..];
         let output = &mut sums[first..end];
         match source.channels {
             1 => {
@@ -358,6 +429,29 @@ mod tests {
             append_transcription_audio(&mut output, &take, 48_000).unwrap();
             assert_eq!(bits(&output[..3]), bits(&[0.5, -0.5, -0.0]));
             assert_eq!(bits(&output[3..]), bits(&reference(&take, 48_000)));
+        }
+    }
+
+    #[test]
+    fn paired_tracks_match_per_sample_mixing_across_clipped_and_disjoint_ranges() {
+        for first in [1, 2] {
+            for second in [1, 2] {
+                for a in [-3.0, -1.0, 0.0, 0.25, 3.0] {
+                    for b in [-2.0, -0.5, 0.0, 0.75, 2.0] {
+                        let take = take(
+                            2.5,
+                            vec![
+                                source(vec![-0.0, 0.5, -0.25, 0.75, 1.0, -0.5], first, a),
+                                source(vec![0.25, -0.5, 0.125, 1.0], second, b),
+                            ],
+                        );
+                        let mut output = vec![-0.0];
+                        append_transcription_audio(&mut output, &take, 4).unwrap();
+                        assert_eq!(output[0].to_bits(), (-0.0_f32).to_bits());
+                        assert_eq!(bits(&output[1..]), bits(&reference(&take, 4)));
+                    }
+                }
+            }
         }
     }
 
