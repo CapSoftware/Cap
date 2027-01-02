@@ -124,6 +124,18 @@ fn grain_seed_time(motion_z: f32, motion_w: f32, time: f32) -> u32 {
 }
 
 impl AnimatedGradientUniforms {
+    fn same_surface(&self, other: &Self) -> bool {
+        self.stops == other.stops
+            && self.flow[2..4] == other.flow[2..4]
+            && self.lighting == other.lighting
+            && self.flow_basis == other.flow_basis
+            && self.surface_extra[0] == other.surface_extra[0]
+            && self.surface_extra[3] == other.surface_extra[3]
+            && self.grain_hash[1..3] == other.grain_hash[1..3]
+            && self.wave_ab == other.wave_ab
+            && self.phase_amp == other.phase_amp
+    }
+
     fn build(
         config: &AnimatedGradientConfig,
         output: (u32, u32),
@@ -460,9 +472,11 @@ impl AnimatedGradientLayer {
         uniforms.dither[1] =
             dither_cell(self.config.dither_size.clamp(1.0, 8.0), project.output_size);
         if uniforms != self.uniforms {
+            if !self.uniforms.same_surface(&uniforms) {
+                self.surface_dirty = true;
+            }
             queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniforms));
             self.uniforms = uniforms;
-            self.surface_dirty = true;
         }
         let size = surface_size(project.output_size);
         if self.surface_size != size {
@@ -792,6 +806,128 @@ mod tests {
                 background_pixels(&mut layer, &constants, legacy, 900, 30, (320, 180)).await
             );
         }
+    }
+
+    #[test]
+    fn composite_only_uniform_changes_keep_surface_clean() {
+        let base_config = AnimatedGradientConfig::default().normalized();
+        let base = AnimatedGradientUniforms::new(&base_config, (1920, 1080), 0.0);
+
+        let composite_variants = [
+            AnimatedGradientConfig {
+                exposure: base_config.exposure + 25.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                contrast: base_config.contrast + 20.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                vibrance: base_config.vibrance - 30.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                grain_amount: base_config.grain_amount + 15.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                grain_size: base_config.grain_size + 1.5,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                style: cap_project::AnimatedGradientStyle::Smooth,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                dither_size: base_config.dither_size + 2.0,
+                ..base_config.clone()
+            },
+        ];
+
+        for variant in composite_variants {
+            let next = AnimatedGradientUniforms::new(&variant.normalized(), (1920, 1080), 0.0);
+            assert_ne!(base, next);
+            assert!(base.same_surface(&next));
+        }
+
+        let speed_only = AnimatedGradientConfig {
+            motion_speed: base_config.motion_speed + 25.0,
+            ..base_config.clone()
+        };
+        assert_eq!(
+            base,
+            AnimatedGradientUniforms::new(&speed_only.normalized(), (1920, 1080), 0.0)
+        );
+
+        for output in [(1280, 720), (3840, 2160)] {
+            let next = AnimatedGradientUniforms::new(&base_config, output, 0.0);
+            assert_ne!(base, next);
+            assert!(base.same_surface(&next));
+        }
+    }
+
+    #[test]
+    fn surface_input_changes_require_surface_rerender() {
+        let base_config = AnimatedGradientConfig::default().normalized();
+        let base = AnimatedGradientUniforms::new(&base_config, (1920, 1080), 1.0);
+
+        let mut recolored = base_config.clone();
+        recolored.color_stops[0].color = [255, 0, 128];
+        let surface_variants = [
+            recolored,
+            AnimatedGradientConfig {
+                direction: base_config.direction + 15.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                flow_scale: base_config.flow_scale + 0.5,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                flow_strength: base_config.flow_strength + 10.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                curvature: base_config.curvature + 10.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                relief: base_config.relief + 10.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                light: base_config.light + 10.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                shade: base_config.shade + 10.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                ripples: base_config.ripples - 10.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                detail: 3.0,
+                ..base_config.clone()
+            },
+            AnimatedGradientConfig {
+                seed: base_config.seed.wrapping_add(1),
+                ..base_config.clone()
+            },
+        ];
+
+        for variant in surface_variants {
+            let next = AnimatedGradientUniforms::new(&variant.normalized(), (1920, 1080), 1.0);
+            assert_ne!(base, next);
+            assert!(!base.same_surface(&next));
+        }
+
+        let rotated_aspect = AnimatedGradientUniforms::new(&base_config, (1080, 1920), 1.0);
+        assert!(!base.same_surface(&rotated_aspect));
+
+        let advanced_time = AnimatedGradientUniforms::new(&base_config, (1920, 1080), 1.5);
+        assert!(!base.same_surface(&advanced_time));
     }
 
     #[test]
