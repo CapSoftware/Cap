@@ -586,36 +586,36 @@ impl PrecomputedCursorTimeline {
             &hover_changes
         };
         let prepare = |cursor: &CursorEvents, hover_changes_ms: &[f64]| {
-            let filtered_moves = filter_cursor_shake(&cursor.moves);
-            let prepared_moves = decimate_cursor_moves(filtered_moves.as_ref());
             if anchors.follow == cap_project::CursorFollow::Trailing {
                 // Every recorded sample: the trailing spring steps every 1 ms and
                 // holds across gaps itself, and a drag must meet each sample.
-                trailing::build_trailing_timeline(
+                return trailing::build_trailing_timeline(
                     cursor,
                     &cursor.moves,
                     smoothing_config,
                     anchors.interaction,
                     if anchors.hover { hover_changes_ms } else { &[] },
-                )
-            } else if anchors.interaction {
-                let with_drag_samples = keep_drag_samples(&cursor.moves, &cursor.clicks);
+                );
+            }
+            let filtered;
+            let prepared = if anchors.interaction
+                && let Some(moves) = keep_drag_samples(&cursor.moves, &cursor.clicks)
+            {
+                Cow::Owned(moves)
+            } else {
+                filtered = filter_cursor_shake(&cursor.moves);
+                decimate_cursor_moves(&filtered)
+            };
+            if anchors.interaction {
                 build_anchored_timeline(
                     cursor,
-                    with_drag_samples
-                        .as_deref()
-                        .unwrap_or(prepared_moves.as_ref()),
+                    &prepared,
                     smoothing_config,
                     click_spring,
                     if anchors.hover { hover_changes_ms } else { &[] },
                 )
             } else {
-                build_smoothed_timeline(
-                    cursor,
-                    prepared_moves.as_ref(),
-                    smoothing_config,
-                    click_spring,
-                )
+                build_smoothed_timeline(cursor, &prepared, smoothing_config, click_spring)
             }
         };
         let (built, visible_spans) = if event_order.visibility_breaks {
@@ -1671,101 +1671,63 @@ fn interpolate_timeline(
     })
 }
 
-fn filter_cursor_shake<'a>(moves: &'a [CursorMoveEvent]) -> Cow<'a, [CursorMoveEvent]> {
+fn retain_cursor_moves(
+    moves: &[CursorMoveEvent],
+    keep: impl Fn(&CursorMoveEvent, &CursorMoveEvent, &CursorMoveEvent) -> bool,
+) -> Cow<'_, [CursorMoveEvent]> {
     if moves.len() < 3 {
         return Cow::Borrowed(moves);
     }
-
-    let mut filtered = Vec::with_capacity(moves.len());
-    filtered.push(moves[0].clone());
-
-    let mut i = 1;
-    while i < moves.len() - 1 {
-        let prev = filtered.last().unwrap();
-        let curr = &moves[i];
-        let next = &moves[i + 1];
-
-        if curr.cursor_id != prev.cursor_id || curr.cursor_id != next.cursor_id {
-            filtered.push(curr.clone());
-            i += 1;
-            continue;
+    let mut previous = &moves[0];
+    let mut filtered: Option<Vec<CursorMoveEvent>> = None;
+    for (index, pair) in moves[1..].windows(2).enumerate() {
+        let (current, next) = (&pair[0], &pair[1]);
+        if keep(previous, current, next) {
+            previous = current;
+            if let Some(filtered) = &mut filtered {
+                filtered.push(current.clone());
+            }
+        } else if filtered.is_none() {
+            let mut prefix = Vec::with_capacity(moves.len());
+            prefix.extend_from_slice(&moves[..=index]);
+            filtered = Some(prefix);
         }
-
-        let time_window = next.time_ms - prev.time_ms;
-        if time_window > SHAKE_DETECTION_WINDOW_MS {
-            filtered.push(curr.clone());
-            i += 1;
-            continue;
+    }
+    match filtered {
+        Some(mut events) => {
+            events.push(moves.last().unwrap().clone());
+            Cow::Owned(events)
         }
-
-        let dir_to_curr = (curr.x - prev.x, curr.y - prev.y);
-        let dir_to_next = (next.x - curr.x, next.y - curr.y);
-
-        let dot = dir_to_curr.0 * dir_to_next.0 + dir_to_curr.1 * dir_to_next.1;
-        let is_reversal = dot < 0.0;
-
-        let displacement_curr = (dir_to_curr.0.powi(2) + dir_to_curr.1.powi(2)).sqrt();
-        let displacement_next = (dir_to_next.0.powi(2) + dir_to_next.1.powi(2)).sqrt();
-        let is_small_movement =
-            displacement_curr < SHAKE_THRESHOLD_UV && displacement_next < SHAKE_THRESHOLD_UV;
-
-        if is_reversal && is_small_movement {
-            i += 1;
-            continue;
-        }
-
-        filtered.push(curr.clone());
-        i += 1;
+        None => Cow::Borrowed(moves),
     }
-
-    if moves.len() > 1 {
-        filtered.push(moves.last().unwrap().clone());
-    }
-
-    if filtered.len() == moves.len() {
-        return Cow::Borrowed(moves);
-    }
-
-    Cow::Owned(filtered)
 }
 
-fn decimate_cursor_moves<'a>(moves: &'a [CursorMoveEvent]) -> Cow<'a, [CursorMoveEvent]> {
-    if moves.len() < 2 {
-        return Cow::Borrowed(moves);
-    }
+fn filter_cursor_shake(moves: &[CursorMoveEvent]) -> Cow<'_, [CursorMoveEvent]> {
+    retain_cursor_moves(moves, |prev, curr, next| {
+        if curr.cursor_id != prev.cursor_id
+            || curr.cursor_id != next.cursor_id
+            || next.time_ms - prev.time_ms > SHAKE_DETECTION_WINDOW_MS
+        {
+            return true;
+        }
+        let a = (curr.x - prev.x, curr.y - prev.y);
+        let b = (next.x - curr.x, next.y - curr.y);
+        let reversal = a.0 * b.0 + a.1 * b.1 < 0.0;
+        !(reversal
+            && (a.0.powi(2) + a.1.powi(2)).sqrt() < SHAKE_THRESHOLD_UV
+            && (b.0.powi(2) + b.1.powi(2)).sqrt() < SHAKE_THRESHOLD_UV)
+    })
+}
 
+fn decimate_cursor_moves(moves: &[CursorMoveEvent]) -> Cow<'_, [CursorMoveEvent]> {
     let frame_ms = (1000.0 / DECIMATE_FPS).floor();
-
-    let mut out = Vec::with_capacity(moves.len());
-    out.push(moves[0].clone());
-
-    for i in 1..moves.len() {
-        let curr = &moves[i];
-        let last_kept = out.last().unwrap();
-        if curr.cursor_id != last_kept.cursor_id {
-            out.push(curr.clone());
-            continue;
-        }
-        if i + 1 >= moves.len() {
-            out.push(curr.clone());
-            break;
-        }
-        let next = &moves[i + 1];
-        let quick_succ = next.time_ms - last_kept.time_ms < frame_ms;
-        let dx = curr.x - last_kept.x;
-        let dy = curr.y - last_kept.y;
-        let small = (dx * dx + dy * dy).sqrt() < DECIMATE_MIN_DIST_UV;
-        if quick_succ || small {
-            continue;
-        }
-        out.push(curr.clone());
-    }
-
-    if out.len() == moves.len() {
-        Cow::Borrowed(moves)
-    } else {
-        Cow::Owned(out)
-    }
+    retain_cursor_moves(moves, |prev, curr, next| {
+        let dx = curr.x - prev.x;
+        let dy = curr.y - prev.y;
+        curr.cursor_id != prev.cursor_id
+            || !(next.time_ms - prev.time_ms < frame_ms
+                || (dx * dx + dy * dy).sqrt() < DECIMATE_MIN_DIST_UV)
+    })
 }
 
 #[derive(Debug)]
@@ -1871,6 +1833,27 @@ mod tests {
             assert_eq!(at.position.coord.x, -1.0);
             assert!((at.position.coord.y - 0.6).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn cursor_filters_borrow_unmodified_paths_and_compare_to_last_kept_move() {
+        let steady: Vec<_> = (0..100)
+            .map(|i| cursor_move(i as f64 * 20.0, i as f64 * 0.005, 0.3))
+            .collect();
+        assert!(matches!(filter_cursor_shake(&steady), Cow::Borrowed(_)));
+        assert!(matches!(decimate_cursor_moves(&steady), Cow::Borrowed(_)));
+        let path = [0.0, 0.1, 0.11, 0.105, 0.108, 0.12, 0.4].map(|x| cursor_move(1.0, x, 0.3));
+        let filtered = filter_cursor_shake(&path);
+        assert_eq!(
+            filtered.as_ref(),
+            [0, 1, 3, 4, 5, 6].map(|i| path[i].clone())
+        );
+        let mut dense = path;
+        dense[3].cursor_id = "text".into();
+        assert_eq!(
+            decimate_cursor_moves(&dense).as_ref(),
+            [0, 3, 4, 6].map(|i| dense[i].clone())
+        );
     }
 
     #[test]
@@ -2639,6 +2622,42 @@ mod tests {
             clicks: (1..duration_secs * 2)
                 .map(|index| click_event(index as f64 * 500.0, index % 2 != 0))
                 .collect(),
+        }
+    }
+
+    #[test]
+    #[ignore = "timing probe"]
+    fn benchmark_cursor_preparation() {
+        use std::{hint::black_box, time::Instant};
+        let mut cursor = dense_cursor(600);
+        cursor.clicks.clear();
+        for rate in [120, 60] {
+            if rate == 60 {
+                cursor.moves = cursor.moves.into_iter().step_by(2).collect();
+            }
+            for run in 0..13 {
+                let start = Instant::now();
+                let filtered = filter_cursor_shake(black_box(&cursor.moves));
+                let prepared = decimate_cursor_moves(black_box(&filtered));
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                let len = black_box(&prepared).len();
+                if run >= 2 {
+                    println!("cursor_prep,{rate},{ms:.6},{len}");
+                }
+            }
+            for run in 0..9 {
+                let start = Instant::now();
+                let timeline = PrecomputedCursorTimeline::new(
+                    black_box(&cursor),
+                    Some(DEFAULT_CLICK_SPRING),
+                    None,
+                );
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                let len = black_box(&timeline).timeline.len();
+                if run >= 2 {
+                    println!("cursor_timeline,{rate},{ms:.6},{len}");
+                }
+            }
         }
     }
 
