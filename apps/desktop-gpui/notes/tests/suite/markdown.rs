@@ -356,3 +356,37 @@ fn entities_decode() {
     let doc = Document::from_markdown("&#x1F600; &#65; &lt;b&gt; &bogus;");
     assert_eq!(doc.blocks[0].text, "\u{1F600} A <b> &bogus;");
 }
+
+#[test]
+fn crossed_formatting_reopens_inside_links_and_keeps_inline_code() {
+    let mut doc = Document::from_markdown("abc def ghi jkl");
+    let block = &mut doc.blocks[0];
+    block.spans = vec![
+        Span {
+            range: 0..7,
+            mark: Mark::Bold,
+        },
+        Span {
+            range: 4..11,
+            mark: Mark::Italic,
+        },
+        Span {
+            range: 4..11,
+            mark: Mark::Link {
+                url: "https://cap.so".into(),
+            },
+        },
+        Span {
+            range: 8..11,
+            mark: Mark::Code,
+        },
+        Span {
+            range: 8..15,
+            mark: Mark::Underline,
+        },
+    ];
+    block.normalize();
+    let parsed = roundtrip(&doc);
+    assert_eq!(parsed.blocks[0].text, doc.blocks[0].text);
+    assert_eq!(parsed.blocks[0].spans, doc.blocks[0].spans);
+}

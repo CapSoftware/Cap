@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::model::{Mark, Span};
-use crate::spans::{marks_covering, normalize_spans};
+use crate::spans::normalize_spans;
 
 const TAGS: &[(&str, Mark)] = &[
     ("u", Mark::Underline),
@@ -876,54 +876,41 @@ impl<'a> Exporter<'a> {
         }
         cuts.sort_unstable();
         cuts.dedup();
-        let runs: Vec<(Range<usize>, Vec<Mark>)> = cuts
-            .windows(2)
-            .map(|pair| {
-                let marks = marks_covering(&inner, pair[0]..pair[1]);
-                (
-                    pair[0]..pair[1],
-                    marks
-                        .iter()
-                        .filter(|m| self.tags || **m != Mark::Code)
-                        .cloned()
-                        .collect(),
-                )
-            })
-            .collect();
-        let code_runs: Vec<bool> = cuts
-            .windows(2)
-            .map(|pair| marks_covering(&inner, pair[0]..pair[1]).contains(&Mark::Code))
-            .collect();
+        let mut pending = inner.iter().peekable();
+        let mut active: Vec<&Span> = Vec::new();
         let mut stack: Vec<Mark> = Vec::new();
-        for (index, (run, marks)) in runs.iter().enumerate() {
-            if let Some(first_stale) = stack.iter().position(|m| !marks.contains(m)) {
+        let mut opening = Vec::new();
+        for pair in cuts.windows(2) {
+            let run = pair[0]..pair[1];
+            active.retain(|span| span.range.end > run.start);
+            while let Some(span) = pending.next_if(|span| span.range.start <= run.start) {
+                active.push(span);
+            }
+
+            if let Some(first_stale) = stack
+                .iter()
+                .position(|m| !active.iter().any(|span| &span.mark == m))
+            {
                 while stack.len() > first_stale {
                     if let Some(mark) = stack.pop() {
                         self.out.push_str(close_delim(&mark, self.tags));
                     }
                 }
             }
-            let mut opening: Vec<(usize, Mark)> = marks
-                .iter()
-                .filter(|m| !stack.contains(m))
-                .map(|m| {
-                    let extent = runs[index..]
-                        .iter()
-                        .take_while(|(_, later)| later.contains(m))
-                        .count();
-                    (extent, m.clone())
-                })
-                .collect();
-            opening.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            for (_, mark) in opening {
-                self.out.push_str(open_delim(&mark, self.tags));
-                stack.push(mark);
+            opening.clear();
+            opening.extend(active.iter().copied().filter(|span| {
+                (self.tags || span.mark != Mark::Code) && !stack.contains(&span.mark)
+            }));
+            opening
+                .sort_unstable_by(|a, b| b.range.end.cmp(&a.range.end).then(a.mark.cmp(&b.mark)));
+            for span in &opening {
+                self.out.push_str(open_delim(&span.mark, self.tags));
+                stack.push(span.mark.clone());
             }
-            if !self.tags && code_runs[index] {
-                self.out
-                    .push_str(&code_span_source(&self.text[run.clone()]));
+            if !self.tags && active.iter().any(|span| span.mark == Mark::Code) {
+                self.out.push_str(&code_span_source(&self.text[run]));
             } else {
-                self.escape(run.clone());
+                self.escape(run);
             }
         }
         while let Some(mark) = stack.pop() {
