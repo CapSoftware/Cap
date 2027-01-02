@@ -7,6 +7,7 @@ import { DashboardSearch } from "@/app/(org)/dashboard/_components/Navbar/Dashbo
 import type { DashboardVideoSearchResult } from "@/app/(org)/dashboard/_components/Navbar/search";
 
 const mocks = vi.hoisted(() => ({
+	organizationId: "org",
 	push: vi.fn(),
 	searchDashboardVideos: vi.fn(),
 	spacesData: [] as Array<Record<string, unknown>>,
@@ -27,7 +28,7 @@ vi.mock("hooks/useDetectPlatform", () => ({
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 	useDashboardContext: () => ({
 		activeOrganization: {
-			organization: { id: "org", ownerId: "user" },
+			organization: { id: mocks.organizationId, ownerId: "user" },
 			members: [{ userId: "user", role: "owner" }],
 		},
 		spacesData: mocks.spacesData,
@@ -69,6 +70,7 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+	vi.useFakeTimers();
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal(
 		"ResizeObserver",
@@ -79,8 +81,12 @@ beforeEach(() => {
 		},
 	);
 	Element.prototype.scrollIntoView = () => {};
+	mocks.organizationId = "org";
 	mocks.spacesData = [];
-	mocks.searchDashboardVideos.mockResolvedValue([]);
+	mocks.searchDashboardVideos.mockResolvedValue({
+		videos: [],
+		transcripts: [],
+	});
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
@@ -89,12 +95,13 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(async () => root.unmount());
 	container.remove();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
 const settle = (ms = 0) =>
 	act(async () => {
-		await new Promise((resolve) => setTimeout(resolve, ms));
+		await vi.advanceTimersByTimeAsync(ms);
 	});
 
 const items = () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")];
@@ -153,7 +160,10 @@ describe("dashboard search results", () => {
 	it.each(hostileText)(
 		"renders and opens a video whose title has %s",
 		async (_label, name) => {
-			mocks.searchDashboardVideos.mockResolvedValue([video("video-1", name)]);
+			mocks.searchDashboardVideos.mockResolvedValue({
+				videos: [video("video-1", name)],
+				transcripts: [],
+			});
 			await openSearch();
 			await type("se");
 
@@ -170,9 +180,10 @@ describe("dashboard search results", () => {
 	it.each(hostileText)(
 		"renders a video whose owner name has %s",
 		async (_label, ownerName) => {
-			mocks.searchDashboardVideos.mockResolvedValue([
-				video("video-1", "Weekly sync", ownerName),
-			]);
+			mocks.searchDashboardVideos.mockResolvedValue({
+				videos: [video("video-1", "Weekly sync", ownerName)],
+				transcripts: [],
+			});
 			await openSearch();
 			await type("we");
 
@@ -204,10 +215,10 @@ describe("dashboard search results", () => {
 	);
 
 	it("keeps videos with identical titles and owners separately selectable", async () => {
-		mocks.searchDashboardVideos.mockResolvedValue([
-			video("video-1", "Untitled"),
-			video("video-2", "Untitled"),
-		]);
+		mocks.searchDashboardVideos.mockResolvedValue({
+			videos: [video("video-1", "Untitled"), video("video-2", "Untitled")],
+			transcripts: [],
+		});
 		await openSearch();
 		await type("un");
 
@@ -220,5 +231,114 @@ describe("dashboard search results", () => {
 
 		await press("Enter");
 		expect(mocks.push).toHaveBeenCalledWith("/s/video-2");
+	});
+
+	it("opens a transcript match at the moment the phrase was said", async () => {
+		mocks.searchDashboardVideos.mockResolvedValue({
+			videos: [],
+			transcripts: [
+				{
+					id: "video-9",
+					name: "Weekly sync",
+					ownerName: "Sam",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					duration: 900,
+					momentCount: 4,
+					moments: [
+						{
+							seconds: 72,
+							before: "…The ",
+							match: "Stripe webhook",
+							after: " keeps retrying…",
+						},
+						{
+							seconds: 605,
+							before: "fix the ",
+							match: "Stripe webhook",
+							after: " handler",
+						},
+					],
+				},
+			],
+		});
+		await openSearch();
+		await type("stripe webhook");
+
+		const rows = items().filter((item) =>
+			item.textContent?.includes("Stripe webhook"),
+		);
+		expect(rows.map((row) => row.querySelector("mark")?.textContent)).toEqual([
+			"Stripe webhook",
+			"Stripe webhook",
+		]);
+		expect(rows[0]?.textContent).toContain("1:12");
+		expect(rows[1]?.textContent).toContain("10:05");
+		expect(rows[1]?.textContent).toContain("2 more mentions");
+
+		await hover(rows[1]);
+		await press("Enter");
+		expect(mocks.push).toHaveBeenCalledWith("/s/video-9?t=605");
+	});
+
+	it.each([
+		["failed", "transcriptsFailed", "Transcripts couldn't be searched"],
+		["was cut short", "transcriptsTruncated", "Too many videos mention these"],
+	])(
+		"says so and asks again when the transcript half %s",
+		async (_label, flag, message) => {
+			mocks.searchDashboardVideos.mockResolvedValue({
+				videos: [video("video-1", "Stripe review")],
+				transcripts: [],
+			});
+			mocks.searchDashboardVideos.mockResolvedValueOnce({
+				videos: [],
+				transcripts: [],
+				[flag]: true,
+			});
+			await openSearch();
+			await type("stripe");
+			expect(document.body.textContent).toContain(message);
+			expect(document.body.textContent).toContain("No titles match");
+
+			await type("");
+			await type("stripe");
+			expect(document.body.textContent).toContain("Stripe review");
+			expect(document.body.textContent).not.toContain(message);
+		},
+	);
+
+	it("searches again after switching organization", async () => {
+		mocks.searchDashboardVideos.mockResolvedValueOnce({
+			videos: [video("video-1", "Stripe review")],
+			transcripts: [],
+		});
+		await openSearch();
+		await type("stripe");
+		expect(document.body.textContent).toContain("Stripe review");
+
+		mocks.organizationId = "org-2";
+		await type("");
+		await type("stripe");
+		expect(document.body.textContent).not.toContain("Stripe review");
+		expect(mocks.searchDashboardVideos).toHaveBeenLastCalledWith(
+			"stripe",
+			"org-2",
+		);
+	});
+
+	it("skips searches that went out of date while another was running", async () => {
+		const first = Promise.withResolvers<unknown>();
+		mocks.searchDashboardVideos.mockClear();
+		mocks.searchDashboardVideos.mockReturnValueOnce(first.promise);
+		await openSearch();
+		for (const query of ["st", "stri", "stripe"]) await type(query);
+		expect(mocks.searchDashboardVideos.mock.calls).toEqual([["st", "org"]]);
+
+		first.resolve({ videos: [], transcripts: [] });
+		await settle();
+		expect(mocks.searchDashboardVideos.mock.calls).toEqual([
+			["st", "org"],
+			["stripe", "org"],
+		]);
 	});
 });

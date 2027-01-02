@@ -25,7 +25,10 @@ const fixture = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@cap/env", () => ({
 	buildEnv: {},
-	serverEnv: () => ({ WEB_URL: "http://localhost" }),
+	serverEnv: () => ({
+		WEB_URL: "http://localhost",
+		NEXTAUTH_SECRET: "synthetic-test-secret-that-is-long-enough",
+	}),
 }));
 vi.mock("@cap/database", () => ({ db: () => fixture.database }));
 vi.mock("@cap/database/auth/session", () => ({
@@ -54,6 +57,7 @@ vi.mock("@cap/web-backend", async () => {
 	);
 	return {
 		Database,
+		makeCurrentUserLayer: () => Layer.empty,
 		resolveEffectiveVideoRules,
 		Videos: Context.GenericTag("edited-cap-date-test/Videos"),
 		ImageUploads: Context.GenericTag("edited-cap-date-test/ImageUploads"),
@@ -151,8 +155,8 @@ describe.runIf(hasTestDatabase)("a Cap with an edited date", () => {
 				new Request(`http://localhost/api/mobile/caps/${videoId}`),
 			);
 			expect((await cap.json()).cap).toMatchObject({ createdAt: editedDate });
-			expect(await searchDashboardVideos("Kickoff")).toMatchObject([
-				{ id: videoId, createdAt: editedDate },
-			]);
+			expect(await searchDashboardVideos("Kickoff")).toMatchObject({
+				videos: [{ id: videoId, createdAt: editedDate }],
+			});
 		}));
 });

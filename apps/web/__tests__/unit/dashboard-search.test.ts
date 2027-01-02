@@ -55,7 +55,11 @@ vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 	}),
 }));
 vi.mock("@/app/(org)/dashboard/_components/Navbar/search", () => ({
-	searchDashboardVideos: mocks.searchDashboardVideos,
+	searchDashboardVideos: async () => ({
+		videos: await mocks.searchDashboardVideos(),
+		transcripts: [],
+		transcriptsTruncated: false,
+	}),
 }));
 
 const { DashboardSearch } = await import(

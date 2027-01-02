@@ -26,6 +26,7 @@ vi.mock("@cap/database/schema", () => ({
 	},
 	videoEdits: { table: "edits" },
 	videoProcessingJobs: { table: "jobs", videoId: "videoId" },
+	videoTranscriptSearch: { table: "search", videoId: "videoId" },
 	comments: { table: "comments" },
 }));
 vi.mock("drizzle-orm", () => ({ and: vi.fn(), eq: vi.fn() }));
@@ -69,6 +70,10 @@ vi.mock("@/lib/edit-transcript-storage", () => ({
 	decryptEditTranscriptObject: () => null,
 }));
 vi.mock("@/lib/generate-ai", () => ({ startAiGeneration: vi.fn() }));
+vi.mock("@/lib/transcript-search-index", () => ({
+	indexTranscriptForSearchSafely: vi.fn(),
+	removeTranscriptFromSearch: vi.fn(),
+}));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
 
 import {
@@ -306,6 +311,7 @@ describe("desktop reupload publication", () => {
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-search",
 		]);
 		expect(mocks.retire).toHaveBeenCalledWith(tx, {
 			videoId: "video",
@@ -393,6 +399,7 @@ describe("desktop reupload publication", () => {
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-search",
 		]);
 	});
 
@@ -491,6 +498,7 @@ describe("desktop reupload publication", () => {
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-search",
 			"publication-failed",
 			"rollback",
 		]);

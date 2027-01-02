@@ -1816,6 +1816,16 @@ export const spaceVideos = mysqlTable(
 	}),
 );
 
+export const videoTranscriptSearch = mysqlTable("video_transcript_search", {
+	videoId: nanoId("videoId").notNull().primaryKey().$type<Video.VideoId>(),
+	organizationId: nanoId("organizationId")
+		.notNull()
+		.$type<Organisation.OrganisationId>(),
+	tokens: mediumtext("tokens").notNull(),
+	sealed: mediumtext("sealed").notNull(),
+	updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+});
+
 export const spacesRelations = relations(spaces, ({ one, many }) => ({
 	organization: one(organizations, {
 		fields: [spaces.organizationId],

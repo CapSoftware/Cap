@@ -155,6 +155,9 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 						db.delete(Db.importedVideos).where(Dz.eq(Db.importedVideos.id, id)),
 						db.delete(Db.videos).where(Dz.eq(Db.videos.id, id)),
 						db
+							.delete(Db.videoTranscriptSearch)
+							.where(Dz.eq(Db.videoTranscriptSearch.videoId, id)),
+						db
 							.delete(Db.videoUploads)
 							.where(Dz.eq(Db.videoUploads.videoId, id)),
 					]);

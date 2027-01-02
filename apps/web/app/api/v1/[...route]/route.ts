@@ -233,6 +233,7 @@ import {
 	TOR_EXIT_REFUSAL_MESSAGE,
 } from "@/lib/tor-exit-gate";
 import { transcribeVideo } from "@/lib/transcribe";
+import { indexTranscriptForSearch } from "@/lib/transcript-search-index";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
@@ -8220,6 +8221,12 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								) {
 									return { state: "conflict" };
 								}
+								await indexTranscriptForSearch(
+									video,
+									normalized.vtt,
+									"replace",
+									tx,
+								);
 								if (currentRevision !== desiredRevision) {
 									await Effect.runPromise(
 										bucket.putObject(transcriptKey, normalized.vtt, {
