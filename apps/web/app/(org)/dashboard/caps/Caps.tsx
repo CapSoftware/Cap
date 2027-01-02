@@ -85,6 +85,7 @@ export type VideoData = {
 }[];
 
 export const Caps = ({
+	workspaceId,
 	data,
 	count,
 	analyticsEnabled,
@@ -95,6 +96,7 @@ export const Caps = ({
 	view = "library",
 	teamPath,
 }: {
+	workspaceId?: string | null;
 	data: VideoData;
 	count: number;
 	folders: FolderDataType[];
@@ -145,6 +147,14 @@ export const Caps = ({
 	});
 	const selectedCaps = selection.selected;
 	const setSelectedCaps = selection.setSelected;
+	// Switching workspace keeps this page mounted, and a selection from the
+	// previous workspace would reach Caps that are no longer listed. Cleared
+	// while rendering, so the bar never shows it in the new workspace.
+	const [selectionWorkspace, setSelectionWorkspace] = useState(workspaceId);
+	if (workspaceId !== selectionWorkspace) {
+		setSelectionWorkspace(workspaceId);
+		if (selectedCaps.length > 0) setSelectedCaps([]);
+	}
 
 	useCapsMoved((ids) =>
 		setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),

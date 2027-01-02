@@ -390,6 +390,7 @@ export async function CapsPageView({
 
 	return (
 		<Caps
+			workspaceId={user.activeOrganizationId}
 			data={processedVideoData}
 			folders={foldersData}
 			count={totalCount}
