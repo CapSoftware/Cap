@@ -16,6 +16,7 @@ import {
 	extractAudio,
 	extractAudioStream,
 	getActiveAudioOperationCount as getActiveProcessCount,
+	SPEECH_AUDIO_OPTIONS,
 } from "../lib/media-audio";
 
 const audio = new Hono();
@@ -31,6 +32,7 @@ const videoUrlSchema = z.object({
 const extractSchema = z.object({
 	videoUrl: z.string().url(),
 	stream: z.boolean().optional().default(true),
+	profile: z.literal("speech").optional(),
 });
 
 const convertSchema = z.object({
@@ -166,7 +168,8 @@ audio.post("/extract", async (c) => {
 		);
 	}
 
-	const { videoUrl, stream: useStreaming } = result.data;
+	const { videoUrl, stream: useStreaming, profile } = result.data;
+	const extractOptions = profile === "speech" ? SPEECH_AUDIO_OPTIONS : {};
 	if (isDraining()) return drainingResponse(c);
 	setRequestIdleTimeout(c.env, c.req.raw, 0);
 	const restoreIdleTimeout = () =>
@@ -185,6 +188,7 @@ audio.post("/extract", async (c) => {
 
 		if (useStreaming) {
 			const { stream, cleanup } = extractAudioStream(videoUrl, {
+				...extractOptions,
 				timeoutMs: STREAMED_AUDIO_TIMEOUT_MS,
 			});
 
@@ -204,7 +208,7 @@ audio.post("/extract", async (c) => {
 			);
 		}
 
-		const audioData = await extractAudio(videoUrl);
+		const audioData = await extractAudio(videoUrl, extractOptions);
 
 		return new Response(Buffer.from(audioData), {
 			headers: {

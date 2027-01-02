@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import {
 	extractAudio,
 	extractAudioStream,
 	getActiveProcessCount,
+	SPEECH_AUDIO_OPTIONS,
 } from "../../lib/media-audio";
 import * as subprocess from "../../lib/subprocess";
 
@@ -94,6 +96,30 @@ async function waitForAudioOperations(expectedCount: number) {
 	throw new Error(
 		`Expected ${expectedCount} active audio operations, got ${getActiveProcessCount()}`,
 	);
+}
+
+function probeAudioStream(data: Uint8Array) {
+	const output = execFileSync(
+		"ffprobe",
+		[
+			"-v",
+			"error",
+			"-select_streams",
+			"a:0",
+			"-show_entries",
+			"stream=channels,sample_rate,bit_rate",
+			"-of",
+			"json",
+			"-i",
+			"pipe:0",
+		],
+		{ input: data },
+	);
+	return (
+		JSON.parse(output.toString()) as {
+			streams: { channels: number; sample_rate: string; bit_rate: string }[];
+		}
+	).streams[0];
 }
 
 function expectMp3(data: Uint8Array) {
@@ -224,6 +250,47 @@ describe("mediaAudio integration tests", () => {
 
 			expect(audioData).toBeInstanceOf(Uint8Array);
 			expectMp3(audioData);
+		});
+
+		test("extracts smaller mono audio with the speech options", async () => {
+			const SOURCE_SAMPLE_RATE = 48_000;
+			const dirPath = await mkdtemp(join(tmpdir(), "cap-audio-stereo-"));
+			try {
+				const stereoPath = join(dirPath, "stereo.m4a");
+				execFileSync("ffmpeg", [
+					"-v",
+					"error",
+					"-f",
+					"lavfi",
+					"-i",
+					`sine=frequency=440:duration=2:sample_rate=${SOURCE_SAMPLE_RATE}`,
+					"-ac",
+					"2",
+					"-c:a",
+					"aac",
+					stereoPath,
+				]);
+				const defaultAudio = await extractAudio(`file://${stereoPath}`);
+				const speechAudio = await extractAudio(
+					`file://${stereoPath}`,
+					SPEECH_AUDIO_OPTIONS,
+				);
+
+				expect(probeAudioStream(defaultAudio)).toEqual({
+					channels: 2,
+					sample_rate: String(SOURCE_SAMPLE_RATE),
+					bit_rate: "128000",
+				});
+				expectMp3(speechAudio);
+				expect(probeAudioStream(speechAudio)).toEqual({
+					channels: 1,
+					sample_rate: String(SOURCE_SAMPLE_RATE),
+					bit_rate: "64000",
+				});
+				expect(speechAudio.length).toBeLessThan(defaultAudio.length);
+			} finally {
+				await rm(dirPath, { recursive: true, force: true });
+			}
 		});
 
 		test("throws error for video without audio track", async () => {
