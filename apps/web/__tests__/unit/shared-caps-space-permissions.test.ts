@@ -166,4 +166,56 @@ describe("SharedCaps space manager permissions across organizations", () => {
 			organizationId: "org-team",
 		});
 	});
+
+	it("lets the viewed space's organization owner manage space members while another organization is active", async () => {
+		await act(async () => {
+			root.render(
+				React.createElement(SharedCaps, {
+					data: [],
+					count: 0,
+					analyticsEnabled: false,
+					spaceId: "space-b" as never,
+					spaceData: {
+						id: "space-b" as never,
+						name: "Team Space",
+						organizationId: "org-team" as never,
+						createdById: "other-creator" as never,
+					},
+					spaceOrganizationOwnerId: "user-member" as never,
+					spaceMembers: [
+						{
+							id: "sm-1",
+							userId: "user-member",
+							role: "member",
+							name: "Org Owner",
+							email: "owner@example.com",
+						},
+					],
+					organizationMembers: [
+						{
+							id: "om-1",
+							userId: "user-member",
+							role: "member",
+							name: "Org Owner",
+							email: "owner@example.com",
+						},
+						{
+							id: "om-2",
+							userId: "bob",
+							role: "member",
+							name: "Bob",
+							email: "bob@example.com",
+						},
+					],
+					currentUserId: "user-member" as never,
+					folders: [],
+				}),
+			);
+		});
+
+		expect(mocks.membersIndicatorProps).toMatchObject({
+			canManageMembers: true,
+			organizationId: "org-team",
+		});
+	});
 });
