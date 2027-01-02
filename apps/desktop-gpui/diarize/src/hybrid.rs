@@ -381,17 +381,20 @@ fn cut(tv: &TrackVoices, start_ms: u64, end_ms: u64) -> Vec<(u64, u64, Option<us
     for (ms, v) in turns {
         let Some(v) = v else { continue };
         match runs.last_mut() {
-            Some((_, e, rv)) if *rv == v => *e = ms + 10,
-            _ => runs.push((ms, ms + 10, v)),
+            Some((_, e, rv)) if *rv == v => *e = (ms + 10).min(end_ms),
+            _ => runs.push((ms.max(start_ms), (ms + 10).min(end_ms), v)),
         }
     }
-    // runs shorter than MIN_PIECE_MS join a neighbour
     let mut kept: Vec<(u64, u64, usize)> = Vec::new();
-    for r in runs {
-        if r.1 - r.0 < MIN_PIECE_MS
-            && let Some(last) = kept.last_mut()
-        {
-            last.1 = r.1;
+    let keep_first = match runs.as_slice() {
+        [first, next, ..] => next.0.saturating_sub(first.0) >= MIN_PIECE_MS,
+        _ => false,
+    };
+    for (index, r) in runs.into_iter().enumerate() {
+        if r.1 - r.0 < MIN_PIECE_MS && (index != 0 || !keep_first) {
+            if let Some(last) = kept.last_mut() {
+                last.1 = r.1;
+            }
             continue;
         }
         match kept.last_mut() {
