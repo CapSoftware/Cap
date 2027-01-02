@@ -2043,6 +2043,10 @@ loading_preview = "Vorschau wird geladen..."
 zoom_in = "Vergrößern"
 zoom_out = "Verkleinern"
 project_lost = "Cap konnte die Bearbeitungen dieses Bildschirmfotos nicht lesen. Die Schwärzungen werden nicht angezeigt, fügen Sie sie vor dem Teilen erneut hinzu."
+lens = "Lupe"
+lens_hint = "Vom Detail zur Lupe ziehen · Esc abbrechen"
+lens_shadow = "Schatten"
+lens_source = "Alt-Ziehen für Quelle"
 
 [screenshot_editor.annotation]
 done = "Fertig"

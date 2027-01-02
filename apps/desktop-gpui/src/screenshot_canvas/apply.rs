@@ -9,6 +9,9 @@ use crate::screenshot_editor::ScreenshotEditorWindow;
 
 pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
     for annotation in list {
+        if let Some(lens) = annotation.style.as_mut().and_then(|s| s.magnifier.as_mut()) {
+            (lens.x, lens.y) = map.apply((lens.x, lens.y));
+        }
         let start = map.apply((annotation.x, annotation.y));
         let end = map.apply((
             annotation.x + annotation.width,
@@ -62,6 +65,10 @@ pub fn drop_display_position(project: &mut ProjectConfiguration, frame_size: (f3
         for annotation in &mut project.annotations {
             annotation.x -= delta.0;
             annotation.y -= delta.1;
+            if let Some(lens) = annotation.style.as_mut().and_then(|s| s.magnifier.as_mut()) {
+                lens.x -= delta.0;
+                lens.y -= delta.1;
+            }
         }
     }
 }
@@ -319,6 +326,11 @@ impl ScreenshotEditorWindow {
                 for annotation in &mut config.annotations {
                     annotation.x -= delta.0;
                     annotation.y -= delta.1;
+                    if let Some(lens) = annotation.style.as_mut().and_then(|s| s.magnifier.as_mut())
+                    {
+                        lens.x -= delta.0;
+                        lens.y -= delta.1;
+                    }
                 }
             }
             let (_, to) = frame_layout(image_size, &config);

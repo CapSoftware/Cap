@@ -2045,6 +2045,10 @@ loading_preview = "Loading preview..."
 zoom_in = "Zoom in"
 zoom_out = "Zoom out"
 project_lost = "Cap couldn't read this capture's edits. Its redactions aren't shown, so add them again before sharing."
+lens = "Lens"
+lens_hint = "Drag from detail to callout · Esc to cancel"
+lens_shadow = "Shadow"
+lens_source = "Alt-drag source"
 
 [screenshot_editor.annotation]
 done = "Done"

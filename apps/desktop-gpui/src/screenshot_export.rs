@@ -73,14 +73,21 @@ pub struct ExportBounds {
 pub fn scale_annotations(list: &[Annotation], scale_x: f64, scale_y: f64) -> Vec<Annotation> {
     let scalar = (scale_x + scale_y) / 2.;
     list.iter()
-        .map(|annotation| Annotation {
-            x: annotation.x * scale_x,
-            y: annotation.y * scale_y,
-            width: annotation.width * scale_x,
-            height: annotation.height * scale_y,
-            stroke_width: annotation.stroke_width * scalar,
-            mask_level: annotation.mask_level.map(|level| level * scalar),
-            ..annotation.clone()
+        .map(|annotation| {
+            let mut annotation = annotation.clone();
+            if let Some(lens) = annotation.style.as_mut().and_then(|s| s.magnifier.as_mut()) {
+                lens.x *= scale_x;
+                lens.y *= scale_y;
+            }
+            Annotation {
+                x: annotation.x * scale_x,
+                y: annotation.y * scale_y,
+                width: annotation.width * scale_x,
+                height: annotation.height * scale_y,
+                stroke_width: annotation.stroke_width * scalar,
+                mask_level: annotation.mask_level.map(|level| level * scalar),
+                ..annotation
+            }
         })
         .collect()
 }
@@ -261,7 +268,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
         && bounds.width == width
         && bounds.height == height;
     if fits_frame {
-        draw_annotations_at(&mut canvas, width, height, &scaled, unit);
+        draw_annotations_at(&mut canvas, width, height, &scaled, unit, Some((raw, (0, 0))));
     }
     let mut out = vec![0u8; bounds.width as usize * bounds.height as usize * 4];
     if !has_no_visible_background(&config.background.source) {
@@ -283,7 +290,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
             annotation.x += offset.0 as f64;
             annotation.y += offset.1 as f64;
         }
-        draw_annotations_at(&mut out, bounds.width, bounds.height, &scaled, unit);
+        draw_annotations_at(&mut out, bounds.width, bounds.height, &scaled, unit, Some((raw, offset)));
     }
 
     Composited {
@@ -384,7 +391,7 @@ fn skia_stroke(width: f64, round: bool) -> tiny_skia::Stroke {
 /// order -- rect, ellipse, arrow, freehand with tiny-skia, text with
 #[cfg(test)]
 fn draw_annotations_onto(canvas: &mut [u8], width: u32, height: u32, scaled: &[Annotation]) {
-    draw_annotations_at(canvas, width, height, scaled, 1.);
+    draw_annotations_at(canvas, width, height, scaled, 1., None);
 }
 
 fn draw_annotations_at(
@@ -393,6 +400,7 @@ fn draw_annotations_at(
     height: u32,
     scaled: &[Annotation],
     unit: f64,
+    source: Option<(&RawFrame, (i64, i64))>,
 ) {
     let painted = |annotation: &Annotation| {
         annotation.annotation_type != AnnotationType::Mask
@@ -417,6 +425,8 @@ fn draw_annotations_at(
                             annotation,
                             labels.get(&annotation.id).map(String::as_str),
                             unit,
+                            source,
+                            scaled,
                         );
                     } else {
                         draw_one(&mut pixmap, annotation);
@@ -532,6 +542,8 @@ fn draw_styled(
     annotation: &Annotation,
     label: Option<&str>,
     unit: f64,
+    source: Option<(&RawFrame, (i64, i64))>,
+    scaled: &[Annotation],
 ) {
     let canvas_size = (pixmap.width(), pixmap.height());
     if annotation.annotation_type == AnnotationType::Text {
@@ -550,6 +562,9 @@ fn draw_styled(
     let ops = tools::shape_ops(annotation, unit);
     for op in tools::shadow_ops(annotation, &ops, unit) {
         draw_op(pixmap, &op);
+    }
+    if let Some((raw, offset)) = source {
+        annotations::lens::draw(pixmap, raw, offset, annotation, scaled);
     }
     for op in &ops {
         draw_op(pixmap, op);
