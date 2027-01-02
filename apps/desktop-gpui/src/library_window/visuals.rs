@@ -383,8 +383,8 @@ fn envelope(path: &Path) -> Option<(Vec<f32>, u64)> {
         .ok()?;
     let mut acc = Acc::default();
     let mut frame = ffmpeg::frame::Audio::empty();
-    for (stream, packet) in input.packets() {
-        if stream.index() != index || decoder.send_packet(&packet).is_err() {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut input) {
+        if stream != index || decoder.send_packet(&packet).is_err() {
             continue;
         }
         while decoder.receive_frame(&mut frame).is_ok() {

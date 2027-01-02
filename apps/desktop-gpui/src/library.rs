@@ -2445,8 +2445,8 @@ fn video_frame_at_fraction(input: &Path, fraction: f64) -> Result<ffmpeg::frame:
         .video()
         .map_err(|e| e.to_string())?;
     let mut frame = ffmpeg::frame::Video::empty();
-    for (stream, packet) in ictx.packets() {
-        if stream.index() != video_stream_index {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut ictx) {
+        if stream != video_stream_index {
             continue;
         }
         decoder.send_packet(&packet).map_err(|e| e.to_string())?;
@@ -2472,8 +2472,8 @@ fn first_video_frame(input: &Path) -> Result<ffmpeg::frame::Video, String> {
         .map_err(|e| e.to_string())?;
 
     let mut frame = ffmpeg::frame::Video::empty();
-    for (stream, packet) in ictx.packets() {
-        if stream.index() != video_stream_index {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut ictx) {
+        if stream != video_stream_index {
             continue;
         }
         decoder.send_packet(&packet).map_err(|e| e.to_string())?;

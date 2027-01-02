@@ -148,8 +148,8 @@ fn probe_audio(path: &Path) -> Result<Value, String> {
     let mut decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())
         .and_then(|context| context.decoder().audio())
         .map_err(|e| e.to_string())?;
-    for (stream, packet) in input.packets().take(256) {
-        if stream.index() != index {
+    for (stream, _, packet) in cap_enc_ffmpeg::remux::Packets::of(&mut input).take(256) {
+        if stream != index {
             continue;
         }
         decoder.send_packet(&packet).map_err(|e| e.to_string())?;

@@ -32,6 +32,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+cap-media-info = { path = "../media-info" }
 tempfile = "3"
 
 [target.'cfg(unix)'.dev-dependencies]

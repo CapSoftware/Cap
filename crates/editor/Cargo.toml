@@ -36,6 +36,7 @@ cap-media = { path = "../media" }
 cap-project = { path = "../project" }
 cap-rendering = { path = "../rendering" }
 cap-audio = { path = "../audio" }
+cap-enc-ffmpeg = { path = "../enc-ffmpeg" }
 cap-media-info = { path = "../media-info" }
 
 tokio = { workspace = true, features = ["macros", "process", "fs"] }
@@ -62,5 +63,4 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_Media", "Wi
 
 [dev-dependencies]
 cap-audio = { path = "../audio", features = ["test-support"] }
-cap-enc-ffmpeg = { path = "../enc-ffmpeg" }
 libc = "0.2"
