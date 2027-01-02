@@ -977,24 +977,42 @@ fn pixelate_region(
     (x0, y0, width, height): (u32, u32, u32, u32),
     block: u32,
 ) -> Option<image::RgbaImage> {
-    let columns: Vec<usize> = pixelated_samples(width, block)
-        .map(|x| (x0 as usize + x) * 4)
-        .collect();
-    let row_bytes = width as usize * 4;
-    let mut pixels = Vec::with_capacity(row_bytes * height as usize);
+    let offsets = pixelated_samples(width, block).map(|x| x0 as usize + x);
+    let mut columns: Vec<usize> = Vec::new();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    // At the low end of the slider, grouping short runs costs more than direct copies.
+    let direct = block < 6;
+    if direct {
+        columns = offsets.collect();
+    } else {
+        for offset in offsets {
+            if let Some((last, count)) = runs.last_mut()
+                && *last == offset
+            {
+                *count += 1;
+            } else {
+                runs.push((offset, 1));
+            }
+        }
+    }
+    let mut pixels = Vec::<[u8; 4]>::with_capacity(width as usize * height as usize);
     let mut previous = None;
     for y in pixelated_samples(height, block) {
         if previous == Some(y) {
-            pixels.extend_from_within(pixels.len() - row_bytes..);
+            pixels.extend_from_within(pixels.len() - width as usize..);
             continue;
         }
-        let row = &rgba[(y0 as usize + y) * stride..];
-        for &offset in &columns {
-            pixels.extend_from_slice(&row[offset..offset + 4]);
+        let row = rgba[(y0 as usize + y) * stride..].as_chunks::<4>().0;
+        if direct {
+            pixels.extend(columns.iter().map(|&x| row[x]));
+        } else {
+            for &(x, count) in &runs {
+                pixels.resize(pixels.len() + count, row[x]);
+            }
         }
         previous = Some(y);
     }
-    image::RgbaImage::from_raw(width, height, pixels)
+    image::RgbaImage::from_raw(width, height, pixels.into_flattened())
 }
 
 fn pixelated_samples(size: u32, block: u32) -> impl Iterator<Item = usize> {
@@ -1848,6 +1866,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_pixelate_bands() {
+        for (width, height) in [(1920, 1080), (3840, 2160)] {
+            let rgba = gradient(width, height);
+            let region = (11, 13, width - 29, height - 21);
+            for block in [2, 3, 4, 5, 6, 16] {
+                let expected = reference_pixelate(&rgba, width, region, block);
+                let mut samples = [0; 21];
+                for sample in &mut samples {
+                    let start = std::time::Instant::now();
+                    let result = std::hint::black_box(
+                        mask_filter(&rgba, width, height, region, true, f64::from(block))
+                            .unwrap()
+                            .into_raw(),
+                    );
+                    *sample = start.elapsed().as_micros();
+                    assert!(result == expected, "block {block}");
+                }
+                samples.sort_unstable();
+                eprintln!(
+                    "pixelate_bands {width}x{height} block {block}: {} us",
+                    samples[10]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn pixelate_matches_two_nearest_resizes() {
         let (frame_width, frame_height) = (61u32, 47u32);
         let rgba: Vec<u8> = (0..frame_width * frame_height * 4)
@@ -1862,7 +1908,9 @@ mod tests {
             (60, 0, 1, 47),
             (10, 11, 50, 36),
         ] {
-            for level in [1., 2., 2.6, 3., 7., 16., 40., 100.] {
+            for level in [
+                1., 2., 2.6, 3., 3.49, 3.5, 4., 5., 5.49, 5.5, 6., 7., 16., 40., 100.,
+            ] {
                 let block = (f64::round(level) as u32).max(2);
                 let actual =
                     mask_filter(&rgba, frame_width, frame_height, region, true, level).unwrap();
