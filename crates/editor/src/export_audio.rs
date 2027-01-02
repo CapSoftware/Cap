@@ -306,7 +306,7 @@ impl ExportAudioRenderer {
     }
 
     fn eligible_sources(project: &ProjectConfiguration, source_count: usize) -> bool {
-        if !(1..=MAX_PARALLEL_AUDIO_SOURCES).contains(&source_count)
+        if source_count == 0
             || project.clips.iter().any(|clip| {
                 [clip.offsets.mic, clip.offsets.system_audio]
                     .iter()
@@ -2421,11 +2421,12 @@ mod tests {
     }
 
     #[test]
-    fn eligibility_rejects_unbounded_or_nonsequential_shapes() {
+    fn eligibility_rejects_nonsequential_shapes() {
         let original = project();
         assert!(ExportAudioRenderer::eligible_sources(&original, 3));
         assert!(!ExportAudioRenderer::eligible_sources(&original, 0));
-        assert!(!ExportAudioRenderer::eligible_sources(&original, 5));
+        assert!(ExportAudioRenderer::eligible_sources(&original, 5));
+        assert!(ExportAudioRenderer::eligible_sources(&original, 16));
         for offset in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
             let mut project = original.clone();
             project.clips[0].offsets.mic = offset;
