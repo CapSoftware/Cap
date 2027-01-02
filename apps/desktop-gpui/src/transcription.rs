@@ -1549,10 +1549,29 @@ fn normalize_audio_for_transcription(samples: &mut [f32]) -> f32 {
     let gain = transcription_gain(samples);
     if (gain - 1.0).abs() > 0.01 {
         for sample in samples {
-            *sample = (*sample * gain).clamp(-0.98, 0.98);
+            *sample = apply_transcription_gain(*sample, gain);
         }
     }
     gain
+}
+
+fn apply_transcription_gain(sample: f32, gain: f32) -> f32 {
+    (sample * gain).clamp(-0.98, 0.98)
+}
+
+fn whisper_input(samples: &[f32]) -> std::borrow::Cow<'_, [f32]> {
+    let gain = transcription_gain(samples);
+    if (gain - 1.0).abs() > 0.01 {
+        tracing::info!("Applied Whisper input gain: {gain:.2}x");
+        std::borrow::Cow::Owned(
+            samples
+                .iter()
+                .map(|&sample| apply_transcription_gain(sample, gain))
+                .collect(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(samples)
+    }
 }
 
 fn transcription_gain(samples: &[f32]) -> f32 {
@@ -1560,15 +1579,25 @@ fn transcription_gain(samples: &[f32]) -> f32 {
         return 1.0;
     }
 
-    let peak = samples
-        .iter()
-        .fold(0.0_f32, |max, sample| max.max(sample.abs()));
+    let mut peaks = [0.0_f32; 8];
+    let mut energy = 0.0_f32;
+    let (blocks, tail) = samples.as_chunks::<8>();
+    for block in blocks {
+        for (peak, &sample) in peaks.iter_mut().zip(block) {
+            *peak = peak.max(sample.abs());
+            energy += sample * sample;
+        }
+    }
+    let mut peak = peaks.into_iter().fold(0.0_f32, f32::max);
+    for &sample in tail {
+        peak = peak.max(sample.abs());
+        energy += sample * sample;
+    }
     if peak <= f32::EPSILON {
         return 1.0;
     }
 
-    let rms =
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt();
+    let rms = (energy / samples.len() as f32).sqrt();
     if rms <= f32::EPSILON {
         return 1.0;
     }
@@ -1934,15 +1963,7 @@ fn process_with_whisper(
     transcription_hints: &[String],
     options: &VerbatimOptions,
 ) -> Result<Vec<Vec<CaptionWord>>, String> {
-    let audio_data_f32: std::borrow::Cow<'_, [f32]> =
-        if (transcription_gain(samples) - 1.0).abs() > 0.01 {
-            let mut boosted = samples.to_vec();
-            let gain = normalize_audio_for_transcription(&mut boosted);
-            tracing::info!("Applied Whisper input gain: {gain:.2}x");
-            boosted.into()
-        } else {
-            samples.into()
-        };
+    let audio_data_f32 = whisper_input(samples);
     let language =
         if options.whisper_filler_prompt && language == "auto" && !audio_data_f32.is_empty() {
             let detected = detect_whisper_language(&context, &audio_data_f32)?;
@@ -3589,6 +3610,37 @@ mod verify_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_gain_matches_sequential_normalization_across_block_boundaries() {
+        for len in 0..=33 {
+            for amplitude in [0.0_f32, 0.004, 0.07, 0.2, 1.2] {
+                let samples: Vec<_> = (0..len)
+                    .map(|i| amplitude * ((i * 17 % 23) as f32 / 11.0 - 1.0))
+                    .collect();
+                let peak = samples.iter().fold(0.0_f32, |p, s| p.max(s.abs()));
+                let energy = samples.iter().map(|s| s * s).sum::<f32>();
+                let rms = (energy / len as f32).sqrt();
+                let gain = if peak <= f32::EPSILON || rms <= f32::EPSILON {
+                    1.0
+                } else {
+                    (0.08 / rms).clamp(1.0, 8.0).min(0.98 / peak)
+                };
+                assert_eq!(transcription_gain(&samples).to_bits(), gain.to_bits());
+                let input = whisper_input(&samples);
+                if (gain - 1.0).abs() > 0.01 {
+                    let expected: Vec<_> = samples
+                        .iter()
+                        .map(|s| (s * gain).clamp(-0.98, 0.98))
+                        .collect();
+                    assert_eq!(input.as_ref(), expected);
+                } else {
+                    assert!(matches!(input, std::borrow::Cow::Borrowed(_)));
+                    assert_eq!(input.as_ref(), samples);
+                }
+            }
+        }
+    }
 
     fn heard_word(text: &str, start: f32, end: f32) -> CaptionWord {
         CaptionWord {
